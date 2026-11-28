@@ -110,10 +110,8 @@
     </section>
   </div>
 
-  <script src="combat-audio.js"></script>
-  <script src="station-layout.js"></script>
-  <script src="story.js"></script>
-  <script src="index.js"></script>
+  <!-- The splash and intro are wired first, so a tap works before the game
+       scripts have downloaded; the game starts on the ready event. -->
   <script>
     (() => {
       const splash = document.getElementById('tap-to-start');
@@ -182,5 +180,9 @@
       });
     })();
   </script>
+  <script src="combat-audio.js"></script>
+  <script src="station-layout.js"></script>
+  <script src="story.js"></script>
+  <script src="index.js"></script>
 </body>
 </html>

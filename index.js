@@ -25,6 +25,13 @@
   const manifestURL = new URL('assets/sprites/manifest.json', document.baseURI);
   let artReady = false;
 
+  // Runs fn once the boot screen is done, including when that happened
+  // before this script arrived (the splash and intro don't wait for it).
+  function onReady(fn) {
+    if (document.body.dataset.boot === 'ready') queueMicrotask(fn);
+    else document.addEventListener('commando-ready', fn, { once: true });
+  }
+
   function loadSpriteImage(url) {
     const image = new Image();
     const ready = new Promise((resolve, reject) => {
@@ -42,10 +49,9 @@
   legacySprites.ready.then(() => { legacyReady = true; }, () => {});
 
   async function preloadAtlases() {
-    const controller = new AbortController();
     let timeout;
     const load = async () => {
-      const response = await fetch(manifestURL, { signal: controller.signal });
+      const response = await fetch(manifestURL);
       if (!response.ok) throw new Error('Sprite manifest unavailable');
       const manifest = await response.json();
       await Promise.allSettled(['player', 'enemies', 'pickups'].map(async name => {
@@ -53,12 +59,16 @@
         if (entry?.image !== name + '.webp' || !entry.clips) return;
         const asset = loadSpriteImage(new URL(entry.image, manifestURL));
         await asset.ready;
-        if (!artReady) atlases[name] = { image: asset.image, clips: entry.clips };
+        // A sheet that arrives after the title's wait still replaces the
+        // fallback art (lookups happen per frame), rather than being dropped.
+        atlases[name] = { image: asset.image, clips: entry.clips };
       }));
     };
+    const loading = load();
+    atlasesLoaded = loading.catch(() => {});
     try {
       await Promise.race([
-        load(),
+        loading,
         new Promise(resolve => { timeout = setTimeout(resolve, 3500); })
       ]);
     } catch {
@@ -66,19 +76,29 @@
     } finally {
       artReady = true;
       clearTimeout(timeout);
-      controller.abort();
     }
   }
 
+  // The title waits up to 3.5 s for the atlases (artReady); the first
+  // stage's art and the warm-up wait for them to finish (up to 12 s).
+  let atlasesLoaded = null;
   preloadAtlases();
+  const atlasesSettled = Promise.race([atlasesLoaded, new Promise(r => setTimeout(r, 12000))]);
 
   // Load the parallax background. This large image is drawn behind
   // everything else and scrolls slower than the foreground to give a
   // sense of depth.  If it fails to load, the game falls back to a
   // simple dark starfield.
-  const legacyBackground = loadSpriteImage(new URL('space_station_parallax.png', document.baseURI));
+  // It is 4.5 MB, so it is requested only if the station's own distant
+  // layer fails to load.
+  const legacyBackground = { image: null };
   let bgLoaded = false;
-  legacyBackground.ready.then(() => { bgLoaded = true; }, () => {});
+  function loadLegacyBackground() {
+    if (legacyBackground.image) return;
+    const asset = loadSpriteImage(new URL('space_station_parallax.png', document.baseURI));
+    legacyBackground.image = asset.image;
+    asset.ready.then(() => { bgLoaded = true; }, () => {});
+  }
 
   // Tile indexes are used only for the original atlas fallback.
   const LEGACY = {
@@ -96,11 +116,15 @@
   };
   const TERRAIN_COLOR = { crate: '#544939', platform: '#2c3b51', shield: '#325b6b', barricade: '#514d43' };
   const AMMO_COLOR = { pistol: '#eccc87', rifle: '#c3cfe4', shotgun: '#e7a07d', laser: '#8ddfff' };
+  // The first stage's art follows the sprite atlases (which the title waits
+  // for), so the two don't compete for a slow connection.
   const station = {};
-  for (const name of [...STATION_LAYERS.map(([key]) => key), 'terrain']) {
-    const asset = loadSpriteImage(new URL(`assets/station/${name}.webp`, document.baseURI));
-    asset.ready.then(() => { station[name] = asset.image; }, () => {});
-  }
+  atlasesSettled.then(() => {
+    for (const name of [...STATION_LAYERS.map(([key]) => key), 'terrain']) {
+      const asset = loadSpriteImage(new URL(`assets/station/${name}.webp`, document.baseURI));
+      asset.ready.then(() => { station[name] = asset.image; }, () => { if (name === 'distant') loadLegacyBackground(); });
+    }
+  });
 
   // The campaign route, in order, keyed by stable stage IDs (see the story
   // draft): Space Station, Jungle Planet, CyberCity, then the Ancient Planet
@@ -343,17 +367,32 @@
   // missing draws with the station terrain or flat colours instead.
   const envArt = {};
   const envManifestURL = new URL('assets/environments/manifest.json', document.baseURI);
-  fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+  // The manifests are small and read at once; each stage's images are
+  // requested by warmStageArt(): when that stage is entered or picked, and
+  // otherwise one stage at a time after the title screen (see warmLater).
+  const envLevels = fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+    const levels = {};
     for (const [id, level] of Object.entries(manifest?.levels || {})) {
       if (!ENV_ART[id]) continue;
-      const entry = { rects: level.sprites || {} };
-      envArt[id] = entry;
-      const bg = loadSpriteImage(new URL(level.background, envManifestURL));
-      bg.ready.then(() => { entry.background = bg.image; }, () => {});
-      const objects = loadSpriteImage(new URL(level.objects, envManifestURL));
-      objects.ready.then(() => { entry.objects = objects.image; }, () => {});
+      envArt[id] = { rects: level.sprites || {} };
+      levels[id] = level;
     }
-  }).catch(() => {});
+    return levels;
+  }).catch(() => ({}));
+  function warmEnvArt(id) {
+    return envLevels.then(levels => {
+      const level = levels[id];
+      const entry = envArt[id];
+      if (!level || !entry || entry.requested) return entry?.requested;
+      const bg = loadSpriteImage(new URL(level.background, envManifestURL));
+      const objects = loadSpriteImage(new URL(level.objects, envManifestURL));
+      entry.requested = Promise.allSettled([
+        bg.ready.then(() => { entry.background = bg.image; }),
+        objects.ready.then(() => { entry.objects = objects.image; })
+      ]);
+      return entry.requested;
+    });
+  }
 
   const ACTOR_SCALE = 0.5;
   const ENEMY_COLOR = { zombie: '#00aa00', ghost: '#aaaaff', robot: '#ff8844', alien: '#55ff55' };
@@ -391,11 +430,18 @@
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
   const expansionArt = {};
   const expansionManifestURL = new URL('assets/sprites/expansion-enemies/manifest.json', document.baseURI);
-  fetch(expansionManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
-    for (const [type, entry] of Object.entries(manifest?.enemies || {})) {
-      if (!EXPANSION[type] || !entry.clips?.special || !entry.specialAttack) continue;
+  const expansionEntries = fetch(expansionManifestURL).then(r => r.ok ? r.json() : null)
+    .then(manifest => Object.entries(manifest?.enemies || {}).filter(([type, entry]) => EXPANSION[type] && entry.clips?.special && entry.specialAttack))
+    .catch(() => []);
+  const expansionRequested = {};
+  // A stage's expansion enemies (its own and its guests). Until a sheet has
+  // loaded, that stage fields the original four, as before.
+  function warmExpansionArt(stageId) {
+    return expansionEntries.then(list => Promise.allSettled(list.filter(([type]) =>
+      EXPANSION[type].stages.includes(stageId) || EXPANSION[type].guestStages?.includes(stageId)).map(([type, entry]) => {
+      if (expansionRequested[type]) return expansionRequested[type];
       const sheet = loadSpriteImage(new URL(entry.sheet, expansionManifestURL));
-      sheet.ready.then(() => {
+      return (expansionRequested[type] = sheet.ready.then(() => {
         const special = entry.clips.special;
         const trigger = entry.specialAttack.triggerFrame;
         const at = special.slice(0, trigger).reduce((sum, f) => sum + f.ms, 0);
@@ -405,9 +451,33 @@
           triggerAt: at, triggerEnd: at + special[trigger].ms,
           total: special.reduce((sum, f) => sum + f.ms, 0)
         };
-      }, () => {});
-    }
-  }).catch(() => {});
+      }, () => {}));
+    })));
+  }
+  // Everything a stage draws beyond the shared atlases.
+  const warmedStages = {};
+  function warmStageArt(stageId) {
+    if (warmedStages[stageId]) return warmedStages[stageId];
+    const stage = STAGES.find(s => s.id === stageId);
+    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId)]));
+  }
+  // After the title screen is up, later stages warm one at a time in
+  // route order, so they never compete with the first screen or each other.
+  // Once the title is up and its sprite atlases have settled, combat audio
+  // (combat-audio.js listens) and the HTML clips load. Later stages wait
+  // until play has started, so they never hold up the Star Map, the
+  // approach film or the first stage.
+  onReady(() => {
+    // The Star Map is the next screen: its art (28 KB) is requested now.
+    loadSpriteImage(new URL('assets/ui/star-map-campaign.webp', document.baseURI)).ready.catch(() => {});
+    atlasesSettled.then(() => new Promise(r => setTimeout(r, 300))).then(() => {
+      document.body.dataset.warm = '';
+      document.dispatchEvent(new Event('commando-warm'));
+    });
+  });
+  document.addEventListener('commando-play', () => {
+    setTimeout(async () => { for (const stage of STAGES) await warmStageArt(stage.id); }, 2500);
+  }, { once: true });
 
 
   // Packed records contain x, y, width, height, origin x/y, duration, and optional muzzle x/y.
@@ -678,21 +748,33 @@
   // these objects defined avoids errors when attempting to call .play().  All
   // clips are set to not loop and a modest volume by default.  Volume can be
   // tweaked here if needed.
-  const jumpSfx    = new Audio('player_jump.mp3');
-  const pistolSfx  = new Audio('pistol_shoot.mp3');
-  const rifleSfx   = new Audio('rifle_shoot.mp3');
-  const shotgunSfx = new Audio('shotgun_shoot.mp3');
-  const laserSfx   = new Audio('laser_shoot.mp3');
-  const selectSfx  = new Audio('select_sfx.mp3');
+  // Created with preload 'none' before the source is set, so nothing is
+  // fetched (or aborted) until the title is up; a play before then still works.
+  function quietAudio(src) {
+    const a = new Audio();
+    a.preload = 'none';
+    a.src = src;
+    return a;
+  }
+  const jumpSfx    = quietAudio('player_jump.mp3');
+  const pistolSfx  = quietAudio('pistol_shoot.mp3');
+  const rifleSfx   = quietAudio('rifle_shoot.mp3');
+  const shotgunSfx = quietAudio('shotgun_shoot.mp3');
+  const laserSfx   = quietAudio('laser_shoot.mp3');
+  const selectSfx  = quietAudio('select_sfx.mp3');
   // Additional sound effects for damage and death.  These clips play when
   // the player is hit or when an enemy dies.  They are initialised here
   // to share the same default volume and looping configuration as the
   // other effects.  If the files are missing, playback is simply
   // ignored without throwing an error.
-  const playerDamageSfx = new Audio('player_damage.mp3');
-  const enemyDeathSfx   = new Audio('enemy_death.mp3');
+  const playerDamageSfx = quietAudio('player_damage.mp3');
+  const enemyDeathSfx   = quietAudio('enemy_death.mp3');
   [jumpSfx, pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
     if (a) {
+      // Fetched once the title and its sprites are up; never interrupts a play.
+      // (Raising preload starts the fetch by itself; an extra load() would
+      // abort and restart it.)
+      document.addEventListener('commando-warm', () => { a.preload = 'auto'; }, { once: true });
       a.loop = false;
       a.volume = 0.6;
       a.baseVolume = 0.6;
@@ -2034,6 +2116,8 @@
     // place the player at the start. Health, gold, weapons, ammo and
     // difficulty carry over.
     function enterStage(index, seed = stageSeed(STAGES[index].id, runSeed)) {
+      // Its art jumps the queue (a no-op once requested).
+      warmStageArt(STAGES[index].id);
       stageIndex = index;
       levelSeed = seed >>> 0;
       bullets = [];
@@ -2627,6 +2711,7 @@
     const FILM_STALL_MS = 5000;
     const FILM_HANDOFF_GUARD_MS = 400;
     let film = null;
+    let playStarted = false;
     let filmClosedAt = -Infinity;
     const filmLog = [];
 
@@ -5918,6 +6003,10 @@
     }
 
     function syncStarMap() {
+      // The picked waypoint (and the campaign's next stage) warm first, so
+      // a Quickplay or Continue usually finds its art already loaded.
+      if (campaign.unlocked.includes(STAGES[mapPick]?.id)) warmStageArt(STAGES[mapPick].id);
+      if (campaign.entry?.stage) warmStageArt(campaign.entry.stage);
       const statusText = { cleared: 'Cleared', available: 'Available', locked: 'Locked' };
       STAGES.forEach((stage, i) => {
         const { row, value } = menuRows[i];
@@ -6202,6 +6291,7 @@
         accumulator = 0;
       }
       if (gameState === 'cinematic' && film) updateFilm(now);
+      if (gameState === 'play' && !playStarted) { playStarted = true; document.dispatchEvent(new Event('commando-play')); }
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
         scene.left -= frameMs;
         if (scene.left <= 0) advanceScene();
@@ -6217,5 +6307,8 @@
     requestAnimationFrame(loop);
   }
   // Wait for DOM to be ready then initialize
-  window.addEventListener('load', init);
+  // The scripts sit at the end of the body, so the DOM is ready; images
+  // keep loading in the background (init used to wait for all of them).
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
