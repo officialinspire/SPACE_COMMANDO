@@ -488,8 +488,8 @@ button:disabled { cursor: wait; opacity: .6; }
   position: absolute;
   top: 1.8%;
   right: 1.1%;
-  /* Clear of the HUD band (372 of 800 canvas px, from 1%). */
-  width: min(56%, 480px, 100% - 49.6%);
+  /* Clear of the HUD band (402 of 800 canvas px, from 1%). */
+  width: min(56%, 480px, 100% - 53.4%);
   font-size: 1em;
   background: #0a0d11f7;
   box-shadow: 0 4px 14px #000a;
@@ -519,12 +519,12 @@ button:disabled { cursor: wait; opacity: .6; }
    sits above it and captions below, leaving the action clear. */
 /* The HUD strip (portrait only) sits directly above the playfield and the
    objective above it; the stage reserves that height so neither leaves the
-   screen. 372:50 is the HUD band's shape in index.js. */
-.hud-strip { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(100%, 520px); aspect-ratio: 372 / 50; }
+   screen. 402:50 is the HUD band's shape in index.js. */
+.hud-strip { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(100%, 520px); aspect-ratio: 402 / 50; }
 @media (orientation: portrait) {
-  .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 372 + 6px); }
+  .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 402 + 6px); }
   .story-hud { font-size: 12px; }
-  .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 372); left: 0; max-width: 100%; }
+  .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 402); left: 0; max-width: 100%; }
   .story-caption { top: calc(100% + 6px); right: 0; width: 100%; }
 }
 
@@ -574,6 +574,7 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   --bar-h: 46px;
   --bar-bottom: calc(var(--safe-bottom) + var(--gap));
   --grenade: 48px;
+  --grenade-w: 88px;
 }
 .stick {
   position: absolute;
@@ -664,11 +665,10 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   -webkit-tap-highlight-color: transparent;
 }
 .jump-bar.pressed { border-color: var(--cyan); border-bottom-width: 1px; background: #26424a; color: #fff; }
-/* Reserved for a Grenade button: beside the bar in landscape, above it in
-   portrait. Nothing is drawn yet. */
+/* The Grenade button: beside the bar in landscape, above it in portrait. */
 .touch-slot-grenade {
   position: absolute;
-  width: var(--grenade);
+  width: var(--grenade-w);
   height: var(--grenade);
   left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 + var(--bar-w) / 2 + 12px);
   bottom: calc(var(--bar-bottom) + (var(--bar-h) - var(--grenade)) / 2);
@@ -701,6 +701,35 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 .control-btn.pressed, .control-btn:active { background: #2a3440; border-color: var(--cyan); color: #fff; }
 .control-btn[data-key="p"] { border-color: #8a6a3f; color: #ffe2b8; }
 .interact-btn { border-color: var(--cyan); background: #13282c; color: #e6fdff; }
+.grenade-btn {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: #7d8a5e;
+  background: #1a1f16;
+  color: #e9eedb;
+  font-family: var(--display);
+  font-size: 12px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.grenade-count {
+  min-width: 20px;
+  padding: 1px 4px;
+  border-radius: 9px;
+  background: #e9eedb;
+  color: #141810;
+  font-family: var(--data);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+/* Out: a hollow amber count, not only a colour change. */
+.grenade-btn[data-empty] { border-color: #8a6a3f; color: #cbb89a; }
+.grenade-btn[data-empty] .grenade-count { background: transparent; color: var(--amber); box-shadow: inset 0 0 0 1.5px var(--amber); }
 
 /* Short landscape: slightly smaller sticks. */
 @media (orientation: landscape) and (max-height: 420px) {
@@ -712,7 +741,7 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 @media (orientation: portrait) {
   .touch-controls { --stick: clamp(104px, 30vw, 140px); --gap: max(14px, 4vw); }
   /* Grenade above the bar, between the sticks. */
-  .touch-slot-grenade { left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 - var(--grenade) / 2); bottom: calc(var(--bar-bottom) + var(--bar-h) + 8px); }
+  .touch-slot-grenade { left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 - var(--grenade-w) / 2); bottom: calc(var(--bar-bottom) + var(--bar-h) + 8px); }
   body[data-touch] .game-shell { padding-bottom: calc(var(--safe-bottom) + 30vw + 72px); }
 }
 /* Narrow portrait (320–360 px): slightly smaller sticks so the bar fits
@@ -893,6 +922,7 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .shop-row[data-state="equipped"] .menu-detail::before { content: "● "; }
 .shop-row[data-state="owned"] .menu-detail { color: #e3e8ed; font-size: .95em; }
 .shop-row[data-state="short"] .menu-detail { color: #8a929b; }
+.shop-row[data-state="full"] .menu-detail { color: var(--cyan); font-size: .95em; }
 .shop-row[data-state="short"] .menu-detail::after { content: " · need gold"; font-family: var(--body); font-weight: 600; font-size: .6em; letter-spacing: 0; text-transform: none; }
 .shop-gold { padding: 2px 10px; border: 1px solid #6a5636; border-radius: 4px; background: #1d1810; }
 

@@ -17,7 +17,7 @@ All of these are CC0 1.0, per [assets/audio/field-sfx/README.md](assets/audio/fi
 | rifle-fire.mp3 | Machine Gun 001 - single shot.ogg (Freesound) | pgi |
 | shotgun-fire.mp3 | shotgun-one-shot.wav (Freesound) | DeltaCode |
 | laser-fire.mp3 | Sci-Fi Sounds, laserSmall_003.ogg (OpenGameArt) | Kenney |
-| grenade-explosion.mp3 | Explosion / Gun (Freesound); the station blasts | SamsterBirdies |
+| grenade-explosion.mp3 | Explosion / Gun (Freesound); grenade blasts and the station blasts | SamsterBirdies |
 | pistol-reload.mp3 | Taurus G2c Magazine Release (Freesound) | NoonerBear |
 | rifle-reload.mp3 | Assault Rifle Reload (Freesound) | qubodup |
 | shotgun-pump.mp3 | R870 Pump 1 (Freesound) | qubodup |

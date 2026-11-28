@@ -231,7 +231,10 @@
       clip[key] = has ? int(raw.clip?.[key], 0, WEAPONS[key].magazine, 0) : 0;
       reserve[key] = has ? int(raw.reserve?.[key], 0, 9999, 0) : 0;
     }
-    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve };
+    // Grenades are optional: older saves without the field get the starting
+    // stock; a saved zero stays zero.
+    const grenades = int(raw.grenades, 0, GRENADE_MAX, GRENADE_START);
+    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve, grenades };
   }
 
   function loadCampaign() {
@@ -562,6 +565,12 @@
    * ammo purchases.  Weapons refer back to the WEAPONS object for
    * magazine sizes and other stats.
    */
+  // Grenade stock and price, shared by saves, the Armory and the GRENADE
+  // tuning in the game.
+  const GRENADE_START = 2;
+  const GRENADE_MAX = 4;
+  const GRENADE_PRICE = 40;
+
   const SHOP_ITEMS = [
     // Weapons – names and costs are pulled from WEAPONS
     { type: 'weapon', key: 'pistol' },
@@ -576,7 +585,9 @@
     { type: 'ammo', ammoType: 'pistol', name: 'Pistol ammo', cost: 5, qty: 1 },
     { type: 'ammo', ammoType: 'rifle', name: 'Rifle ammo', cost: 10, qty: 10 },
     { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 5, qty: 5 },
-    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 }
+    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 },
+    // One grenade per purchase, up to the carry cap.
+    { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 }
   ];
 
   /**
@@ -1258,6 +1269,15 @@
               player.reloadTimer = 0;
               player.reloadWeaponKey = null;
             }
+          } else if (item.type === 'grenade') {
+            if (player.grenades >= GRENADE_MAX) shopNotice = `Grenade pouch full (${GRENADE_MAX})`;
+            else if (player.gold >= item.cost) {
+              player.gold -= item.cost;
+              player.grenades = Math.min(GRENADE_MAX, player.grenades + item.qty);
+              shopNotice = `Grenade added (${player.grenades}/${GRENADE_MAX})`;
+            } else {
+              shopNotice = `Requires ${item.cost} gold`;
+            }
           } else if (item.type === 'ammo') {
             // purchase ammunition
             if (player.gold >= item.cost) {
@@ -1823,14 +1843,14 @@
     function defaultLoadout() {
       return { health: 100, gold: 0, weapon: 'pistol', owned: ['pistol'],
         clip: { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 },
-        reserve: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 } };
+        reserve: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 }, grenades: GRENADE_START };
     }
 
     function captureLoadout() {
       return sanitizeLoadout({
         health: Math.max(1, Math.min(100, Math.ceil(player.health))), gold: player.gold, weapon: player.weapon,
         owned: WEAPON_KEYS.filter(key => player.ownedWeapons[key]),
-        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }
+        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }, grenades: player.grenades
       });
     }
 
@@ -1842,6 +1862,7 @@
       player.ownedWeapons = Object.fromEntries(WEAPON_KEYS.map(key => [key, l.owned.includes(key)]));
       player.ammoInClip = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.clip };
       player.reserveAmmo = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.reserve };
+      player.grenades = l.grenades;
     }
 
     // Begin a stage in either mode from a known seed and loadout. Campaign
@@ -2017,6 +2038,9 @@
       levelSeed = seed >>> 0;
       bullets = [];
       enemyBullets = [];
+      // Active throws and blasts never carry into another stage or attempt.
+      grenades = [];
+      blasts = [];
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -2845,6 +2869,7 @@
       weapon: 'pistol',
       ammoInClip: { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 },
       reserveAmmo: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 },
+      grenades: GRENADE_START,
       reloading: false,
       reloadTimer: 0,
       reloadWeaponKey: null,
@@ -2903,6 +2928,9 @@
       playerShot = null;
       bullets = [];
       enemyBullets = [];
+      // Active throws and blasts never carry into another stage or attempt.
+      grenades = [];
+      blasts = [];
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -3353,6 +3381,272 @@
       });
     }
 
+    // ---------------------------------------------------------------------
+    // Enemy hits. Shots and grenade blasts share one path, so a kill drops
+    // its pickups exactly once however many hits land on the same tick.
+    // Expansion enemies are hit on an area sized from their art; the
+    // original four keep their collision boxes.
+    function enemyTargets() {
+      return enemies.map(e => {
+        const def = EXPANSION[e.type];
+        if (!def) return e;
+        const [w, h] = def.hurt;
+        return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
+      });
+    }
+
+    const HIT_FORCE = { shotgun: 4.2, laser: 2.8, grenade: 4.5 };
+    // Returns true when this hit defeats the enemy.
+    function damageEnemy(enemy, amount, weapon, direction) {
+      const index = enemies.indexOf(enemy);
+      if (index < 0 || enemy.defeated) return false;
+      // A dinosaur caught in its landing recovery takes extra damage.
+      const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
+      enemy.health -= amount * vulnerable;
+      enemy.hitTimer = 170;
+      if (enemy.health > 0) playEnemyHurt(enemy);
+      const force = HIT_FORCE[weapon] ?? 1.8;
+      enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
+      if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      if (weapon === 'shotgun') {
+        screenShakeTimer = Math.max(screenShakeTimer, 55);
+        screenShakeStrength = Math.max(screenShakeStrength, 2.2);
+      }
+      if (enemy.health > 0) return false;
+      enemy.defeated = true;
+      addFloatingText(enemy.x + enemy.width / 2, enemy.y - 8, '+DROP', '#ffd66b');
+      spawnParticles(enemy);
+      spawnPickups(enemy);
+      playEnemyCue(enemy, 'Down');
+      fallenSprites.push({
+        type: enemy.type, x: enemy.x, y: enemy.y, width: enemy.width, height: enemy.height,
+        facing: enemySprite(enemy).facing, at: elapsedTime
+      });
+      enemies.splice(index, 1);
+      return true;
+    }
+
+    // ---------------------------------------------------------------------
+    // Grenades: a limited throwable, one per new press of G (or the touch
+    // Grenade button). World units and simulation ticks throughout; the
+    // grenade is updated in the fixed step, so it pauses with gameplay.
+    const GRENADE = {
+      start: GRENADE_START, max: GRENADE_MAX, price: GRENADE_PRICE, // fresh-loadout stock, carry cap, Armory price each
+      size: 7,                      // collision box (world units)
+      gravity: 0.3,                 // per tick (the player's is 0.35)
+      // Launch velocity per tick by aim intent; the player's run adds a share.
+      throws: { level: [4.6, -4.2], high: [3.0, -6.6], low: [5.0, -1.7] },
+      carry: 0.4,
+      bounce: 0.45, wallBounce: 0.5, // restitution off floors/ceilings and walls
+      skid: 0.7, roll: 0.88,        // horizontal keep on each floor bounce, and per tick while rolling
+      settle: 0.9,                  // landing slower than this stops bouncing
+      maxStep: 2.5,                 // substep length: thinner than any solid (catwalks are 10)
+      fuseMs: 1600,
+      radius: 84,                   // blast radius to the nearest point of an enemy's hit area
+      damage: 7, edge: 0.4,         // centre damage; the share left at the edge of the radius
+      selfDamage: false             // off for mobile playability
+    };
+    let grenades = [];
+    let blasts = [];
+    const grenadeLog = [];
+
+    const solidAt = box => obstacles.some(ob => rectIntersect(box, ob));
+
+    // Where a grenade can start: just ahead of the player's hands, clear of
+    // the player's collider. Beside a wall the free gap is used; flush
+    // against one it starts above the head (or inside the player as a last
+    // resort, which it never collides with) and bounces back.
+    function grenadeSpawn(facing) {
+      const s = GRENADE.size;
+      const hand = player.y + (player.isDucking ? 4 : 9);
+      const ahead = { x: facing > 0 ? player.x + player.width + 1 : player.x - s - 1, y: hand, width: s, height: s };
+      if (!solidAt(ahead) && ahead.x >= 0 && ahead.x + s <= worldWidth) return { box: ahead, blocked: false };
+      const overhead = { x: player.x + player.width / 2 - s / 2, y: player.y - s - 1, width: s, height: s };
+      if (!solidAt(overhead) && overhead.y >= 0) return { box: overhead, blocked: true };
+      return { box: { x: player.x + player.width / 2 - s / 2, y: hand, width: s, height: s }, blocked: true };
+    }
+
+    function throwGrenade(aimUp, aimLow) {
+      if (player.grenades <= 0) {
+        addFloatingText(player.x + player.width / 2, player.y - 6, 'NO GRENADES', '#f4c37b');
+        const live = document.getElementById('hud-live');
+        if (live) live.textContent = live.textContent === 'No grenades.' ? 'No grenades.\u200b' : 'No grenades.';
+        if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+        grenadeLog.push({ t: elapsedTime, thrown: false });
+        return false;
+      }
+      player.grenades--;
+      const facing = player.facing || 1;
+      const [vx, vy] = GRENADE.throws[aimUp ? 'high' : (aimLow ? 'low' : 'level')];
+      const { box, blocked } = grenadeSpawn(facing);
+      const g = { ...box, vx: vx * facing + player.vx * GRENADE.carry, vy, fuse: GRENADE.fuseMs, resting: false, bounces: 0, id: (grenadeLog.length + 1) };
+      // Flush against a wall: it rebounds off it at once.
+      if (blocked) g.vx = -g.vx * GRENADE.wallBounce;
+      grenades.push(g);
+      grenadeLog.push({ t: elapsedTime, thrown: true, aim: aimUp ? 'high' : (aimLow ? 'low' : 'level'), blocked });
+      pulse(14);
+      return true;
+    }
+
+    // Move along one axis in substeps, stopping on the first solid; returns
+    // the solid hit (the grenade sits flush against it) or null.
+    function grenadeMoveAxis(g, axis, distance) {
+      const steps = Math.max(1, Math.ceil(Math.abs(distance) / GRENADE.maxStep));
+      const step = distance / steps;
+      for (let i = 0; i < steps; i++) {
+        g[axis] += step;
+        let hit = null;
+        for (const ob of obstacles) if (rectIntersect(g, ob)) { hit = ob; break; }
+        const out = axis === 'x' ? (g.x < 0 || g.x + g.width > worldWidth) : g.y < 0;
+        if (hit || out) {
+          g[axis] -= step;
+          // Close the remaining gap so it rests flush.
+          if (hit) {
+            if (axis === 'x') g.x = step > 0 ? hit.x - g.width : hit.x + hit.width;
+            else g.y = step > 0 ? hit.y - g.height : hit.y + hit.height;
+            if (rectIntersect(g, hit)) g[axis] -= step;
+          }
+          return hit || { wall: true };
+        }
+      }
+      return null;
+    }
+
+    function updateGrenades(dt) {
+      for (let i = grenades.length - 1; i >= 0; i--) {
+        const g = grenades[i];
+        g.fuse -= dt;
+        if (g.fuse <= 0) {
+          grenades.splice(i, 1);
+          detonate(g);
+          continue;
+        }
+        // A resting grenade wakes if what it rests on goes away.
+        if (g.resting && !solidAt({ x: g.x, y: g.y + g.height, width: g.width, height: 1 })) g.resting = false;
+        if (g.resting) { g.vx *= GRENADE.roll; if (Math.abs(g.vx) < 0.05) g.vx = 0; }
+        else g.vy += GRENADE.gravity;
+        if (g.vx && grenadeMoveAxis(g, 'x', g.vx)) { g.vx = -g.vx * GRENADE.wallBounce; g.bounces++; }
+        if (!g.resting) {
+          const hit = grenadeMoveAxis(g, 'y', g.vy);
+          if (hit) {
+            if (g.vy > 0) {
+              g.vx *= GRENADE.skid;
+              if (g.vy < GRENADE.settle) { g.vy = 0; g.resting = true; }
+              else { g.vy = -g.vy * GRENADE.bounce; g.bounces++; }
+            } else g.vy = -g.vy * GRENADE.bounce;
+          }
+        }
+      }
+    }
+
+    // Segment from (x0, y0) to (x1, y1) crosses a solid?
+    function sightBlocked(x0, y0, x1, y1) {
+      const ray = { width: 0, height: 0 };
+      return obstacles.some(ob => projectileEntry(x0, y0, x1 - x0, y1 - y0, ray, ob) < 1);
+    }
+
+    function detonate(g) {
+      const cx = g.x + g.width / 2;
+      // A grenade on a floor bursts a little above it, so the floor itself
+      // never blocks the blast's line of sight along the deck.
+      const cy = g.y + g.height / 2 - 4;
+      const hits = [];
+      for (const target of enemyTargets()) {
+        const enemy = target.enemy || target;
+        const nx = Math.max(target.x, Math.min(cx, target.x + target.width));
+        const ny = Math.max(target.y, Math.min(cy, target.y + target.height));
+        const distance = Math.hypot(nx - cx, ny - cy);
+        if (distance > GRENADE.radius) continue;
+        // Any clear line to the hit area's centre, head or nearest point counts; solid cover blocks.
+        const tx = target.x + target.width / 2;
+        const lines = [[tx, target.y + target.height / 2], [tx, target.y + 4], [nx, ny]];
+        if (lines.every(([x, y]) => sightBlocked(cx, cy, x, y))) { hits.push({ type: enemy.type, blocked: true }); continue; }
+        const damage = GRENADE.damage * (1 - (1 - GRENADE.edge) * distance / GRENADE.radius);
+        const direction = Math.sign(tx - cx) || 1;
+        const killed = damageEnemy(enemy, damage, 'grenade', direction);
+        hits.push({ type: enemy.type, damage: +damage.toFixed(2), killed });
+      }
+      const reduced = effectsReduced();
+      blasts.push({ x: cx, y: cy, at: elapsedTime, life: reduced ? 260 : 420, reduced });
+      if (!reduced) {
+        screenShakeTimer = Math.max(screenShakeTimer, 160);
+        screenShakeStrength = Math.max(screenShakeStrength, 4);
+      }
+      spawnBlastParticles(cx, cy, reduced);
+      pulse(45, true);
+      // The shared field recording, through the capped combat path. Story
+      // cues that reuse it play on their own bus and cap.
+      playCueAt(cx, cy, 'grenadeExplosion', 'Blast');
+      grenadeLog.push({ t: elapsedTime, blast: { x: Math.round(cx), y: Math.round(cy) }, hits });
+    }
+
+    function spawnBlastParticles(x, y, reduced) {
+      if (!SETTINGS.particles) return;
+      const count = reduced ? 8 : 18;
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 1.4 + Math.random() * (reduced ? 2 : 3.6);
+        const life = 220 + Math.random() * 200;
+        particles.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 0.8, drag: 0.93, gravity: 0.06,
+          life, maxLife: life, color: i % 3 ? '#ffcf8a' : '#8adddf', kind: 'spark', size: 1.4 + Math.random() * 1.6, glow: 0.4 });
+      }
+    }
+
+    // A grenade glyph: a body with a lever and pin ring. Filled or hollow.
+    function drawGrenadeGlyph(c, x, y, size, filled, color) {
+      const r = size * 0.36;
+      const cx = x + size / 2, cy = y + size * 0.6;
+      c.lineWidth = Math.max(1, size / 12);
+      c.strokeStyle = color;
+      c.fillStyle = color;
+      c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2);
+      if (filled) c.fill(); else c.stroke();
+      // Lever and cap.
+      c.fillRect(cx - r * 0.45, cy - r - size * 0.12, r * 0.9, size * 0.12);
+      c.beginPath(); c.moveTo(cx + r * 0.35, cy - r - size * 0.08); c.lineTo(cx + r * 1.05, cy - r * 0.2); c.stroke();
+      // Pin ring.
+      c.beginPath(); c.arc(cx - r * 0.75, cy - r - size * 0.06, size * 0.09, 0, Math.PI * 2); c.stroke();
+    }
+
+    function drawGrenades(view) {
+      const reduced = effectsReduced();
+      for (const g of grenades) {
+        if (!onScreen(view, g.x, g.y, g.width, g.height, 12)) continue;
+        const cx = g.x + g.width / 2, cy = g.y + g.height / 2;
+        ctx.fillStyle = 'rgba(8,14,26,0.85)';
+        ctx.beginPath(); ctx.arc(cx, cy, g.width / 2 + 1.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#5f6e54';
+        ctx.beginPath(); ctx.arc(cx, cy, g.width / 2, 0, Math.PI * 2); ctx.fill();
+        // The fuse light blinks faster as it burns down (steady when reduced).
+        const left = g.fuse / GRENADE.fuseMs;
+        const on = reduced || Math.floor(elapsedTime / (left > 0.4 ? 180 : 70)) % 2 === 0;
+        ctx.fillStyle = on ? '#ffcf8a' : '#7a5a33';
+        ctx.fillRect(cx - 1, g.y - 1.5, 2, 2);
+      }
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        const b = blasts[i];
+        const age = elapsedTime - b.at;
+        if (age > b.life) { blasts.splice(i, 1); continue; }
+        const t = age / b.life;
+        const r = GRENADE.radius * (b.reduced ? 0.55 + 0.45 * t : 0.25 + 0.75 * Math.sqrt(t));
+        // A hot core, then a ring that reads the blast radius.
+        if (age < 120) {
+          ctx.globalAlpha = (1 - age / 120) * (b.reduced ? 0.4 : 0.85);
+          ctx.fillStyle = '#ffe3b8';
+          ctx.beginPath(); ctx.arc(b.x, b.y, 14 + age / 8, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = (1 - t) * (b.reduced ? 0.45 : 0.8);
+        ctx.strokeStyle = '#f4c37b';
+        ctx.lineWidth = b.reduced ? 2 : 3;
+        ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#8adddf';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.72, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+    window.commandoGrenade = { tuning: GRENADE, log: grenadeLog, active: () => grenades, blasts: () => blasts };
+
     // Apply damage to the player while respecting invulnerability frames.
     function damagePlayer(amount) {
       if (player.invulnTimer > 0) return false;
@@ -3594,6 +3888,9 @@
             player.reserveAmmo[key] ? 'RELOAD' : 'NO AMMO', '#ffd66b');
         }
       }
+      // One grenade per new press of G: high with Up (or the aim ring high),
+      // low and flat with Down or while crouched, otherwise a level lob.
+      if (pressedKeys.has('g')) throwGrenade(up || aimUp, !(up || aimUp) && (down || aimDown || player.isDucking));
       jumpBuffer = Math.max(0, jumpBuffer - dt);
       coyoteTime = Math.max(0, coyoteTime - dt);
       pressedKeys.clear();
@@ -3725,7 +4022,7 @@
         rect.y >= camera.y && rect.y + rect.height <= camera.y + viewHeight;
     }
 
-    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3 };
+    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
     // A tell that cancels and restarts quickly warns only once.
     const WARN_CUE_GAP_MS = 900;
     const HURT_CUE_GAP_MS = 260;
@@ -3750,7 +4047,7 @@
       if (!nearView && Math.abs(offset) > 420) return false;
       const pan = Math.max(-0.72, Math.min(0.72, offset / 330));
       const gain = (ENEMY_CUE_LEVEL[cue] ?? 0.42) / (1 + Math.abs(offset) / 720);
-      const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : 'enemy');
+      const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : (cue === 'Blast' ? 'blast' : 'enemy'));
       const played = Boolean(window.combatAudio?.play(name, group, gain, pan));
       if (!played && cue === 'Down') playLegacyEffect(enemyDeathSfx);
       return played;
@@ -4259,44 +4556,13 @@
           continue;
         }
       }
-      // Expansion enemies are hit on an area sized from their art; the
-      // original four keep their collision boxes.
-      const targets = enemies.map(e => {
-        const def = EXPANSION[e.type];
-        if (!def) return e;
-        const [w, h] = def.hurt;
-        return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
-      });
-      advanceProjectiles(bullets, targets, (b, hit) => {
+      advanceProjectiles(bullets, enemyTargets(), (b, hit) => {
         spawnHitSparks(hit.x, hit.y, b.weapon);
         const enemy = hit.target.enemy || hit.target;
-        const index = enemies.indexOf(enemy);
-        if (index < 0) return;
-        // A dinosaur caught in its landing recovery takes extra damage.
-        const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
-        enemy.health -= b.damage * vulnerable;
-        enemy.hitTimer = 170;
-        if (enemy.health > 0) playEnemyHurt(enemy);
-        const direction = Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1);
-        const force = b.weapon === 'shotgun' ? 4.2 : (b.weapon === 'laser' ? 2.8 : 1.8);
-        enemy.x += direction * force;
-        if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * 0.15;
-        if (b.weapon === 'shotgun') {
-          screenShakeTimer = Math.max(screenShakeTimer, 55);
-          screenShakeStrength = Math.max(screenShakeStrength, 2.2);
-        }
-        if (enemy.health <= 0) {
-          addFloatingText(enemy.x + enemy.width / 2, enemy.y - 8, '+DROP', '#ffd66b');
-          spawnParticles(enemy);
-          spawnPickups(enemy);
-          playEnemyCue(enemy, 'Down');
-          fallenSprites.push({
-            type: enemy.type, x: enemy.x, y: enemy.y, width: enemy.width, height: enemy.height,
-            facing: enemySprite(enemy).facing, at: elapsedTime
-          });
-          enemies.splice(index, 1);
-        }
+        if (enemies.indexOf(enemy) < 0) return;
+        damageEnemy(enemy, b.damage, b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1));
       });
+      updateGrenades(dt);
       advanceProjectiles(enemyBullets, [player], (b, hit) => {
         spawnHitSparks(hit.x, hit.y, 'enemy');
         if (hit.target === player) damagePlayer(b.damage);
@@ -5108,6 +5374,7 @@
         ctx.fillStyle = laser ? '#d1ffff' : '#fff6ce';
         ctx.fillRect(x - b.width / 2, y - b.height / 2, b.width, b.height);
       });
+      drawGrenades(view);
       // Draw muzzle/shot flashes
       shotFlashes.forEach(f => {
         if (!onScreen(view, f.x, f.y, 0, 0, 24)) return;
@@ -5213,7 +5480,7 @@
     // one part-filled); the laser is a ten-segment energy cell. Filled marks
     // are solid and spent ones hollow; low ammo turns the marks amber and
     // adds a LOW tag; an empty magazine is struck through with an EMPTY tag.
-    const HUD_W = 372;
+    const HUD_W = 402;
     const HUD_H = 50;
     const HUD = {
       panel: 'rgba(13,16,20,0.9)', edge: '#3a424b', divider: '#272d34', text: '#eef1f4', muted: '#8f9aa6',
@@ -5243,6 +5510,7 @@
         reloading: Boolean(reloadKey), progress,
         health, healthStatus: health <= 30 ? 'low' : 'ok',
         gold: player.gold,
+        grenades: player.grenades, grenadeMax: GRENADE_MAX,
         stage: playMode === 'quickplay' ? 'QUICKPLAY' : `STAGE ${stageIndex + 1}/${STAGES.length}`
       };
     }
@@ -5366,6 +5634,7 @@
       c.fillStyle = HUD.divider;
       c.fillRect(84, 7, 1, HUD_H - 14);
       c.fillRect(298, 7, 1, HUD_H - 14);
+      c.fillRect(328, 7, 1, HUD_H - 14);
 
       // Vitals: cross (warning triangle when low), value, ten segments.
       const lowHp = m.healthStatus === 'low';
@@ -5432,8 +5701,16 @@
       c.fillStyle = m.reserve > 0 ? '#c9d2db' : HUD.amber;
       fillData(c, m.reserve, wx + 206, 40, 'right');
 
+      // Grenades: a glyph (hollow and amber when out) over the stock.
+      const gx = 298;
+      const out = m.grenades === 0;
+      drawGrenadeGlyph(c, gx + 6, 4, 18, !out, out ? HUD.amber : HUD.text);
+      c.font = font(600, 15, 'data');
+      c.fillStyle = out ? HUD.amber : HUD.text;
+      fillData(c, m.grenades, gx + 15, 40, 'center');
+
       // Status: stage, then gold.
-      const sx = 298;
+      const sx = 328;
       c.font = font(700, 11, 'display');
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
       c.fillStyle = HUD.cyan;
@@ -5460,9 +5737,21 @@
     const hudStrip = document.getElementById('hud-strip');
     const hudStripCtx = hudStrip.getContext('2d');
     const portraitView = window.matchMedia('(orientation: portrait)');
+    // The touch Grenade button shows the same stock.
+    const grenadeButton = document.getElementById('grenade-btn');
+    const grenadeCount = grenadeButton?.querySelector('.grenade-count');
+    let shownGrenades = null;
+    function syncGrenadeButton(n) {
+      if (!grenadeButton || n === shownGrenades) return;
+      shownGrenades = n;
+      grenadeCount.textContent = String(n);
+      grenadeButton.toggleAttribute('data-empty', n === 0);
+      grenadeButton.setAttribute('aria-label', n === 0 ? 'Grenade, none left' : `Grenade, ${n} left`);
+    }
     function renderHud() {
       const m = hudModel();
       syncHudReadout(m);
+      syncGrenadeButton(m.grenades);
       const strip = portraitView.matches;
       if (hudStrip.hidden === strip) hudStrip.hidden = !strip;
       if (!strip) { drawHUD(ctx, m, 8, 8, 1); return; }
@@ -5485,10 +5774,10 @@
     let hudLast = null;
     function syncHudReadout(m) {
       const text = `Health ${m.health} percent. ${m.name}: ${m.mag} of ${m.magazine} in the magazine, ${m.reserve} in reserve` +
-        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('/', ' of ')}.`;
+        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.grenades === 1 ? '1 grenade' : `${m.grenades} grenades`}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('/', ' of ')}.`;
       if (hudReadout.textContent !== text) hudReadout.textContent = text;
       const prev = hudLast;
-      hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus };
+      hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus, grenades: m.grenades };
       if (!prev) return;
       let say = '';
       if (prev.key !== m.key) say = `${m.name}: ${m.mag} in the magazine, ${m.reserve} in reserve.`;
@@ -5497,6 +5786,7 @@
       else if (m.status !== prev.status && m.status === 'empty' && !m.reloading) say = 'Magazine empty. Reload.';
       else if (m.status !== prev.status && m.status === 'low') say = `Low ammo: ${m.mag} left.`;
       else if (m.healthStatus !== prev.low && m.healthStatus === 'low') say = `Health low: ${m.health} percent.`;
+      else if (m.grenades === 0 && prev.grenades > 0) say = 'Last grenade thrown.';
       if (say) hudLive.textContent = hudLive.textContent === say ? `${say}​` : say;
     }
     window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT };
@@ -5735,14 +6025,25 @@
           const group = element('section', 'shop-group');
           group.append(element('h3', '', title));
           const list = element('div', 'menu-options');
-          SHOP_ITEMS.slice(column * 4, (column + 1) * 4).forEach((item, i) => {
+          SHOP_ITEMS.filter(item => (item.type === 'weapon') === (column === 0)).forEach(item => {
             const weapon = WEAPONS[item.key];
-            const row = addMenuRow(list, weapon?.name || item.name, column * 4 + i, true);
+            const row = addMenuRow(list, weapon?.name || item.name, SHOP_ITEMS.indexOf(item), true);
             row.classList.add('shop-row');
             // Ammo shows its quantity as a chip beside the price.
             if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
             row.append(element('small', 'shop-stats', detail));
+            if (item.type === 'grenade') {
+              // Drawn, so it needs no icon art.
+              const icon = element('canvas', 'shop-icon');
+              icon.width = 64;
+              icon.height = 48;
+              icon.setAttribute('aria-hidden', 'true');
+              drawGrenadeGlyph(icon.getContext('2d'), 12, 2, 40, true, '#e3e8ed');
+              row.classList.add('has-icon');
+              row.append(icon);
+              return;
+            }
             weaponIconsReady.then(() => {
               if (!row.isConnected) return;
               const icon = element('canvas', 'shop-icon');
@@ -5828,7 +6129,7 @@
       panel.append(options);
       if (mode === 'settings') addBackButton(panel, 'Back', 'system-button menu-back');
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Interact: E · Shop: P'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Interact: E · Shop: P'));
       }
     }
 
@@ -5864,12 +6165,14 @@
         SHOP_ITEMS.forEach((item, i) => {
           const owned = item.type === 'weapon' && player.ownedWeapons[item.key];
           const cost = item.cost ?? WEAPONS[item.key].cost;
-          const state = owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
-          const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : `${cost} G`);
+          const full = item.type === 'grenade' && player.grenades >= GRENADE_MAX;
+          const state = full ? 'full' : owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
+          const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : (state === 'full' ? 'Full' : `${cost} G`));
           const { row } = menuRows[i];
           row.dataset.state = state;
           menuRows[i].value.textContent = value;
           if (item.type === 'ammo') row.querySelector('.shop-stats').textContent = `In reserve ${player.reserveAmmo[item.ammoType]}`;
+          if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
         });
       }
       if (changed || moveFocus) {

@@ -51,7 +51,8 @@
     // Muffled and reused as the station scuttle's distant blasts (story cues).
     grenadeExplosion: ['grenade-explosion.mp3', 1.4]
   };
-  const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2 };
+  // Grenade blasts get their own small cap so a chain never floods the mix.
+  const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2, blast: 2 };
   // Story cues share the SFX master but have their own bus, cap and stop-all.
   const STORY_VOICE_LIMIT = 4;
   const storyVoices = [];
