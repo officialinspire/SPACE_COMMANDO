@@ -368,8 +368,8 @@
   const envArt = {};
   const envManifestURL = new URL('assets/environments/manifest.json', document.baseURI);
   // The manifests are small and read at once; each stage's images are
-  // requested by warmStageArt(): when that stage is entered or picked, and
-  // otherwise one stage at a time after the title screen (see warmLater).
+  // requested by warmStageArt(): when that stage is entered or picked on the
+  // Star Map, and otherwise one stage at a time once play has started.
   const envLevels = fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
     const levels = {};
     for (const [id, level] of Object.entries(manifest?.levels || {})) {
@@ -1536,6 +1536,9 @@
       }
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
+        // Story cues (the self-destruct alarm, door seals) stop with play
+        // rather than sounding over the pause menu or the shop.
+        if (previousState === 'play') stopStorySfx();
       }
       syncMenu(e.key.startsWith('Arrow'));
     }
@@ -1566,6 +1569,7 @@
       if (gameState === 'play' && document.body.dataset.boot === 'ready') {
         gameState = 'menu';
         mainMenuSelection = 0;
+        stopStorySfx();
         syncMenu();
       }
     }
