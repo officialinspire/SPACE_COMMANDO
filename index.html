@@ -76,14 +76,22 @@
     </div>
 
     <div id="mobile-controls" class="touch-controls" role="group" aria-label="Touch controls" hidden>
-      <!-- Left stick: drag the ring to move, crouch or climb; press the centre to jump. -->
-      <button id="stick-move" class="stick stick-move" type="button" aria-label="Move stick. Drag to move, crouch or climb. Press the centre to jump.">
-        <span class="stick-knob"></span><span class="stick-label">Jump</span>
-      </button>
-      <!-- Right stick: press to fire, hold for automatic fire, drag up or down to aim. -->
-      <button id="stick-aim" class="stick stick-aim" type="button" aria-label="Fire stick. Press to fire, hold for automatic weapons, drag up to aim up or down to crouch-fire.">
-        <span class="stick-knob"></span><span class="stick-label">Fire</span>
-      </button>
+      <!-- Each stick: a ring you drag (pointer only) and a fixed centre button.
+           Left: the ring moves, crouches and climbs; the centre is Jump (a press
+           there can also drag into movement). Right: the ring aims high or low;
+           the centre is Fire (hold for automatics, drag to aim while firing). -->
+      <div id="stick-move" class="stick stick-move">
+        <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
+        <button class="stick-center" type="button" data-key="Space" aria-label="Jump">Jump</button>
+      </div>
+      <div id="stick-aim" class="stick stick-aim">
+        <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
+        <button class="stick-center" type="button" data-key="z" aria-label="Fire. Hold for automatic weapons; drag up or down to aim.">Fire</button>
+      </div>
+      <!-- A long Jump bar between the sticks; the same jump as the left centre. -->
+      <button id="jump-bar" class="jump-bar" type="button" data-key="Space" aria-label="Jump">Jump</button>
+      <!-- Reserved space for a Grenade button (not yet in the game). -->
+      <div class="touch-slot touch-slot-grenade" aria-hidden="true"></div>
       <div class="touch-buttons touch-left">
         <button class="control-btn" type="button" data-key="Escape" aria-label="Pause menu">Menu</button>
       </div>

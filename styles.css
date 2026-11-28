@@ -564,66 +564,116 @@ button:disabled { cursor: wait; opacity: .6; }
   -webkit-touch-callout: none;
 }
 body:not([data-state="play"]) .touch-controls { display: none; }
+/* A stick assembly: the ring (the whole disc, dragged) and a fixed centre
+   button on top of it. The ring mark follows the drag. */
+.touch-controls {
+  --center: max(48px, calc(var(--stick) * .42));
+  /* Free width between the two sticks. */
+  --between: calc(100vw - var(--safe-left) - var(--safe-right) - 2 * (var(--gap) + var(--stick)));
+  --bar-w: clamp(92px, calc(var(--between) - 20px), 220px);
+  --bar-h: 46px;
+  --bar-bottom: calc(var(--safe-bottom) + var(--gap));
+  --grenade: 48px;
+}
 .stick {
   position: absolute;
   bottom: calc(var(--safe-bottom) + var(--gap));
   width: var(--stick);
   height: var(--stick);
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
+  pointer-events: none;
+}
+.stick-move { left: calc(var(--safe-left) + var(--gap)); }
+.stick-aim { right: calc(var(--safe-right) + var(--gap)); }
+.stick-ring {
+  position: absolute;
+  inset: 0;
   border: 2px solid #4a5562;
   border-radius: 50%;
-  background: radial-gradient(circle, #1d232c 0 33%, #151a21 34% 100%);
+  background: radial-gradient(circle, #1d232c 0 40%, #151a21 41% 100%);
   box-shadow: 0 4px 14px #000b, inset 0 0 0 1px #ffffff0d;
   pointer-events: auto;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
-.stick-move { left: calc(var(--safe-left) + var(--gap)); }
-.stick-aim { right: calc(var(--safe-right) + var(--gap)); }
-/* The centre zone of the move stick is the jump button. */
-.stick-move::before {
-  content: "";
+/* The movable ring, centred until dragged. */
+.ring-mark {
   position: absolute;
-  inset: 31%;
+  inset: 13%;
   border-radius: 50%;
-  border: 1px dashed #6a7684;
-}
-.stick-knob {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 40%;
-  height: 40%;
-  margin: -20% 0 0 -20%;
-  border-radius: 50%;
-  background: #2c343f;
-  border: 2px solid #6a7684;
+  border: 3px solid #5d6976;
+  box-shadow: inset 0 0 0 1px #0008;
   transform: translate(var(--kx, 0px), var(--ky, 0px));
   pointer-events: none;
 }
-.stick-label {
+.stick-center {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 50%;
   top: 50%;
-  transform: translateY(-50%);
+  z-index: 1;
+  width: var(--center);
+  height: var(--center);
+  min-width: 0;
+  min-height: 0;
+  margin: calc(var(--center) / -2) 0 0 calc(var(--center) / -2);
+  padding: 0;
+  border: 2px solid #6a7684;
+  border-radius: 50%;
+  background: #2c343f;
+  color: #e3e8ed;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 8px #000a;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.stick-aim .stick-ring { border-color: #8a6a3f; background: radial-gradient(circle, #2a2218 0 40%, #17140f 41% 100%); }
+.stick-aim .ring-mark { border-color: #8a6a3f; }
+.stick-aim .stick-center { background: #4a3826; border-color: var(--amber); color: #ffe2b8; }
+.stick[data-ring="true"] .stick-ring { border-color: var(--cyan); }
+.stick[data-ring="true"] .ring-mark { border-color: var(--cyan); }
+.stick-move[data-center="true"] .stick-center { background: #35555c; border-color: var(--cyan); color: #fff; }
+.stick-aim[data-ring="true"] .stick-ring, .stick-aim[data-ring="true"] .ring-mark { border-color: var(--amber-strong); }
+.stick-aim[data-center="true"] .stick-center { background: #7a5a33; border-color: var(--amber-strong); color: #fff; }
+/* The SPACE-style Jump bar, centred between the sticks. */
+.jump-bar {
+  position: absolute;
+  left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2);
+  bottom: var(--bar-bottom);
+  width: var(--bar-w);
+  height: var(--bar-h);
+  min-height: 44px;
+  margin-left: calc(var(--bar-w) / -2);
+  padding: 0;
+  border: 1px solid #5d6976;
+  border-bottom-width: 3px;
+  border-radius: 9px;
+  background: linear-gradient(#232a33, #171c23);
+  color: #d6dde4;
   font-family: var(--display);
   font-weight: 700;
   font-size: 14px;
-  letter-spacing: .1em;
+  letter-spacing: .22em;
   text-transform: uppercase;
-  color: #d6dde4;
+  box-shadow: 0 3px 10px #000b;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.jump-bar.pressed { border-color: var(--cyan); border-bottom-width: 1px; background: #26424a; color: #fff; }
+/* Reserved for a Grenade button: beside the bar in landscape, above it in
+   portrait. Nothing is drawn yet. */
+.touch-slot-grenade {
+  position: absolute;
+  width: var(--grenade);
+  height: var(--grenade);
+  left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 + var(--bar-w) / 2 + 12px);
+  bottom: calc(var(--bar-bottom) + (var(--bar-h) - var(--grenade)) / 2);
   pointer-events: none;
 }
-.stick-aim { border-color: #8a6a3f; background: radial-gradient(circle, #2a2218 0 33%, #17140f 34% 100%); }
-.stick-aim .stick-knob { background: #4a3826; border-color: var(--amber); }
-.stick-aim .stick-label { color: #ffe2b8; }
-.stick[data-active="true"] { border-color: var(--cyan); }
-.stick-move[data-jump="true"] .stick-knob { background: #35555c; border-color: var(--cyan); }
-.stick-aim[data-active="true"] { border-color: var(--amber-strong); }
-.stick-aim[data-active="true"] .stick-knob { background: #7a5a33; }
 .touch-buttons {
   position: absolute;
   display: flex;
@@ -655,11 +705,20 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 /* Short landscape: slightly smaller sticks. */
 @media (orientation: landscape) and (max-height: 420px) {
   .touch-controls { --stick: clamp(92px, 30vh, 118px); --gap: max(8px, 1.2vw); }
+  /* The bar sits low, under the deck line, to keep the player in view. */
+  .touch-controls { --bar-h: 44px; --bar-bottom: calc(var(--safe-bottom) + 2px); }
 }
 /* Portrait: the sticks sit in the space below the playfield. */
 @media (orientation: portrait) {
   .touch-controls { --stick: clamp(104px, 30vw, 140px); --gap: max(14px, 4vw); }
+  /* Grenade above the bar, between the sticks. */
+  .touch-slot-grenade { left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 - var(--grenade) / 2); bottom: calc(var(--bar-bottom) + var(--bar-h) + 8px); }
   body[data-touch] .game-shell { padding-bottom: calc(var(--safe-bottom) + 30vw + 72px); }
+}
+/* Narrow portrait (320–360 px): slightly smaller sticks so the bar fits
+   between them, and the Grenade slot above it stays under Use. */
+@media (orientation: portrait) and (max-width: 360px) {
+  .touch-controls { --stick: 96px; --gap: 10px; }
 }
 /* On touch screens menus and scenes cover the whole screen; the controls
    are hidden outside play, so nothing is reserved for them there. */

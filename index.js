@@ -1553,111 +1553,170 @@
       }
 
       // ------------------------------------------------------- thumb sticks
-      // Positions are measured from the stick's centre as a fraction of its
-      // radius. Inside the dead zone nothing is held. Horizontal input needs
-      // HORIZONTAL; up and down need VERTICAL and an angle within 55° of
-      // straight up or down, so a sideways drag never crouches or climbs.
-      const STICK = { dead: 0.24, horizontal: 0.3, vertical: 0.5, verticalSlope: Math.tan(55 * Math.PI / 180), jumpZone: 0.36, travel: 0.55 };
+      // Each stick is a ring you drag and a fixed centre button, siblings in
+      // one assembly. Positions are measured from the assembly's centre as a
+      // fraction of its radius. Inside the dead zone nothing is held.
+      // Horizontal input needs HORIZONTAL; up and down need VERTICAL and an
+      // angle within 55° of straight up or down, so a sideways drag never
+      // crouches or climbs.
+      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, crouch)
+      //   Jump centre  Space; the same touch can drag into movement
+      //   aim ring     AimUp/AimDown: aim high or low without firing
+      //   Fire centre  z (one round, held for automatics); dragging from it
+      //                aims too, for one-thumb aim and fire
+      // Every contact owns the keys it holds, by pointer ID, through the
+      // counted touchKeys, so letting go of one never drops another's (or a
+      // keyboard key).
+      const STICK = { dead: 0.24, horizontal: 0.3, vertical: 0.5, verticalSlope: Math.tan(55 * Math.PI / 180), travel: 0.42 };
+      const contacts = new Map();
       const sticks = [];
+      const holdKeys = (contact, next) => {
+        for (const k of contact.keys) if (!next.has(k)) releaseGameplayKey(touchKeys, k);
+        for (const k of next) if (!contact.keys.has(k)) pressGameplayKey(touchKeys, k);
+        contact.keys = next;
+      };
+      function endContact(pointerId) {
+        const contact = contacts.get(pointerId);
+        if (!contact) return;
+        contacts.delete(pointerId);
+        holdKeys(contact, new Set());
+        try { if (contact.target.hasPointerCapture?.(pointerId)) contact.target.releasePointerCapture(pointerId); } catch {}
+        pointerActivity.set(contact.target, performance.now());
+        contact.stick?.sync();
+      }
+      // A contact on `target` holding `base` keys, plus drag directions when
+      // it belongs to a stick.
+      function startContact(event, target, base, stick = null) {
+        if (event.cancelable) event.preventDefault();
+        event.stopPropagation();
+        if (contacts.has(event.pointerId)) return null;
+        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null };
+        contacts.set(event.pointerId, contact);
+        pointerActivity.set(target, performance.now());
+        try { target.setPointerCapture(event.pointerId); } catch {}
+        if (base.size) vibrate(event.pointerType);
+        moveContact(contact, event);
+        return contact;
+      }
+      function moveContact(contact, event) {
+        const next = new Set(contact.base);
+        if (contact.stick) {
+          contact.v = contact.stick.vector(event);
+          for (const k of contact.stick.directions(contact.v)) next.add(k);
+          contact.stick.last = contact;
+        }
+        holdKeys(contact, next);
+        contact.stick?.sync();
+      }
+      function watchContact(target) {
+        target.addEventListener('pointermove', event => {
+          const contact = contacts.get(event.pointerId);
+          if (!contact || contact.target !== target) return;
+          if (event.cancelable) event.preventDefault();
+          moveContact(contact, event);
+        }, { passive: false });
+        // Lifting, a cancel (system gesture, palm) or losing capture ends
+        // that one contact only.
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+          target.addEventListener(type, event => {
+            const contact = contacts.get(event.pointerId);
+            if (contact && contact.target === target) endContact(event.pointerId);
+          });
+        }
+        target.addEventListener('contextmenu', event => event.preventDefault());
+      }
+      // Wherever a pointer's end lands (its control hidden mid-press, or
+      // capture taken by another element), it ends that pointer's contact.
+      for (const type of ['pointerup', 'pointercancel']) {
+        document.addEventListener(type, event => endContact(event.pointerId), true);
+      }
+      // Keyboard and assistive activation of a native button: one press of
+      // its key. The compatibility click after a pointer press is ignored.
+      function nativeActivation(btn, key) {
+        btn.addEventListener('click', event => {
+          event.stopPropagation();
+          if (performance.now() - (pointerActivity.get(btn) ?? -Infinity) < POINTER_CLICK_WINDOW) return;
+          pressGameplayKey(touchKeys, key);
+          releaseGameplayKey(touchKeys, key);
+        });
+      }
+
       function makeStick(el, kind) {
-        const stick = { el, kind, knob: el.querySelector('.stick-knob'), pointerId: null, keys: new Set(), lastPointer: -Infinity };
-        const setKeys = next => {
-          for (const k of stick.keys) if (!next.has(k)) releaseGameplayKey(touchKeys, k);
-          for (const k of next) if (!stick.keys.has(k)) pressGameplayKey(touchKeys, k);
-          stick.keys = next;
-        };
-        const vector = event => {
+        const ring = el.querySelector('.stick-ring');
+        const center = el.querySelector('.stick-center');
+        const stick = { el, kind, ring, center, last: null };
+        stick.vector = event => {
           const box = el.getBoundingClientRect();
           const r = box.width / 2;
           return { x: (event.clientX - box.left - r) / r, y: (event.clientY - box.top - r) / r, r };
         };
-        const directions = (v, keys) => {
-          const d = Math.hypot(v.x, v.y);
-          if (d < STICK.dead) return keys;
-          if (kind === 'move' && Math.abs(v.x) >= STICK.horizontal) keys.add(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
-          if (Math.abs(v.y) >= STICK.vertical && Math.abs(v.x) <= Math.abs(v.y) * STICK.verticalSlope) keys.add(v.y < 0 ? 'ArrowUp' : 'ArrowDown');
+        stick.directions = v => {
+          const keys = [];
+          if (Math.hypot(v.x, v.y) < STICK.dead) return keys;
+          const vertical = Math.abs(v.y) >= STICK.vertical && Math.abs(v.x) <= Math.abs(v.y) * STICK.verticalSlope;
+          if (kind === 'move') {
+            if (Math.abs(v.x) >= STICK.horizontal) keys.push(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
+            if (vertical) keys.push(v.y < 0 ? 'ArrowUp' : 'ArrowDown');
+          } else if (vertical) keys.push(v.y < 0 ? 'AimUp' : 'AimDown');
           return keys;
         };
-        const show = v => {
-          const d = Math.min(1, Math.hypot(v.x, v.y));
-          const angle = Math.atan2(v.y, v.x);
-          el.style.setProperty('--kx', `${Math.cos(angle) * d * STICK.travel * v.r}px`);
-          el.style.setProperty('--ky', `${Math.sin(angle) * d * STICK.travel * v.r}px`);
+        // The ring follows the contact that moved last; the centre stays put.
+        stick.sync = () => {
+          const mine = [...contacts.values()].filter(c => c.stick === stick);
+          const shown = mine.includes(stick.last) ? stick.last : mine.at(-1);
+          const v = shown?.v;
+          const d = v ? Math.min(1, Math.hypot(v.x, v.y)) : 0;
+          const angle = v ? Math.atan2(v.y, v.x) : 0;
+          el.style.setProperty('--kx', `${(Math.cos(angle) * d * STICK.travel * (v?.r || 0)).toFixed(1)}px`);
+          el.style.setProperty('--ky', `${(Math.sin(angle) * d * STICK.travel * (v?.r || 0)).toFixed(1)}px`);
+          el.dataset.ring = String(mine.some(c => c.target === ring));
+          el.dataset.center = String(mine.some(c => c.target === center));
+          el.dataset.active = String(mine.length > 0);
         };
-        stick.release = () => {
-          if (stick.pointerId !== null) {
-            try { el.releasePointerCapture(stick.pointerId); } catch {}
-          }
-          stick.pointerId = null;
-          setKeys(new Set());
-          el.dataset.active = 'false';
-          el.dataset.jump = 'false';
-          el.style.setProperty('--kx', '0px');
-          el.style.setProperty('--ky', '0px');
-        };
-        el.addEventListener('pointerdown', event => {
-          if (event.cancelable) event.preventDefault();
-          event.stopPropagation();
-          if (stick.pointerId !== null) return;
-          stick.pointerId = event.pointerId;
-          stick.lastPointer = performance.now();
-          try { el.setPointerCapture(event.pointerId); } catch {}
-          const v = vector(event);
-          const keys = new Set();
-          if (kind === 'move') {
-            // A deliberate press in the centre jumps once; the same touch can
-            // then drag into movement. A press on the ring only moves.
-            if (Math.hypot(v.x, v.y) <= STICK.jumpZone) {
-              keys.add('Space');
-              el.dataset.jump = 'true';
-              vibrate(event.pointerType);
-            }
-          } else {
-            // Fire: one round on the press, sustained while held for automatics.
-            keys.add('z');
-          }
-          setKeys(directions(v, keys));
-          el.dataset.active = 'true';
-          show(v);
+        // The ring takes one contact at a time; a second finger is ignored.
+        ring.addEventListener('pointerdown', event => {
+          if ([...contacts.values()].some(c => c.target === ring)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
+          startContact(event, ring, new Set(), stick);
         }, { passive: false });
-        el.addEventListener('pointermove', event => {
-          if (event.pointerId !== stick.pointerId) return;
-          if (event.cancelable) event.preventDefault();
-          const v = vector(event);
-          const keys = new Set([...stick.keys].filter(k => k === 'Space' || k === 'z'));
-          setKeys(directions(v, keys));
-          show(v);
+        center.addEventListener('pointerdown', event => {
+          startContact(event, center, new Set([center.dataset.key]), stick);
         }, { passive: false });
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-          el.addEventListener(type, event => {
-            if (event.pointerId !== stick.pointerId) return;
-            stick.lastPointer = performance.now();
-            stick.release();
-          });
-        }
-        el.addEventListener('contextmenu', event => event.preventDefault());
-        // Keyboard and assistive activation: the move stick jumps, the fire stick fires once.
-        el.addEventListener('click', event => {
-          event.stopPropagation();
-          if (performance.now() - stick.lastPointer < POINTER_CLICK_WINDOW) return;
-          const k = kind === 'move' ? 'Space' : 'z';
-          pressGameplayKey(touchKeys, k);
-          releaseGameplayKey(touchKeys, k);
-        });
+        watchContact(ring);
+        watchContact(center);
+        nativeActivation(center, center.dataset.key);
+        stick.sync();
         sticks.push(stick);
         return stick;
       }
       makeStick(document.getElementById('stick-move'), 'move');
       makeStick(document.getElementById('stick-aim'), 'aim');
 
+      // The Jump bar: the same buffered Space as the Jump centre. Holding
+      // both is one held Space, so it never jumps twice.
+      const jumpBar = document.getElementById('jump-bar');
+      jumpBar.addEventListener('pointerdown', event => {
+        const contact = startContact(event, jumpBar, new Set(['Space']));
+        if (contact) jumpBar.classList.add('pressed');
+      }, { passive: false });
+      watchContact(jumpBar);
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        jumpBar.addEventListener(type, () => {
+          if (![...contacts.values()].some(c => c.target === jumpBar)) jumpBar.classList.remove('pressed');
+        });
+      }
+      nativeActivation(jumpBar, 'Space');
+
       // Called on blur, hidden tab, pause and other state changes, rotation
       // and fullscreen changes: every held control lets go.
       clearTouchInputs = () => {
-        for (const stick of sticks) stick.release();
+        for (const pointerId of [...contacts.keys()]) endContact(pointerId);
+        for (const stick of sticks) { stick.last = null; stick.sync(); }
+        jumpBar.classList.remove('pressed');
         for (const pointerId of [...buttonPointers.keys()]) releaseButton(pointerId);
         for (const btn of buttons) btn.classList.remove('pressed');
         touchKeys.clear();
       };
+      window.commandoTouch = { contacts, touchKeys };
     }
 
     // Collections for dynamic entities
@@ -3421,9 +3480,13 @@
       const down = held('ArrowDown') || held('s');
       const left = held('ArrowLeft') || held('a');
       const right = held('ArrowRight') || held('d');
+      // The touch aim ring holds AimUp/AimDown: aim high or low without the
+      // ladder and crouch meanings of the arrows. Aiming low crouches.
+      const aimUp = held('AimUp');
+      const aimDown = held('AimDown');
       const shootTap = pressedKeys.has('z');
       const trigger = shootTap || (weapon.auto && held('z'));
-      const aimingUp = up && (shootTap || held('z'));
+      const aimingUp = (up || aimUp) && (shootTap || held('z'));
 
       if (pressedKeys.has('Space')) jumpBuffer = MOVEMENT.jumpBufferMs;
       if (wasGrounded) coyoteTime = MOVEMENT.coyoteMs;
@@ -3453,7 +3516,7 @@
         coyoteTime = 0;
       }
 
-      player.isDucking = !player.isClimbing && ((wasGrounded && down && !up) || !canStand);
+      player.isDucking = !player.isClimbing && ((wasGrounded && (down || aimDown) && !(up || aimUp)) || !canStand);
       player.height = player.isDucking ? Math.floor(player.baseHeight * 0.6) : player.baseHeight;
       player.y = bottom - player.height;
 
