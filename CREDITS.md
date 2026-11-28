@@ -32,11 +32,11 @@ Story cues (radio squelch, the Analyst's signature, playback glitch, seal releas
 
 ## Typeface
 
-**Barlow Condensed** SemiBold and Bold is by The Barlow Project Authors and licensed under the SIL Open Font License 1.1. It was packaged by Fontsource (`@fontsource/barlow-condensed` 5.1.0). See [assets/fonts/README.md](assets/fonts/README.md) and [assets/fonts/OFL.txt](assets/fonts/OFL.txt).
+**Barlow Condensed** (SemiBold, Bold) and **Barlow** (Regular, Medium, SemiBold) are by The Barlow Project Authors and licensed under the SIL Open Font License 1.1. They were packaged by Fontsource (`@fontsource/barlow-condensed` 5.1.0 and `@fontsource/barlow` 5.1.0). See [assets/fonts/README.md](assets/fonts/README.md) and [assets/fonts/OFL.txt](assets/fonts/OFL.txt).
 
 ## Dependencies
 
-No third-party code ships with the game: it's plain HTML, CSS and JavaScript with no libraries. The font above is the only third-party dependency.
+No third-party code ships with the game: it's plain HTML, CSS and JavaScript with no libraries. The fonts above are the only third-party dependency.
 
 ## Attribution gaps for review
 
