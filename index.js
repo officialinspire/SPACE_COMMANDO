@@ -900,6 +900,8 @@
     // Unshaken view in world units. Gameplay checks read this directly.
     // Canvas px from the top covered by screen-space UI over the playfield.
     let screenBandPx = CAMERA.hudPx;
+    // Canvas px covered by the HUD band (0 when it sits above the playfield).
+    let hudBandPx = CAMERA.hudPx;
     const camera = { x: 0, y: maxViewY, look: 1, lookVelocity: 0, lead: 0, yVelocity: 0, support: groundY, facing: 1, facingFor: 0 };
 
     // ---------------------------------------------------------------------
@@ -2560,15 +2562,16 @@
       const prompt = show && story.near ? story.data.anchors[story.near].prompt : '';
       setCached('interact', prompt, v => {
         interactButton.hidden = !v;
-        interactButton.setAttribute('aria-label', v ? `Interact: ${v}` : 'Interact');
+        interactButton.setAttribute('aria-label', v ? `Use: ${v}` : 'Use');
       });
-      if (!show) { screenBandPx = CAMERA.hudPx; return; }
+      const band = Math.max(CAMERA.hudPx, hudBandPx);
+      if (!show) { screenBandPx = band; return; }
       // When the objective panel covers the top of the playfield (it sits
       // above it in portrait), the camera keeps the player's head below it.
       const canvasBox = canvas.getBoundingClientRect();
       const panelBox = objectivePanel.getBoundingClientRect();
       const panelBottom = (panelBox.bottom - canvasBox.top) * height / canvasBox.height;
-      screenBandPx = panelBox.top >= canvasBox.top && panelBottom > CAMERA.hudPx ? Math.min(height * 0.4, panelBottom) : CAMERA.hudPx;
+      screenBandPx = panelBox.top >= canvasBox.top && panelBottom > band ? Math.min(height * 0.4, panelBottom) : band;
       const step = story.data.steps[story.step];
       setCached('objective', step?.text || '', v => { objectiveText.textContent = v; });
       const parts = [];
@@ -5572,6 +5575,10 @@
       cyan: '#8adddf', amber: '#f4c37b', amberInk: '#241805', danger: '#ff9f86', spent: '#5c6670', track: '#20262d',
       brass: '#c9a86a', gold: '#f3e7cf'
     };
+    // HUD type sizes in HUD units. The band is drawn at device resolution,
+    // and these keep the smallest label at about 9 CSS px on a 667 px
+    // landscape phone (11 × 0.83) and above 8.5 on a 568 px one.
+    const HUD_TYPE = { tag: 10.5, label: 11, name: 13.5, nameMin: 11, stage: 12, reserve: 14 };
     const MAG_KIND = { pistol: 'rounds', shotgun: 'shells', rifle: 'ticks', laser: 'cell' };
     const MAG_PER = { rounds: 1, shells: 1, ticks: 5, cell: 3 };
 
@@ -5685,15 +5692,15 @@
     }
 
     function drawHudTag(c, text, x, y, style) {
-      c.font = font(700, 9.5, 'display');
+      c.font = font(700, HUD_TYPE.tag, 'display');
       const w = c.measureText(text).width + 9;
       if (style === 'solid' || style === 'danger') {
         c.fillStyle = style === 'danger' ? HUD.danger : HUD.amber;
-        hudRoundRect(c, x - w, y - 9, w, 12, 2); c.fill();
+        hudRoundRect(c, x - w, y - 10, w, 13, 2); c.fill();
         c.fillStyle = HUD.amberInk;
       } else {
-        c.strokeStyle = HUD.amber; c.lineWidth = 1;
-        hudRoundRect(c, x - w + 0.5, y - 8.5, w - 1, 11, 2); c.stroke();
+        c.strokeStyle = HUD.amber; c.lineWidth = 1.2;
+        hudRoundRect(c, x - w + 0.5, y - 9.5, w - 1, 12, 2); c.stroke();
         c.fillStyle = HUD.amber;
       }
       c.textAlign = 'center';
@@ -5734,7 +5741,7 @@
       c.font = font(600, 19, 'data');
       c.fillStyle = hpColor;
       const hpW = fillData(c, m.health, 27, 22);
-      c.font = font(600, 10, 'display');
+      c.font = font(600, HUD_TYPE.label, 'display');
       c.fillStyle = HUD.muted;
       c.fillText('HP', 30 + hpW, 22);
       const segs = 10, segGap = 1.6, barX = 10, barW = 64, segW = (barW - segGap * (segs - 1)) / segs;
@@ -5748,10 +5755,19 @@
       // Weapon: silhouette, name, tag, magazine or reload, count, reserve.
       const wx = 84;
       const hasIcon = drawWeaponIcon(c, m.key, 'silhouette', wx + 8, 5, 32, 16);
-      c.font = font(700, 12.5, 'display');
+      // The name shares its row with a status tag: it steps down a size or
+      // two when both would not fit, never under HUD_TYPE.nameMin.
+      const tag = m.reloading ? null : (m.dry ? 'NO AMMO' : (m.status === 'empty' ? 'EMPTY' : (m.status === 'low' ? 'LOW' : null)));
+      c.font = font(700, HUD_TYPE.tag, 'display');
+      const tagW = tag ? c.measureText(tag).width + 9 + 5 : 0;
+      const nameX = wx + (hasIcon ? 46 : 9);
+      const name = m.name.toUpperCase();
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+      let size = HUD_TYPE.name;
+      c.font = font(700, size, 'display');
+      while (size > HUD_TYPE.nameMin && nameX + c.measureText(name).width > wx + 150 - tagW) { size -= 0.5; c.font = font(700, size, 'display'); }
       c.fillStyle = HUD.text;
-      c.fillText(m.name.toUpperCase(), wx + (hasIcon ? 46 : 9), 18);
+      c.fillText(name, nameX, 18);
       if ('letterSpacing' in c) c.letterSpacing = '0px';
       if (!m.reloading) {
         if (m.dry) drawHudTag(c, 'NO AMMO', wx + 150, 18, 'danger');
@@ -5762,12 +5778,12 @@
         } else if (m.status === 'low') drawHudTag(c, 'LOW', wx + 150, 18, 'outline');
       }
       if (m.reloading) {
-        c.font = font(700, 10, 'display');
-        if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+        c.font = font(700, HUD_TYPE.label, 'display');
+        if ('letterSpacing' in c) c.letterSpacing = '0.6px';
         c.fillStyle = HUD.cyan;
         c.fillText('RELOADING', wx + 9, 39);
         if ('letterSpacing' in c) c.letterSpacing = '0px';
-        const bx = wx + 66, bw = 82;
+        const bx = wx + 72, bw = 76;
         c.fillStyle = HUD.track; c.fillRect(bx, 31, bw, 6);
         c.fillStyle = HUD.cyan; c.fillRect(bx, 31, bw * m.progress, 6);
         c.fillStyle = HUD.text; c.fillRect(bx + bw * m.progress - 1, 29, 2, 10);
@@ -5782,7 +5798,7 @@
       if (!drawWeaponIcon(c, m.key, glyph, wx + 160, 28, 8, 13)) {
         drawMagMark(c, m.kind === 'cell' ? 'ticks' : m.kind, wx + 161, 29, m.kind === 'shells' ? 7 : 5, 11, m.reserve > 0 ? 1 : 0, m.kind === 'cell' ? HUD.cyan : HUD.text);
       }
-      c.font = font(600, 13, 'data');
+      c.font = font(600, HUD_TYPE.reserve, 'data');
       c.fillStyle = m.reserve > 0 ? '#c9d2db' : HUD.amber;
       fillData(c, m.reserve, wx + 206, 40, 'right');
 
@@ -5796,7 +5812,7 @@
 
       // Status: stage, then gold.
       const sx = 328;
-      c.font = font(700, 11, 'display');
+      c.font = font(700, HUD_TYPE.stage, 'display');
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
       c.fillStyle = HUD.cyan;
       c.fillText(m.stage, sx + 9, 18);
@@ -5837,9 +5853,14 @@
       const m = hudModel();
       syncHudReadout(m);
       syncGrenadeButton(m.grenades);
-      const strip = portraitView.matches;
-      if (hudStrip.hidden === strip) hudStrip.hidden = !strip;
-      if (!strip) { drawHUD(ctx, m, 8, 8, 1); return; }
+      // Always the overlay canvas, at device resolution: over the playfield's
+      // top left in landscape, above the playfield in portrait.
+      if (hudStrip.hidden) hudStrip.hidden = false;
+      if (!portraitView.matches) {
+        const box = hudStrip.getBoundingClientRect();
+        const field = canvas.getBoundingClientRect();
+        hudBandPx = field.height ? Math.ceil((box.bottom - field.top) * height / field.height) + 2 : CAMERA.hudPx;
+      } else hudBandPx = 0;
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(hudStrip.clientWidth * dpr));
       const h = Math.max(1, Math.round(w * HUD_H / HUD_W));
@@ -5874,7 +5895,8 @@
       else if (m.grenades === 0 && prev.grenades > 0) say = 'Last grenade thrown.';
       if (say) hudLive.textContent = hudLive.textContent === say ? `${say}​` : say;
     }
-    window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT };
+    window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT,
+      fonts: () => ({ smallest: HUD_TYPE.tag, name: HUD_TYPE.name, reserve: HUD_TYPE.reserve, numbers: 19 }) };
 
     // Native menu controls sit over the Canvas, sharing the game's keyboard
     // selection indices and shop actions with the touch controls.
@@ -6218,7 +6240,7 @@
       panel.append(options);
       if (mode === 'settings') addBackButton(panel, 'Back', 'system-button menu-back');
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Interact: E · Shop: P'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
     }
 

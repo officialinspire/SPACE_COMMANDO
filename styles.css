@@ -455,7 +455,8 @@ button:disabled { cursor: wait; opacity: .6; }
 .story-hud { position: absolute; inset: 0; pointer-events: none; font-size: clamp(10px, 1.85cqw, 15px); }
 .story-objective {
   position: absolute;
-  top: 13.6%;
+  /* Just under the HUD band: 1.78% + its height (11.12% of the playfield at scale 1). */
+  top: calc(1.78% + 11.12% * var(--hud-scale) + 0.7%);
   left: 1.1%;
   max-width: min(44%, 360px);
   padding: .35em .7em .45em;
@@ -489,7 +490,7 @@ button:disabled { cursor: wait; opacity: .6; }
   top: 1.8%;
   right: 1.1%;
   /* Clear of the HUD band (402 of 800 canvas px, from 1%). */
-  width: min(56%, 480px, 100% - 53.4%);
+  width: min(56%, 480px, 100% - 3.1% - 50.25% * var(--hud-scale));
   font-size: 1em;
   background: #0a0d11f7;
   box-shadow: 0 4px 14px #000a;
@@ -517,11 +518,18 @@ button:disabled { cursor: wait; opacity: .6; }
 }
 /* Portrait phones have room above and below the playfield: the objective
    sits above it and captions below, leaving the action clear. */
-/* The HUD strip (portrait only) sits directly above the playfield and the
-   objective above it; the stage reserves that height so neither leaves the
-   screen. 402:50 is the HUD band's shape in index.js. */
-.hud-strip { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(100%, 520px); aspect-ratio: 402 / 50; }
+/* The HUD band is its own canvas at device resolution. In landscape it sits
+   over the playfield's top left (8 px in on the 800-px canvas, 402:50) and
+   grows 12% on landscape phones; the objective and radio caption follow its
+   size through --hud-scale. In portrait it sits directly above the
+   playfield with the objective above it; the stage reserves that height
+   so neither leaves the screen. */
+#game-container { --hud-scale: 1; }
+/* Landscape phones (a playfield 420 px tall or less, whatever the width). */
+@container (max-height: 420px) { #game-container { --hud-scale: 1.12; } }
+.hud-strip { position: absolute; left: 1%; top: 1.78%; width: calc(50.25% * var(--hud-scale)); aspect-ratio: 402 / 50; pointer-events: none; }
 @media (orientation: portrait) {
+  .hud-strip { left: 0; top: auto; bottom: calc(100% + 6px); width: min(100%, 520px); }
   .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 402 + 6px); }
   .story-hud { font-size: 12px; }
   .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 402); left: 0; max-width: 100%; }
@@ -665,6 +673,13 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   -webkit-tap-highlight-color: transparent;
 }
 .jump-bar.pressed { border-color: var(--cyan); border-bottom-width: 1px; background: #26424a; color: #fff; }
+/* Pressed and held states change shape, not only colour: centre buttons
+   shrink inside an outer ring, a dragged ring thickens, and pill buttons
+   and the bar sink with an inner ring. */
+.stick[data-center="true"] .stick-center { transform: scale(.9); outline: 3px solid currentColor; outline-offset: 3px; }
+.stick[data-ring="true"] .ring-mark { border-width: 6px; }
+.jump-bar.pressed { transform: translateY(2px); box-shadow: inset 0 0 0 2px currentColor; }
+.control-btn.pressed { transform: translateY(2px) scale(.96); box-shadow: inset 0 0 0 2px currentColor; }
 /* The Grenade button: beside the bar in landscape, above it in portrait. */
 .touch-slot-grenade {
   position: absolute;
@@ -736,6 +751,16 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   .touch-controls { --stick: clamp(92px, 30vh, 118px); --gap: max(8px, 1.2vw); }
   /* The bar sits low, under the deck line, to keep the player in view. */
   .touch-controls { --bar-h: 44px; --bar-bottom: calc(var(--safe-bottom) + 2px); }
+  /* The bar leaves room for the Grenade button on each side. */
+  .touch-controls { --bar-w: clamp(92px, calc(var(--between) - 2 * (var(--grenade-w) + 14px)), 220px); }
+}
+/* Very short landscape (iPhone SE): the bar draws 36 px tall so it stays
+   under the player's feet, and an invisible strip above it keeps the touch
+   target 44 px. */
+@media (orientation: landscape) and (max-height: 340px) {
+  .touch-controls { --bar-h: 36px; }
+  .jump-bar { min-height: 0; }
+  .jump-bar::before { content: ""; position: absolute; left: 0; right: 0; top: -9px; height: 9px; }
 }
 /* Portrait: the sticks sit in the space below the playfield. */
 @media (orientation: portrait) {
