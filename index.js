@@ -159,7 +159,7 @@
       'Zombie hurt: Monster Sound Effects Pack, “monster-3” by Ogrebane (OpenGameArt)',
       'Station blasts: “Explosion / Gun” by SamsterBirdies (Freesound)',
       'Radio, alarm, ignition and archive cues: synthesized for SPACE COMMANDO']],
-    ['Typeface', ['Barlow Condensed SemiBold and Bold by The Barlow Project Authors, SIL Open Font License 1.1, packaged by Fontsource (@fontsource/barlow-condensed 5.1.0).']],
+    ['Typefaces', ['Barlow Condensed and Barlow by The Barlow Project Authors, SIL Open Font License 1.1, packaged by Fontsource (@fontsource/barlow-condensed and @fontsource/barlow 5.1.0).']],
     ['Software', ['No third-party code libraries ship with the game.']],
     ['Thanks for playing', ['']]
   ];
@@ -505,7 +505,7 @@
     followXMs: 60,     // horizontal follow time constant
     followYMs: 150,    // vertical settle time
     fallFollowMs: 105, // vertical settle time while falling toward a lower landing
-    hudPx: 56,         // screen-space HUD band (canvas px); converted to world units by the zoom
+    hudPx: 60,         // screen-space HUD band (canvas px); converted to world units by the zoom
     footroom: 22,      // dead zone: keep this much space below the next landing
     supportDeadband: 40 // landings closer than this to the resting deck (cover tops) don't move the view
   };
@@ -747,6 +747,51 @@
   function init() {
     const canvas = document.getElementById('game-canvas');
     const ctx = canvas.getContext('2d');
+    // Type tokens shared with styles.css: :root --display, --body and --data
+    // are read once styles apply, so Canvas text uses the same faces and
+    // fallbacks as the DOM. Canvas has no tabular-figure switch, so numbers
+    // go through fillData(), which sets each digit in a fixed-width cell.
+    const FONT = {
+      display: '"Barlow Condensed", "Barlow Condensed Fallback", "Arial Narrow", sans-serif',
+      body: '"Barlow", "Barlow Fallback", system-ui, sans-serif',
+      data: '"Barlow", "Barlow Fallback", system-ui, sans-serif'
+    };
+    (() => {
+      const css = getComputedStyle(document.documentElement);
+      for (const kind of Object.keys(FONT)) {
+        const value = css.getPropertyValue(`--${kind}`).trim();
+        if (value && !value.startsWith('var(')) FONT[kind] = value;
+      }
+      // Canvas only uses a face the document has loaded; ask for the HUD's.
+      for (const spec of ['600 12px "Barlow Condensed"', '700 12px "Barlow Condensed"', '500 12px Barlow', '600 12px Barlow']) {
+        document.fonts?.load(spec).catch(() => {});
+      }
+    })();
+    const font = (weight, size, kind = 'body') => `${weight} ${size}px ${FONT[kind]}`;
+    const digitCells = new Map();
+    // Fill `text` with tabular digits; returns the drawn width.
+    function fillData(c, text, x, y, align = 'left') {
+      const str = String(text);
+      let cell = digitCells.get(c.font);
+      if (cell === undefined) {
+        cell = Math.max(...'0123456789'.split('').map(d => c.measureText(d).width));
+        if (digitCells.size > 64) digitCells.clear();
+        digitCells.set(c.font, cell);
+      }
+      const isDigit = ch => ch >= '0' && ch <= '9';
+      let w = 0;
+      for (const ch of str) w += isDigit(ch) ? cell : c.measureText(ch).width;
+      let cx = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
+      const saved = c.textAlign;
+      c.textAlign = 'left';
+      for (const ch of str) {
+        const cw = c.measureText(ch).width;
+        if (isDigit(ch)) { c.fillText(ch, cx + (cell - cw) / 2, y); cx += cell; }
+        else { c.fillText(ch, cx, y); cx += cw; }
+      }
+      c.textAlign = saved;
+      return w;
+    }
     const width = canvas.width;
     const height = canvas.height;
     const worldWidth = 5000; // world extends horizontally
@@ -2672,7 +2717,7 @@
           ctx.closePath();
           ctx.fill();
           if (story.near === id) {
-            ctx.font = '700 8px system-ui, sans-serif';
+            ctx.font = font(700, 9, 'display');
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffe3b8';
             ctx.fillText(isMobile ? 'USE' : 'E', cx, top - 4);
@@ -4657,7 +4702,7 @@
       ctx.fillRect(worldWidth - 6, top - 4, 6, 62);
       ctx.fillRect(x, top - 6, EXIT_WIDTH, 5);
       ctx.fillStyle = `rgba(255,227,184,${0.75 + pulse * 0.25})`;
-      ctx.font = '700 8px system-ui, sans-serif';
+      ctx.font = font(700, 9, 'display');
       ctx.textAlign = 'center';
       const sealed = story && !storyExitOpen();
       if (sealed) ctx.fillStyle = '#ff9f86';
@@ -5052,7 +5097,7 @@
 
       // Screen space from here on. Floating text keeps its canvas size and
       // follows its world position.
-      ctx.font = '700 12px system-ui, sans-serif';
+      ctx.font = font(600, 12);
       ctx.textAlign = 'center';
       floatingTexts.forEach(t => {
         ctx.globalAlpha = Math.max(0, t.life / t.maxLife);
@@ -5068,9 +5113,9 @@
         ctx.fillRect(0, 0, width, height);
       }
       if (gameState === 'play') {
-        drawHUD();
+        renderHud();
         drawStageBanner();
-      }
+      } else hideHud();
     }
 
     // A short title card when a stage begins.
@@ -5080,7 +5125,7 @@
       if (age > 2600) { stageBanner = null; return; }
       const alpha = Math.min(1, age / 250, (2600 - age) / 500);
       ctx.globalAlpha = alpha;
-      ctx.font = '700 26px "Barlow Condensed", system-ui, sans-serif';
+      ctx.font = font(700, 26, 'display');
       ctx.textAlign = 'center';
       const w = ctx.measureText(stageBanner.text).width + 36;
       ctx.fillStyle = 'rgba(10,18,29,0.82)';
@@ -5092,58 +5137,306 @@
       ctx.globalAlpha = 1;
     }
 
-    function drawHUD() {
+    // ---------------------------------------------------------------------
+    // HUD. One graphite band: vitals, the equipped weapon with its live
+    // magazine, then stage and gold. Everything is read from the player
+    // each frame (ammoInClip, reserveAmmo, reload state), so a shot, pickup,
+    // switch or finished reload shows at once. The band is drawn on the
+    // playfield at the top left; on portrait screens it moves to a strip
+    // above the playfield, at a readable size, clear of the action.
+    //
+    // Magazines: pistol rounds and shotgun shells are one mark per round;
+    // rifle ticks are five rounds each (two groups of five ticks, the last
+    // one part-filled); the laser is a ten-segment energy cell. Filled marks
+    // are solid and spent ones hollow; low ammo turns the marks amber and
+    // adds a LOW tag; an empty magazine is struck through with an EMPTY tag.
+    const HUD_W = 372;
+    const HUD_H = 50;
+    const HUD = {
+      panel: 'rgba(13,16,20,0.9)', edge: '#3a424b', divider: '#272d34', text: '#eef1f4', muted: '#8f9aa6',
+      cyan: '#8adddf', amber: '#f4c37b', amberInk: '#241805', danger: '#ff9f86', spent: '#5c6670', track: '#20262d',
+      brass: '#c9a86a', gold: '#f3e7cf'
+    };
+    const MAG_KIND = { pistol: 'rounds', shotgun: 'shells', rifle: 'ticks', laser: 'cell' };
+    const MAG_PER = { rounds: 1, shells: 1, ticks: 5, cell: 3 };
+
+    // The HUD's view of the player: exact values plus what the marks show.
+    function hudModel() {
+      const key = player.weapon;
+      const weapon = WEAPONS[key];
+      const mag = Math.max(0, Math.floor(player.ammoInClip[key] || 0));
+      const reserve = Math.max(0, Math.floor(player.reserveAmmo[key] || 0));
+      const kind = MAG_KIND[key] || 'rounds';
+      const per = MAG_PER[kind];
+      const lowAt = Math.max(1, Math.floor(weapon.magazine * 0.25));
+      const reloadKey = player.reloading ? (player.reloadWeaponKey || key) : null;
+      const progress = reloadKey ? Math.max(0, Math.min(1, 1 - player.reloadTimer / WEAPONS[reloadKey].reloadTime)) : null;
+      const slots = Array.from({ length: Math.ceil(weapon.magazine / per) }, (_, i) => Math.max(0, Math.min(1, (mag - i * per) / per)));
       const health = Math.max(0, Math.ceil(player.health));
-      const weapon = WEAPONS[player.weapon];
-      const rounds = player.ammoInClip[player.weapon];
-      const low = rounds <= Math.max(1, Math.floor(weapon.magazine * 0.25));
-      ctx.fillStyle = 'rgba(10,18,29,0.96)';
-      ctx.fillRect(9, 8, 324, 48);
-      ctx.strokeStyle = '#415368';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(9.5, 8.5, 324, 48);
-      ctx.font = '700 15px system-ui, sans-serif';
-      ctx.fillStyle = '#e5eff5';
-      ctx.fillText(`HP ${health}%`, 19, 29);
-      ctx.fillStyle = '#26374a';
-      ctx.fillRect(19, 41, 71, 5);
-      ctx.fillStyle = health > 30 ? '#8adddf' : '#f39a7f';
-      ctx.fillRect(19, 41, 71 * health / 100, 5);
-      ctx.fillStyle = '#e5eff5';
-      const hasIcon = drawWeaponIcon(ctx, player.weapon, 'silhouette', 105, 14, 30, 19);
-      ctx.fillText(weapon.name, hasIcon ? 139 : 107, 29);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = low ? '#f4c37b' : '#e5eff5';
-      ctx.fillText(`${rounds} / ${player.reserveAmmo[player.weapon]}`, 266, 29);
-      ctx.fillStyle = '#f4c37b';
-      ctx.fillText(`${player.gold} G`, 323, 29);
-      ctx.textAlign = 'left';
-      ctx.font = '600 11px system-ui, sans-serif';
-      ctx.fillStyle = '#aebed0';
-      if (player.reloading) {
-        const duration = WEAPONS[player.reloadWeaponKey || player.weapon].reloadTime;
-        const progress = Math.max(0, Math.min(1, 1 - player.reloadTimer / duration));
-        ctx.fillText('Reloading', 107, 47);
-        ctx.fillStyle = '#26374a';
-        ctx.fillRect(167, 41, 83, 5);
-        ctx.fillStyle = '#8adddf';
-        ctx.fillRect(167, 41, 83 * progress, 5);
-      } else {
-        const slots = Math.min(5, weapon.magazine);
-        const loaded = Math.ceil(rounds * slots / weapon.magazine);
-        for (let i = 0; i < slots; i++) {
-          const glyph = i < loaded ? 'ammo' : 'ammoEmpty';
-          if (!drawWeaponIcon(ctx, player.weapon, glyph, 184 + i * 16, 35, 13, 13)) {
-            ctx.fillText('MAG / RES', 181, 46);
-            break;
-          }
-        }
-      }
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#8adddf';
-      ctx.fillText(playMode === 'quickplay' ? 'QUICKPLAY' : `STAGE ${stageIndex + 1}/${STAGES.length}`, 323, 46);
-      ctx.textAlign = 'left';
+      return {
+        key, name: weapon.name, kind, per, mag, magazine: weapon.magazine, reserve, slots,
+        status: mag === 0 ? 'empty' : (mag <= lowAt ? 'low' : 'ok'),
+        dry: mag === 0 && reserve === 0,
+        reloading: Boolean(reloadKey), progress,
+        health, healthStatus: health <= 30 ? 'low' : 'ok',
+        gold: player.gold,
+        stage: playMode === 'quickplay' ? 'QUICKPLAY' : `STAGE ${stageIndex + 1}/${STAGES.length}`
+      };
     }
+
+    function hudRoundRect(c, x, y, w, h, r) {
+      c.beginPath();
+      if (c.roundRect) c.roundRect(x, y, w, h, r);
+      else c.rect(x, y, w, h);
+    }
+
+    // One magazine mark of `kind` in the box (x, y, w, h), `fill` 0..1.
+    function drawMagMark(c, kind, x, y, w, h, fill, color) {
+      c.lineWidth = 1;
+      if (kind === 'rounds') {
+        // A round: case with a rounded tip.
+        const r = w / 2;
+        const path = () => {
+          c.beginPath();
+          c.moveTo(x, y + h);
+          c.lineTo(x, y + r + 1);
+          c.arc(x + r, y + r + 1, r, Math.PI, 0);
+          c.lineTo(x + w, y + h);
+          c.closePath();
+        };
+        path();
+        if (fill > 0) { c.fillStyle = color; c.fill(); c.fillStyle = 'rgba(0,0,0,0.35)'; c.fillRect(x, y + h - 2.5, w, 1); }
+        else { c.strokeStyle = HUD.spent; path(); c.stroke(); }
+      } else if (kind === 'shells') {
+        // A shell: hull over a brass base.
+        const base = 3.5;
+        if (fill > 0) {
+          c.fillStyle = color; hudRoundRect(c, x, y, w, h - base, 2); c.fill();
+          c.fillStyle = HUD.brass; c.fillRect(x - 0.5, y + h - base, w + 1, base);
+        } else {
+          c.strokeStyle = HUD.spent; hudRoundRect(c, x + 0.5, y + 0.5, w - 1, h - base - 0.5, 2); c.stroke();
+          c.strokeRect(x, y + h - base + 0.5, w, base - 1);
+        }
+      } else if (kind === 'ticks') {
+        // A tick: dark well, filled from the bottom.
+        c.fillStyle = HUD.track; c.fillRect(x, y, w, h);
+        if (fill > 0) { c.fillStyle = color; c.fillRect(x, y + h * (1 - fill), w, h * fill); }
+        if (fill < 1) { c.strokeStyle = HUD.spent; c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1); }
+      } else {
+        // A cell segment: filled from the left.
+        c.fillStyle = HUD.track; c.fillRect(x, y, w, h);
+        if (fill > 0) { c.fillStyle = color; c.fillRect(x, y, w * fill, h); }
+      }
+    }
+
+    // The active magazine, in the box (x, y, w, h).
+    function drawMagazine(c, m, x, y, w, h) {
+      const color = m.status === 'low' ? HUD.amber : (m.kind === 'cell' ? HUD.cyan : HUD.text);
+      const n = m.slots.length;
+      if (m.kind === 'rounds' || m.kind === 'shells') {
+        const markW = m.kind === 'rounds' ? 5 : 9;
+        const pitch = Math.min(m.kind === 'rounds' ? 11 : 18, w / n);
+        m.slots.forEach((f, i) => drawMagMark(c, m.kind, x + i * pitch + (pitch - markW) / 2, y, markW, h, f, color));
+      } else if (m.kind === 'ticks') {
+        const tickW = 8, gap = 3, groupGap = 8;
+        let tx = x;
+        m.slots.forEach((f, i) => {
+          if (i && i % 5 === 0) tx += groupGap - gap;
+          drawMagMark(c, 'ticks', tx, y, tickW, h, f, color);
+          tx += tickW + gap;
+        });
+      } else {
+        const bodyW = Math.min(w, 132) - 4;
+        c.strokeStyle = m.status === 'empty' ? HUD.spent : HUD.cyan;
+        c.lineWidth = 1;
+        hudRoundRect(c, x + 0.5, y + 0.5, bodyW, h - 1, 2);
+        c.stroke();
+        c.fillStyle = c.strokeStyle;
+        c.fillRect(x + bodyW + 1, y + h / 2 - 3, 3, 6);
+        const segGap = 2;
+        const segW = (bodyW - 4 - segGap * (n - 1)) / n;
+        m.slots.forEach((f, i) => drawMagMark(c, 'cell', x + 2.5 + i * (segW + segGap), y + 2.5, segW, h - 5, f, color));
+      }
+      if (m.status === 'empty') {
+        // Struck through: a shape cue, not only a colour.
+        c.strokeStyle = HUD.amber;
+        c.lineWidth = 1.5;
+        c.beginPath();
+        c.moveTo(x - 1, y + h);
+        c.lineTo(x + Math.min(w, 138), y);
+        c.stroke();
+      }
+    }
+
+    function drawHudTag(c, text, x, y, style) {
+      c.font = font(700, 9.5, 'display');
+      const w = c.measureText(text).width + 9;
+      if (style === 'solid' || style === 'danger') {
+        c.fillStyle = style === 'danger' ? HUD.danger : HUD.amber;
+        hudRoundRect(c, x - w, y - 9, w, 12, 2); c.fill();
+        c.fillStyle = HUD.amberInk;
+      } else {
+        c.strokeStyle = HUD.amber; c.lineWidth = 1;
+        hudRoundRect(c, x - w + 0.5, y - 8.5, w - 1, 11, 2); c.stroke();
+        c.fillStyle = HUD.amber;
+      }
+      c.textAlign = 'center';
+      c.fillText(text, x - w / 2, y);
+      c.textAlign = 'left';
+      return w;
+    }
+
+    function drawHUD(c, m, ox, oy, scale) {
+      const reduced = effectsReduced();
+      c.save();
+      c.translate(ox, oy);
+      c.scale(scale, scale);
+      c.textBaseline = 'alphabetic';
+      if ('letterSpacing' in c) c.letterSpacing = '0px';
+      // Panel, with a cyan corner tick and two dividers.
+      c.fillStyle = HUD.panel;
+      hudRoundRect(c, 0, 0, HUD_W, HUD_H, 3); c.fill();
+      c.strokeStyle = HUD.edge; c.lineWidth = 1;
+      hudRoundRect(c, 0.5, 0.5, HUD_W - 1, HUD_H - 1, 3); c.stroke();
+      c.fillStyle = HUD.cyan;
+      c.fillRect(0, 0, 14, 2);
+      c.fillStyle = HUD.divider;
+      c.fillRect(84, 7, 1, HUD_H - 14);
+      c.fillRect(298, 7, 1, HUD_H - 14);
+
+      // Vitals: cross (warning triangle when low), value, ten segments.
+      const lowHp = m.healthStatus === 'low';
+      const hpColor = lowHp ? HUD.amber : HUD.text;
+      c.fillStyle = lowHp ? HUD.amber : HUD.cyan;
+      if (lowHp) {
+        c.beginPath(); c.moveTo(16, 8); c.lineTo(22, 20); c.lineTo(10, 20); c.closePath(); c.fill();
+        c.fillStyle = HUD.amberInk; c.fillRect(15.25, 12, 1.5, 4.5); c.fillRect(15.25, 17.5, 1.5, 1.5);
+      } else {
+        c.fillRect(14, 9, 4, 11); c.fillRect(10.5, 12.5, 11, 4);
+      }
+      c.font = font(600, 19, 'data');
+      c.fillStyle = hpColor;
+      const hpW = fillData(c, m.health, 27, 22);
+      c.font = font(600, 10, 'display');
+      c.fillStyle = HUD.muted;
+      c.fillText('HP', 30 + hpW, 22);
+      const segs = 10, segGap = 1.6, barX = 10, barW = 64, segW = (barW - segGap * (segs - 1)) / segs;
+      for (let i = 0; i < segs; i++) {
+        const f = Math.max(0, Math.min(1, m.health / 10 - i));
+        const sx = barX + i * (segW + segGap);
+        c.fillStyle = HUD.track; c.fillRect(sx, 31, segW, 8);
+        if (f > 0) { c.fillStyle = lowHp ? HUD.amber : HUD.cyan; c.fillRect(sx, 31, segW * f, 8); }
+      }
+
+      // Weapon: silhouette, name, tag, magazine or reload, count, reserve.
+      const wx = 84;
+      const hasIcon = drawWeaponIcon(c, m.key, 'silhouette', wx + 8, 5, 32, 16);
+      c.font = font(700, 12.5, 'display');
+      if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+      c.fillStyle = HUD.text;
+      c.fillText(m.name.toUpperCase(), wx + (hasIcon ? 46 : 9), 18);
+      if ('letterSpacing' in c) c.letterSpacing = '0px';
+      if (!m.reloading) {
+        if (m.dry) drawHudTag(c, 'NO AMMO', wx + 150, 18, 'danger');
+        else if (m.status === 'empty') {
+          c.globalAlpha = reduced ? 1 : 0.75 + 0.25 * Math.sin(performance.now() / 160);
+          drawHudTag(c, 'EMPTY', wx + 150, 18, 'solid');
+          c.globalAlpha = 1;
+        } else if (m.status === 'low') drawHudTag(c, 'LOW', wx + 150, 18, 'outline');
+      }
+      if (m.reloading) {
+        c.font = font(700, 10, 'display');
+        if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+        c.fillStyle = HUD.cyan;
+        c.fillText('RELOADING', wx + 9, 39);
+        if ('letterSpacing' in c) c.letterSpacing = '0px';
+        const bx = wx + 66, bw = 82;
+        c.fillStyle = HUD.track; c.fillRect(bx, 31, bw, 6);
+        c.fillStyle = HUD.cyan; c.fillRect(bx, 31, bw * m.progress, 6);
+        c.fillStyle = HUD.text; c.fillRect(bx + bw * m.progress - 1, 29, 2, 10);
+      } else {
+        drawMagazine(c, m, wx + 9, 26, 140, 14);
+      }
+      // Exact count, then reserve with its ammo glyph.
+      c.font = font(600, 19, 'data');
+      c.fillStyle = m.status === 'ok' ? HUD.text : HUD.amber;
+      fillData(c, m.mag, wx + 206, 21, 'right');
+      const glyph = m.reserve > 0 ? 'ammo' : 'ammoEmpty';
+      if (!drawWeaponIcon(c, m.key, glyph, wx + 160, 28, 8, 13)) {
+        drawMagMark(c, m.kind === 'cell' ? 'ticks' : m.kind, wx + 161, 29, m.kind === 'shells' ? 7 : 5, 11, m.reserve > 0 ? 1 : 0, m.kind === 'cell' ? HUD.cyan : HUD.text);
+      }
+      c.font = font(600, 13, 'data');
+      c.fillStyle = m.reserve > 0 ? '#c9d2db' : HUD.amber;
+      fillData(c, m.reserve, wx + 206, 40, 'right');
+
+      // Status: stage, then gold.
+      const sx = 298;
+      c.font = font(700, 11, 'display');
+      if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+      c.fillStyle = HUD.cyan;
+      c.fillText(m.stage, sx + 9, 18);
+      if ('letterSpacing' in c) c.letterSpacing = '0px';
+      // Credit chip: a small hexagon.
+      const hx = sx + 14, hy = 34.5, hr = 5.5;
+      c.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = Math.PI / 6 + i * Math.PI / 3;
+        c[i ? 'lineTo' : 'moveTo'](hx + hr * Math.cos(a), hy + hr * Math.sin(a));
+      }
+      c.closePath();
+      c.fillStyle = '#2b2418'; c.fill();
+      c.strokeStyle = HUD.brass; c.lineWidth = 1.2; c.stroke();
+      c.fillStyle = HUD.brass; c.fillRect(hx - 1, hy - 2.5, 2, 5);
+      c.font = font(600, 15, 'data');
+      c.fillStyle = HUD.gold;
+      fillData(c, m.gold, sx + 24, 40);
+      c.restore();
+    }
+
+    // Where the HUD goes: on the playfield, or the portrait strip.
+    const hudStrip = document.getElementById('hud-strip');
+    const hudStripCtx = hudStrip.getContext('2d');
+    const portraitView = window.matchMedia('(orientation: portrait)');
+    function renderHud() {
+      const m = hudModel();
+      syncHudReadout(m);
+      const strip = portraitView.matches;
+      if (hudStrip.hidden === strip) hudStrip.hidden = !strip;
+      if (!strip) { drawHUD(ctx, m, 8, 8, 1); return; }
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      const w = Math.max(1, Math.round(hudStrip.clientWidth * dpr));
+      const h = Math.max(1, Math.round(w * HUD_H / HUD_W));
+      if (hudStrip.width !== w || hudStrip.height !== h) { hudStrip.width = w; hudStrip.height = h; }
+      hudStripCtx.clearRect(0, 0, w, h);
+      drawHUD(hudStripCtx, m, 0, 0, w / HUD_W);
+    }
+    function hideHud() {
+      if (!hudStrip.hidden) hudStrip.hidden = true;
+      hudLast = null;
+    }
+
+    // Exact counts for assistive tech: a full readout the playfield points
+    // to (aria-describedby), and short announcements on changes that matter.
+    const hudReadout = document.getElementById('hud-readout');
+    const hudLive = document.getElementById('hud-live');
+    let hudLast = null;
+    function syncHudReadout(m) {
+      const text = `Health ${m.health} percent. ${m.name}: ${m.mag} of ${m.magazine} in the magazine, ${m.reserve} in reserve` +
+        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('/', ' of ')}.`;
+      if (hudReadout.textContent !== text) hudReadout.textContent = text;
+      const prev = hudLast;
+      hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus };
+      if (!prev) return;
+      let say = '';
+      if (prev.key !== m.key) say = `${m.name}: ${m.mag} in the magazine, ${m.reserve} in reserve.`;
+      else if (prev.reloading && !m.reloading && m.mag > 0) say = `Reloaded: ${m.mag} rounds.`;
+      else if (m.dry && !prev.dry) say = 'Out of ammo.';
+      else if (m.status !== prev.status && m.status === 'empty' && !m.reloading) say = 'Magazine empty. Reload.';
+      else if (m.status !== prev.status && m.status === 'low') say = `Low ammo: ${m.mag} left.`;
+      else if (m.healthStatus !== prev.low && m.healthStatus === 'low') say = `Health low: ${m.health} percent.`;
+      if (say) hudLive.textContent = hudLive.textContent === say ? `${say}​` : say;
+    }
+    window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT };
 
     // Native menu controls sit over the Canvas, sharing the game's keyboard
     // selection indices and shop actions with the touch controls.

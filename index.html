@@ -26,7 +26,11 @@
   <main class="game-shell">
     <div class="game-stage">
       <div id="game-container">
-        <canvas id="game-canvas" width="800" height="450" aria-label="SPACE COMMANDO playfield"></canvas>
+        <canvas id="game-canvas" width="800" height="450" aria-label="SPACE COMMANDO playfield" aria-describedby="hud-readout"></canvas>
+        <!-- Portrait screens draw the HUD here, above the playfield. -->
+        <canvas id="hud-strip" class="hud-strip" aria-hidden="true" hidden></canvas>
+        <p id="hud-readout" class="visually-hidden"></p>
+        <p id="hud-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
         <div id="story-hud" class="story-hud" hidden>
           <div class="story-objective">
             <p class="objective-label">Objective</p>
