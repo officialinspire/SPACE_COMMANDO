@@ -157,7 +157,7 @@
       'Robot hurt: “videogame sci-fi metalish damage efect” by saangosu (Freesound)',
       'Robot movement: “MnG - Mech Step” by SergeyIonov (Freesound)',
       'Zombie hurt: Monster Sound Effects Pack, “monster-3” by Ogrebane (OpenGameArt)',
-      'Station blasts: “Explosion / Gun” by SamsterBirdies (Freesound)',
+      'Grenade and station blasts: “Explosion / Gun” by SamsterBirdies (Freesound)',
       'Radio, alarm, ignition and archive cues: synthesized for SPACE COMMANDO']],
     ['Typefaces', ['Barlow Condensed and Barlow by The Barlow Project Authors, SIL Open Font License 1.1, packaged by Fontsource (@fontsource/barlow-condensed and @fontsource/barlow 5.1.0).']],
     ['Software', ['No third-party code libraries ship with the game.']],
