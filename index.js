@@ -110,19 +110,19 @@
   //   briefing  map and Quickplay text; it never previews unreached story beats
   //   quickplay the fixed standalone loadout for a Quickplay session
   const STAGES = [
-    { id: 'station', name: 'Space Station', music: 'play', map: [0.155, 0.364, 0.04, 'right'],
+    { id: 'station', name: 'Space Station', music: 'play', map: [0.446, 0.155, 0.052, 'left'],
       objective: 'Recover the analyst’s research, then reach the shuttle.',
       briefing: 'Our contact missed a scheduled check-in. The docking cradle still answers, but life-support telemetry is dead.',
       quickplay: { health: 100, gold: 0, weapon: 'pistol', owned: ['pistol'], clip: { pistol: 12 }, reserve: { pistol: 24 } } },
-    { id: 'jungle', name: 'Jungle Planet', env: 'jungle-planet', music: 'jungle', map: [0.327, 0.633, 0.068, 'below'],
+    { id: 'jungle', name: 'Jungle Planet', env: 'jungle-planet', music: 'jungle', map: [0.518, 0.366, 0.062, 'right'],
       objective: 'Reach the abandoned research facility and restore its relay.',
       briefing: 'The damaged shuttle could only make the nearest planet. A colonial research site stands empty under the canopy.',
       quickplay: { health: 100, gold: 40, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 24, rifle: 60 } } },
-    { id: 'cyber', name: 'CyberCity', env: 'cyberpunk-city', music: 'cyber', map: [0.621, 0.345, 0.053, 'right'],
+    { id: 'cyber', name: 'CyberCity', env: 'cyberpunk-city', music: 'cyber', map: [0.455, 0.597, 0.061, 'left'],
       objective: 'Slip through the freight district and reach an impounded courier.',
       briefing: 'A CyberCity cargo hauler is the only ride off-world. The port says freight inspection. The police are scanning for a beacon.',
       quickplay: { health: 100, gold: 80, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 24, rifle: 60, shotgun: 15 } } },
-    { id: 'desert', name: 'Ancient Planet Ruins', env: 'desert-temple-ruins', music: 'desert', map: [0.828, 0.591, 0.056, 'below', 'below-end'],
+    { id: 'desert', name: 'Ancient Planet Ruins', env: 'desert-temple-ruins', music: 'desert', map: [0.518, 0.823, 0.063, 'right'],
       objective: 'Open the archive, record it and reach extraction.',
       briefing: 'HQ decrypted the analyst’s coordinates to a ruined desert world. Wind cuts across the terraces. Someone may be there first.',
       quickplay: { health: 100, gold: 120, weapon: 'laser', owned: ['pistol', 'rifle', 'shotgun', 'laser'], clip: { pistol: 12, rifle: 50, shotgun: 5, laser: 30 }, reserve: { pistol: 24, rifle: 60, shotgun: 15, laser: 30 } } }
@@ -446,6 +446,39 @@
     // damage per shot reflects the weapon's futuristic lethality.
     laser:   { name:'Laser',   cost:200, damage:11, magazine:30, reloadTime:4000, bulletSpeed:13, fireRate:60, auto:true,  ammoDrop:1 }
   };
+
+  let weaponAtlas;
+  const weaponIconsReady = loadWeaponIcons();
+
+  async function loadWeaponIcons() {
+    try {
+      const url = new URL('assets/ui/weapon-icons/manifest.json', document.baseURI);
+      const response = await fetch(url);
+      if (!response.ok) return;
+      const manifest = await response.json();
+      if (manifest.image !== 'atlas.webp') return;
+      const asset = loadSpriteImage(new URL(manifest.image, url));
+      await asset.ready;
+      weaponAtlas = { image: asset.image, weapons: manifest.weapons };
+    } catch {
+      // The Armory labels and HUD readouts also work without icon art.
+    }
+  }
+
+  function drawWeaponIcon(context, id, variant, x, y, width, height) {
+    if (!weaponAtlas || !Object.hasOwn(WEAPONS, id)) return false;
+    const { image, weapons } = weaponAtlas;
+    const frame = weapons?.[id]?.[variant];
+    if (!Array.isArray(frame) || frame.length !== 4 || !frame.every(Number.isInteger)) return false;
+    const [sx, sy, sw, sh] = frame;
+    if (sx < 0 || sy < 0 || sw < 1 || sh < 1 ||
+        sx + sw > image.naturalWidth || sy + sh > image.naturalHeight) return false;
+    const scale = Math.min(width / sw, height / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    context.drawImage(image, sx, sy, sw, sh, x + (width - dw) / 2, y + (height - dh) / 2, dw, dh);
+    return true;
+  }
 
   // Velocities and acceleration are expressed per simulation tick.
   const STEP_MS = 1000 / 60;
@@ -5077,10 +5110,11 @@
       ctx.fillStyle = health > 30 ? '#8adddf' : '#f39a7f';
       ctx.fillRect(19, 41, 71 * health / 100, 5);
       ctx.fillStyle = '#e5eff5';
-      ctx.fillText(weapon.name, 107, 29);
-      ctx.fillStyle = low ? '#f4c37b' : '#e5eff5';
-      ctx.fillText(`${rounds} / ${player.reserveAmmo[player.weapon]}`, 181, 29);
+      const hasIcon = drawWeaponIcon(ctx, player.weapon, 'silhouette', 105, 14, 30, 19);
+      ctx.fillText(weapon.name, hasIcon ? 139 : 107, 29);
       ctx.textAlign = 'right';
+      ctx.fillStyle = low ? '#f4c37b' : '#e5eff5';
+      ctx.fillText(`${rounds} / ${player.reserveAmmo[player.weapon]}`, 266, 29);
       ctx.fillStyle = '#f4c37b';
       ctx.fillText(`${player.gold} G`, 323, 29);
       ctx.textAlign = 'left';
@@ -5095,7 +5129,15 @@
         ctx.fillStyle = '#8adddf';
         ctx.fillRect(167, 41, 83 * progress, 5);
       } else {
-        ctx.fillText('MAG / RES', 181, 46);
+        const slots = Math.min(5, weapon.magazine);
+        const loaded = Math.ceil(rounds * slots / weapon.magazine);
+        for (let i = 0; i < slots; i++) {
+          const glyph = i < loaded ? 'ammo' : 'ammoEmpty';
+          if (!drawWeaponIcon(ctx, player.weapon, glyph, 184 + i * 16, 35, 13, 13)) {
+            ctx.fillText('MAG / RES', 181, 46);
+            break;
+          }
+        }
       }
       ctx.textAlign = 'right';
       ctx.fillStyle = '#8adddf';
@@ -5156,6 +5198,7 @@
     function buildStarMap(panel) {
       const body = element('div', 'map-body');
       const chart = element('div', 'star-map');
+      const plane = element('div', 'map-plane');
       const art = element('img', 'star-map-art');
       art.alt = '';
       art.decoding = 'async';
@@ -5165,8 +5208,8 @@
         chart.classList.add('no-art');
         menuLayer.classList.add('map-fallback');
       });
-      art.src = 'assets/ui/star-map-wide.webp';
-      chart.append(art);
+      art.src = 'assets/ui/star-map-campaign.webp';
+      plane.append(art);
       const svgNS = 'http://www.w3.org/2000/svg';
       const route = document.createElementNS(svgNS, 'svg');
       route.setAttribute('class', 'map-route');
@@ -5184,7 +5227,7 @@
         route.append(line);
         segments.push(line);
       }
-      chart.append(route);
+      plane.append(route);
       const list = element('ol', 'waypoints');
       list.setAttribute('aria-label', 'Waypoints');
       STAGES.forEach((stage, i) => {
@@ -5192,20 +5235,19 @@
         const row = addMenuRow(item, stage.name, i, true);
         row.classList.add('waypoint');
         // Positions and planet sizes are measured on the map art itself.
-        // `narrow` is the label side on narrow maps, where space is tighter.
-        const [x, y, r, side, narrow = side] = stage.map;
+        const [x, y, r, side] = stage.map;
         row.style.setProperty('--x', `${x * 100}%`);
         row.style.setProperty('--y', `${y * 100}%`);
         row.style.setProperty('--r', String(r));
         row.dataset.side = side;
-        row.dataset.narrow = narrow;
         // The ring frames the planet; only the label carries a background.
         const label = element('span', 'wp-label');
         label.append(...row.childNodes);
         row.append(element('span', 'wp-marker'), label);
         list.append(item);
       });
-      chart.append(list);
+      plane.append(list);
+      chart.append(plane);
       const side = element('div', 'map-side');
       const brief = element('article', 'map-brief');
       brief.id = 'map-brief';
@@ -5345,6 +5387,18 @@
             if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
             row.append(element('small', 'shop-stats', detail));
+            weaponIconsReady.then(() => {
+              if (!row.isConnected) return;
+              const icon = element('canvas', 'shop-icon');
+              icon.width = 64;
+              icon.height = 48;
+              icon.setAttribute('aria-hidden', 'true');
+              if (drawWeaponIcon(icon.getContext('2d'), item.key ?? item.ammoType,
+                weapon ? 'silhouette' : 'ammo', 0, 0, 64, 48)) {
+                row.classList.add('has-icon');
+                row.append(icon);
+              }
+            });
           });
           group.append(list);
           grid.append(group);
@@ -5464,7 +5518,9 @@
       }
       if (changed || moveFocus) {
         const row = menuRows[selected]?.row;
-        if (row && !row.disabled) row.focus();
+        const openingMap = changed && mode === 'map';
+        if (openingMap) menuLayer.scrollTop = 0;
+        if (row && !row.disabled) row.focus({ preventScroll: openingMap });
       }
     }
 
