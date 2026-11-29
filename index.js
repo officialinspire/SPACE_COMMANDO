@@ -1542,8 +1542,8 @@
         if (e.key === 'Escape') closeScene(true);
         else if (e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') advanceScene();
       } else if (gameState === 'map') {
-        // Rows: the four waypoints, then Continue, Quickplay and Back.
-        const rows = STAGES.length + 3;
+        // Rows: the four waypoints, then Continue, Quickplay, FIREFIGHT and Back.
+        const rows = STAGES.length + 4;
         if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') mapRow = (mapRow + rows - 1) % rows;
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') mapRow = (mapRow + 1) % rows;
         if (mapRow < STAGES.length && e.key.startsWith('Arrow')) mapPick = mapRow;
@@ -1552,6 +1552,7 @@
           if (mapRow < STAGES.length) mapPick = mapRow;
           else if (mapRow === STAGES.length) continueCampaign();
           else if (mapRow === STAGES.length + 1) startQuickplay(STAGES[mapPick].id);
+          else if (mapRow === STAGES.length + 2) startFirefight(STAGES[mapPick].id);
           else { gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           gameState = 'start';
@@ -1921,7 +1922,8 @@
     let runComplete = false;
     let decorations = [];
     const EXIT_WIDTH = 46;
-    // 'campaign' or 'quickplay'. Quickplay never reads or writes campaign data.
+    // 'campaign', 'quickplay' or 'firefight'. Quickplay and FIREFIGHT never
+    // read or write campaign data.
     let playMode = 'campaign';
     let campaign = loadCampaign();
     // How the current stage was entered, for Retry: { stage, seed, loadout, elapsed }.
@@ -2056,6 +2058,23 @@
       startStage(playMode, entry.stage, entry.seed, entry.loadout, entry.elapsed, entry.checkpoint, true);
     }
 
+    // FIREFIGHT: a destination is open only once its campaign stage is
+    // cleared (unlocked is not enough). Each run starts from the
+    // destination's own kit on a seeded arena.
+    const FF = window.SpaceFirefight;
+    function firefightOpen(id) { return Boolean(FF) && campaign.cleared.includes(id); }
+    function startFirefight(id, seed = freshSeed(id)) {
+      if (!firefightOpen(id)) return;
+      startStage('firefight', id, seed >>> 0, FF.KITS[id]);
+    }
+    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed); }
+    function newFirefightMap() {
+      const id = STAGES[stageIndex].id;
+      let seed = freshSeed(id);
+      if (seed === ff.seed) seed = (seed + 0x9E3779B9) >>> 0;
+      startFirefight(id, seed);
+    }
+
     function startQuickplay(id) {
       const stage = stageById(id);
       if (!stage || !campaign.unlocked.includes(id)) return;
@@ -2115,6 +2134,7 @@
         dead: checkpoint ? [['Retry from checkpoint', retryCheckpoint], ['Restart stage', retryStage], ['Star map', openStarMap]]
           : [['Retry stage', retryStage], ['Star map', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
+        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
@@ -2134,6 +2154,7 @@
 
     function generateEnvironment() {
       const stage = STAGES[stageIndex];
+      if (playMode === 'firefight') { buildArena(stage); return; }
       const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
       const mission = data?.mission && window.SpaceMissions?.[data.mission];
       if (mission) {
@@ -2171,6 +2192,21 @@
         storyPlan = plan;
         obstacles = [...layout.solids, ...storyPlan.doors.map(door => door.solid)];
       }
+    }
+
+    // A FIREFIGHT arena: the seed's arena, a bounded retry or the
+    // destination's known-safe arena (see firefight.js).
+    function buildArena(stage) {
+      const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
+      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config);
+      layout = built.layout;
+      layout.arena = built;
+      worldWidth = layout.world.width;
+      physicsWorld.width = worldWidth;
+      obstacles = layout.solids;
+      ladders = layout.ladders;
+      storyPlan = null;
+      decorations = stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
     }
 
     function buildGenerated(stage, data) {
@@ -2263,13 +2299,14 @@
       encounterState = {};
       generateEnvironment();
       if (layout.authored) {
-        const start = window.SpaceMissions[layout.mission].start;
+        const start = layout.arena ? layout.arena.mission.start : window.SpaceMissions[layout.mission].start;
         player.x = start.x;
         player.y = start.y - player.height;
         placeSupplies();
       }
       snapCamera();
-      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      ff = playMode === 'firefight' ? newFirefightRun() : null;
     }
 
     // The exit sits at the end of the upper deck on the stage's right edge.
@@ -2732,10 +2769,10 @@
     function syncStoryHud() {
       // Story cues sit lower while a radio caption or scene caption is up.
       window.combatAudio?.duckStory(Boolean(scene) || (Boolean(story) && !captionBox.hidden));
-      const show = Boolean(story) && gameState === 'play';
+      const show = (Boolean(story) || Boolean(ff)) && gameState === 'play';
       setCached('show', show, v => { storyHud.hidden = !v; });
       setCached('motion', effectsReduced(), v => { storyHud.classList.toggle('reduce-motion', v); });
-      const prompt = show && story.near ? story.data.anchors[story.near].prompt : '';
+      const prompt = show && story?.near ? story.data.anchors[story.near].prompt : '';
       setCached('interact', prompt, v => {
         interactButton.hidden = !v;
         interactButton.setAttribute('aria-label', v ? `Use: ${v}` : 'Use');
@@ -2748,6 +2785,8 @@
       const panelBox = objectivePanel.getBoundingClientRect();
       const panelBottom = (panelBox.bottom - canvasBox.top) * height / canvasBox.height;
       screenBandPx = panelBox.top >= canvasBox.top && panelBottom > band ? Math.min(height * 0.4, panelBottom) : band;
+      setCached('label', ff ? 'FIREFIGHT' : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
+      if (ff) { syncFirefightHud(); return; }
       const step = story.data.steps[story.step];
       setCached('objective', step?.text || '', v => { objectiveText.textContent = v; });
       const parts = [];
@@ -2768,6 +2807,32 @@
       setCached('meta', parts.join(' · '), v => { objectiveMeta.textContent = v; });
       setCached('urgent', urgent, v => { objectivePanel.dataset.urgent = String(v); });
       setCached('bar', progress === null ? -1 : Math.round(progress * 100), v => {
+        objectiveBar.hidden = v < 0;
+        objectiveBar.firstElementChild.style.width = `${Math.max(0, v)}%`;
+      });
+    }
+
+    // FIREFIGHT's panel: the wave, what is left of it, and the next wave.
+    function syncFirefightHud() {
+      const run = ff;
+      const wave = run.waves[Math.min(run.wave, FF.WAVE_COUNT - 1)];
+      const n = Math.min(run.wave + 1, FF.WAVE_COUNT);
+      let title, meta, bar = -1;
+      if (run.phase === 'intro') { title = `Wave 1 of ${FF.WAVE_COUNT} · ${wave.label}`; meta = `Hostiles inbound in ${Math.ceil(run.timer / 1000)}`; }
+      else if (run.phase === 'intermission') {
+        title = `Wave ${run.wave} of ${FF.WAVE_COUNT} cleared`;
+        meta = `Restocked · ${wave.final ? 'final wave' : `wave ${n}`} in ${Math.ceil(run.timer / 1000)} s`;
+        bar = Math.round((1 - run.timer / FF.INTERMISSION_MS) * 100);
+      } else {
+        title = wave.final ? `Final wave · ${wave.label}` : `Wave ${n} of ${FF.WAVE_COUNT} · ${wave.label}`;
+        const left = firefightRemaining();
+        meta = `${left} ${left === 1 ? 'hostile' : 'hostiles'} left · ${clockText(run.time)}`;
+        bar = Math.round((1 - left / Math.max(1, wave.list.length)) * 100);
+      }
+      setCached('objective', title, v => { objectiveText.textContent = v; });
+      setCached('meta', meta, v => { objectiveMeta.textContent = v; });
+      setCached('urgent', Boolean(wave.final && run.phase === 'active'), v => { objectivePanel.dataset.urgent = String(v); });
+      setCached('bar', bar, v => {
         objectiveBar.hidden = v < 0;
         objectiveBar.firstElementChild.style.width = `${Math.max(0, v)}%`;
       });
@@ -3488,6 +3553,151 @@
       return best ? place(best.x, best.y) : false;
     }
 
+
+    // ---------------------------------------------------------------------
+    // FIREFIGHT. The wave director alone spawns in this mode: five scheduled
+    // waves (firefight.js), each drawn from the stage's registry entry. A
+    // wave is over when nothing is pending and nothing it spawned is alive;
+    // living opponents are counted from `enemies`, so one that despawns is
+    // never waited for. A spawn that finds no fair lane retries the others,
+    // then waits, and after 15 s gives that opponent up. One lost from view
+    // for 20 s, or idle for 30 s (neither hit nor attacking), goes back to
+    // the queue to re-enter from a fair lane (twice), then is given up too.
+    let ff = null;
+    const FF_BEST_KEY = 'space-commando.firefight';
+    function newFirefightRun() {
+      const stageId = STAGES[stageIndex].id;
+      return {
+        seed: levelSeed, stage: stageId, difficulty: SETTINGS.difficulty, version: FF.VERSION,
+        waves: FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)),
+        wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
+        spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null,
+        fallback: Boolean(layout.arena?.fallback), attempt: layout.arena?.attempt ?? 0
+      };
+    }
+    // An opponent that left without a kill goes back to the queue (twice at most).
+    function firefightRequeue(e) {
+      if (!ff || ff.result) return;
+      if ((e.ffRequeue || 0) < 2) { ff.pending.unshift({ type: e.type, requeue: (e.ffRequeue || 0) + 1 }); ff.requeued++; } else ff.dropped++;
+    }
+    const firefightLiving = () => enemies.filter(e => e.firefight != null).length;
+    const firefightRemaining = () => ff ? ff.pending.length + firefightLiving() : 0;
+
+    function updateFirefight(dt) {
+      const run = ff;
+      if (!run || run.result) return;
+      run.time += dt;
+      if (run.phase !== 'active') {
+        run.timer -= dt;
+        if (run.timer <= 0) beginFirefightWave();
+        return;
+      }
+      const wave = run.waves[run.wave];
+      // Out of sight too long (stuck behind a ledge, wandered off): requeue.
+      const view = { x: camera.x - 40, y: camera.y - 40, width: viewWidth + 80, height: viewHeight + 80 };
+      for (const e of [...enemies]) {
+        if (e.firefight == null) continue;
+        e.ffHidden = rectIntersect(e, view) ? 0 : (e.ffHidden || 0) + dt;
+        // Idle: neither hit nor attacking (stranded on a ledge nobody can reach, say).
+        e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special ? 0 : (e.ffIdle || 0) + dt;
+        if (e.ffHidden < 20000 && e.ffIdle < 30000) continue;
+        enemies.splice(enemies.indexOf(e), 1);
+        firefightRequeue(e);
+      }
+      run.next -= dt;
+      const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
+      if (run.pending.length && run.next <= 0 && firefightLiving() < cap) spawnFirefightOpponent(run, wave);
+      if (!run.pending.length && firefightLiving() === 0) completeFirefightWave();
+    }
+
+    function spawnFirefightOpponent(run, wave) {
+      const stageId = run.stage;
+      const item = run.pending[0];
+      let type = item.type;
+      if (!enemyEligible(stageId, type)) {
+        // Its sheet is still loading: wait. Failed: another family of this
+        // wave (or of the stage) stands in. Nobody eligible: the wave shrinks.
+        if (EXPANSION[type] && !expansionArt[type] && !expansionFailed[type]) { run.next = 400; return; }
+        const alt = [...new Set(wave.list), ...stageEnemies(stageId)].find(t => enemyEligible(stageId, t));
+        if (!alt) { run.pending.shift(); run.dropped++; return; }
+        type = alt;
+        run.substituted++;
+      }
+      const lanes = layout.encounters || [];
+      const before = enemies.length;
+      for (let k = 0; k < lanes.length; k++) {
+        const lane = lanes[(wave.laneShift + run.laneIndex + k) % lanes.length];
+        if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
+        const e = enemies.at(-1);
+        e.firefight = run.wave;
+        e.ffRequeue = item.requeue || 0;
+        spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+        playEnemyCue(e, 'Warn');
+        run.pending.shift();
+        run.spawned++;
+        run.laneIndex = (run.laneIndex + k + 1) % lanes.length;
+        run.next = wave.every;
+        run.failSince = null;
+        return;
+      }
+      // No fair lane right now (all in view of the player, blocked or occupied).
+      run.next = 400;
+      run.failSince ??= run.time;
+      if (run.time - run.failSince > 15000) { run.pending.shift(); run.dropped++; run.failSince = null; }
+    }
+
+    function beginFirefightWave() {
+      const run = ff;
+      const wave = run.waves[run.wave];
+      run.phase = 'active';
+      run.pending = wave.list.map(type => ({ type }));
+      run.next = 600;
+      run.failSince = null;
+      const text = wave.final ? `Final wave · ${wave.label}` : `Wave ${run.wave + 1} · ${wave.label}`;
+      stageBanner = { text, at: performance.now() };
+      announce(`${text}. ${wave.list.length} hostiles.`);
+      if (wave.final) storySfx([['station-alarm', 0]]);
+    }
+
+    function completeFirefightWave() {
+      const run = ff;
+      run.wave++;
+      if (run.wave >= FF.WAVE_COUNT) { endFirefight(true); return; }
+      run.phase = 'intermission';
+      run.timer = FF.INTERMISSION_MS;
+      // A short restock: the kit's reserves, some health, a grenade, and a
+      // medkit at the start bay's recovery point.
+      const kit = FF.KITS[run.stage];
+      for (const key of WEAPON_KEYS) if (player.ownedWeapons[key]) player.reserveAmmo[key] = Math.max(player.reserveAmmo[key], kit.reserve[key] || 0);
+      player.health = Math.min(100, player.health + 30);
+      player.grenades = Math.min(GRENADE_MAX, player.grenades + 1);
+      const [rx, ry] = layout.arena.mission.recovery[0];
+      if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
+      addFloatingText(player.x + player.width / 2, player.y - 10, 'RESTOCK', '#8adddf');
+      announce(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
+    }
+
+    function loadFirefightBests() {
+      try { const raw = JSON.parse(localStorage.getItem(FF_BEST_KEY) || 'null'); return raw && raw.version === 1 && raw.stages && typeof raw.stages === 'object' ? raw : { version: 1, stages: {} }; }
+      catch { return { version: 1, stages: {} }; }
+    }
+    let firefightBests = loadFirefightBests();
+    function endFirefight(won) {
+      const run = ff;
+      if (!run || run.result) return;
+      run.result = won ? 'won' : 'lost';
+      run.cleared = won ? FF.WAVE_COUNT : run.wave;
+      // Local bests only, under their own key: the campaign save is never touched.
+      const best = firefightBests.stages[run.stage] ||= { runs: 0, wins: 0, bestWaves: 0, bestTime: null };
+      best.runs++;
+      run.newBest = run.cleared > best.bestWaves || (won && (best.bestTime === null || run.time < best.bestTime));
+      best.bestWaves = Math.max(best.bestWaves, run.cleared);
+      if (won) { best.wins++; best.bestTime = best.bestTime === null ? Math.round(run.time) : Math.min(best.bestTime, Math.round(run.time)); }
+      try { localStorage.setItem(FF_BEST_KEY, JSON.stringify(firefightBests)); } catch { /* bests stay for the session */ }
+      showEnd('firefight');
+    }
+    const clockText = ms => { const sec = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
+
     // ---------------------------------------------------------------------
     // Authored encounters: each room's budgets run only during their story
     // steps and only while the player is in that room. A budget is finite,
@@ -4111,7 +4321,7 @@
       damageOverlayTimer = 120;
       screenShakeTimer = Math.max(screenShakeTimer, 130);
       screenShakeStrength = Math.max(screenShakeStrength, 5);
-      if (player.health <= 0) showEnd('dead');
+      if (player.health <= 0) { if (playMode === 'firefight') endFirefight(false); else showEnd('dead'); }
       playLegacyEffect(playerDamageSfx);
       return true;
     }
@@ -4770,7 +4980,7 @@
       updateShotKicks(dt);
       updatePlayer(dt);
       updateCamera(dt);
-      if (atStageExit()) {
+      if (playMode !== 'firefight' && atStageExit()) {
         if (story && !storyExitOpen()) blockExit();
         else {
           const exitScene = story?.data.steps[story.step]?.exitScene;
@@ -5006,7 +5216,11 @@
         // Walkers with no route to the player's deck give up their slot once
         // they have been out of view for a while.
         e.offRouteTimer = e.offRoute && !e.ladder && !inCameraView(e) ? e.offRouteTimer + dt : 0;
-        if (e.x + e.width < player.x - width * 2 || e.x > player.x + width * 3 || e.offRouteTimer > 4000) {
+        // (A FIREFIGHT arena is small enough to keep everyone; its director
+        // requeues an opponent that gives up its slot.)
+        const far = playMode !== 'firefight' && (e.x + e.width < player.x - width * 2 || e.x > player.x + width * 3);
+        if (far || e.offRouteTimer > 4000) {
+          if (e.firefight != null) firefightRequeue(e);
           enemies.splice(i, 1);
           continue;
         }
@@ -5133,7 +5347,10 @@
 
       // Spawn new enemies periodically with a smoother ramp and cap to avoid
       // sudden overcrowding.
-      if (layout.authored) {
+      // FIREFIGHT's wave director has the only say over spawns in that mode.
+      if (playMode === 'firefight') {
+        if (gameState === 'play') updateFirefight(dt);
+      } else if (layout.authored) {
         if (gameState === 'play') updateAuthoredEncounters(dt);
       } else spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
       if (!layout.authored && spawnCooldown <= 0 && gameState === 'play') {
@@ -5586,6 +5803,7 @@
 
     // The stage exit: a lit gate at the right end of the final upper deck.
     function drawExitGate(view) {
+      if (layout.arena) return;   // a FIREFIGHT arena has no exit
       if (layout.exit?.style === 'hatch') { drawShuttleHatch(view); return; }
       // A lit gate: at the right end of the final upper deck, or an
       // authored exit's span (the hauler's ramp, the courier berth).
@@ -6091,7 +6309,7 @@
         health, healthStatus: health <= 30 ? 'low' : 'ok',
         gold: player.gold,
         grenades: player.grenades, grenadeMax: GRENADE_MAX,
-        stage: playMode === 'quickplay' ? 'QUICKPLAY' : `STAGE ${stageIndex + 1}/${STAGES.length}`
+        stage: playMode === 'quickplay' ? 'QUICKPLAY' : playMode === 'firefight' ? `WAVE ${Math.min(FF.WAVE_COUNT, (ff?.wave ?? 0) + 1)}/${FF.WAVE_COUNT}` : `STAGE ${stageIndex + 1}/${STAGES.length}`
       };
     }
 
@@ -6368,7 +6586,7 @@
     let hudLast = null;
     function syncHudReadout(m) {
       const text = `Health ${m.health} percent. ${m.name}: ${m.mag} of ${m.magazine} in the magazine, ${m.reserve} in reserve` +
-        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.grenades === 1 ? '1 grenade' : `${m.grenades} grenades`}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('/', ' of ')}.`;
+        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.grenades === 1 ? '1 grenade' : `${m.grenades} grenades`}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('WAVE ', 'FIREFIGHT wave ').replace('/', ' of ')}.`;
       if (hudReadout.textContent !== text) hudReadout.textContent = text;
       const prev = hudLast;
       hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus, grenades: m.grenades };
@@ -6503,7 +6721,9 @@
       // separate cyan-outlined run that never touches campaign progress.
       addMenuRow(actions, 'Continue', STAGES.length, true).classList.add('action-campaign');
       addMenuRow(actions, 'Quickplay', STAGES.length + 1, true).classList.add('action-quickplay');
-      addMenuRow(actions, 'Back', STAGES.length + 2, false).classList.add('action-back');
+      // FIREFIGHT: wave survival on a seeded arena, open once a destination's campaign stage is cleared.
+      addMenuRow(actions, 'FIREFIGHT', STAGES.length + 2, true).classList.add('action-firefight');
+      addMenuRow(actions, 'Back', STAGES.length + 3, false).classList.add('action-back');
       const notice = element('p', 'map-notice');
       notice.setAttribute('role', 'status');
       side.append(brief, actions, notice);
@@ -6553,6 +6773,12 @@
       quick.name.textContent = `Quickplay · ${picked.name}`;
       quick.value.textContent = locked ? 'Locked' : 'Standalone loadout';
       quick.row.setAttribute('aria-disabled', String(locked));
+      const fire = menuRows[STAGES.length + 2];
+      const fireOpen = firefightOpen(picked.id);
+      const best = firefightBests.stages[picked.id];
+      fire.name.textContent = `FIREFIGHT · ${picked.name}`;
+      fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
+      fire.row.setAttribute('aria-disabled', String(!fireOpen));
       mapParts.notice.textContent = storageNotice;
     }
 
@@ -6593,7 +6819,7 @@
       if (menuLayer.hidden) return;
 
       const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : 'menu-panel'));
-      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete' }[endKind] || 'Game over';
+      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ff?.result === 'won' ? 'Arena held' : 'Overrun' }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
         start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', credits: 'Credits',
         gameover: endHeading
@@ -6604,7 +6830,7 @@
       // A short tactical label above each heading.
       const kicker = {
         menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', credits: 'Roll call',
-        gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete' }[endKind] || 'Mission report'
+        gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete', firefight: 'FIREFIGHT report' }[endKind] || 'Mission report'
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
       if (mode === 'start') {
@@ -6701,11 +6927,21 @@
       const options = element('div', 'menu-options');
       const labels = {
         start: ['Star map', 'Settings', 'Credits'],
-        menu: ['Resume', 'Retry stage', 'Star map', 'Settings'],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', 'Star map', 'Settings'],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
         gameover: endOptions.map(([label]) => label)
       }[mode];
-      if (mode === 'gameover') {
+      if (mode === 'gameover' && endKind === 'firefight' && ff) {
+        const stage = STAGES[stageIndex];
+        const best = firefightBests.stages[ff.stage];
+        const lastWave = ff.waves[Math.min(ff.wave, FF.WAVE_COUNT - 1)];
+        panel.append(element('p', 'gameover-story', ff.result === 'won'
+          ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
+          : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}. The arena falls quiet without you.`));
+        panel.append(element('p', 'gameover-summary', `Waves cleared ${ff.cleared}/${FF.WAVE_COUNT} · Time ${clockText(ff.time)} · ${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`));
+        panel.append(element('p', 'gameover-summary', `Seed ${ff.seed} · Map v${ff.version}${ff.fallback ? ' · standby arena' : ''}`));
+        if (best) panel.append(element('p', 'gameover-summary', `${ff.newBest ? 'New best · ' : 'Best · '}${best.bestWaves}/${FF.WAVE_COUNT} waves${best.bestTime !== null ? ` · fastest clear ${clockText(best.bestTime)}` : ''} · campaign progress unchanged`));
+      } else if (mode === 'gameover') {
         const stage = STAGES[stageIndex];
         const next = STAGES[stageIndex + 1];
         const summary = {

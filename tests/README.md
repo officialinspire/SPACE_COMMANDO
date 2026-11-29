@@ -9,7 +9,7 @@ and `/SPACE_COMMANDO/` (as on GitHub Pages).
 | `serve.mjs` | Static server mounting the repo at `/` and `/SPACE_COMMANDO/`, with Range support for media | Node 18+ |
 | `node-checks.mjs` | Manifests and image bounds, story data cross-references, media files, layouts and story anchors over edge and random seeds, and the authored campaign missions | Node 18+ |
 | `smoke.mjs` | Browser suite: entry paths, story, Armory, saves, keyboard, touch, asset failures, pause, optional throttled perf | Node 18+, Playwright + Chromium |
-| `playthrough.mjs` | A bot that plays an authored campaign mission (Station, Jungle Planet, CyberCity) from the normal entry point (splash, intro, Star Map, Continue, film and opening scene skipped) to the clear, and reports times per room and per pacing segment | Node 18+, Playwright + Chromium |
+| `playthrough.mjs` | A bot that plays a FIREFIGHT run (`--mode=firefight`) or an authored campaign mission (Station, Jungle Planet, CyberCity) from the normal entry point (splash, intro, Star Map, Continue, film and opening scene skipped) to the clear, and reports times per room and per pacing segment | Node 18+, Playwright + Chromium |
 
 ## Run
 
@@ -139,6 +139,50 @@ The Station escape left 0:31–0:38 of the 75 s countdown in these runs. The ide
 - Its runs land at about 6.5–9 minutes, short of the 12–18 band. Getting there took raising every untimed room's encounter budget (the escape countdown, upload and uplink keep their timing), plus objective lockouts in Station, CyberCity and the Ruins and holds on the Jungle and CyberCity exits.
 - Pushing further with enemy counts alone would mean 200–300 kills per mission. Whether real first clears already reach the band, or the missions need more rooms, needs a human playtest on Normal.
 - Locks and lockouts release after 1.5× the room's budgeted fight time plus 30 s (at least 100 s). A Jungle extraction of exactly 1:44 means the hauler's hold timed out because the bot couldn't clear the gantry's rangers. A person can climb and jump-shoot them.
+
+## FIREFIGHT
+
+FIREFIGHT is a repeatable wave-survival mode. It lives in firefight.js (the data and pure functions) and index.js (the wave director, HUD and results).
+
+**Node checks.** For each destination:
+
+- **Safe arena:** the known-safe arena validates. That covers the mission validator's route, ladders, headroom and softlock checks, plus the arena checks: a floor route and an upper route spanning the arena, a loop (floor ladders at least a bay apart), a start with no lane within 420, at least three lanes on both sides, and a reachable recovery point.
+- **Seeds:** 31 seeds, including 0, 2³¹−1, 2³¹ and 2³²−1, each give a passing arena. All passed on the first try, in 150–220 ms each.
+- **New Map variation:** 31 distinct layouts from 31 seeds.
+- **Determinism:** the same seed reproduces the geometry and each difficulty's scheduled roster. Another seed reorders the roster.
+- **Waves:** five waves drawn only from the stage's registry entry, at every difficulty. They escalate and the last is the finale. Difficulty scales the counts.
+- **Kit:** a standalone kit of known weapons.
+- **Bounded retry:** with every generated arena failing, the build gives up after six attempts and returns the safe arena.
+
+**Browser suite (`--only=firefight`):**
+
+- **Unlock gates:** the native Star Map buttons, checked for all four destinations. A cleared stage opens. An unlocked but unbeaten one stays locked, says why, and does nothing when activated. With nothing cleared, even Station is locked.
+- **Entry:** no story, film or objectives. The run starts on the destination's own kit.
+- **Won run:** all five waves clear. The results show waves cleared, time, seed and best, with Retry Same Map, New Map and Return to Star Map.
+- **Lost run:** "Overrun", with the waves cleared.
+- **Storage:** the campaign save is byte-identical after a won and a lost run. Bests live under `space-commando.firefight`.
+- **Retry Same Map:** the same seed, geometry and roster, a fresh kit and wave 1. **New Map:** a new seed and a different arena.
+- **Seeds:** 0, 1, 2³¹−1, 2³¹, 2³²−1 and a large seed each start on their own arena.
+- **Pause:** Escape freezes the run clock and enemies, Retry Same Map is offered, and Resume continues. A hidden tab pauses too.
+- **Spawn failure:** with every lane blocked, each opponent is retried for 15 s and then given up, and the wave ends instead of hanging.
+- **Despawns:** an opponent despawned without a kill is not waited for. One that gives up its slot goes back to the queue.
+- **Roster scope:** on all four destinations, only registry families spawn, never above the alive cap, and nothing spawns outside the director.
+- **Missing assets:** without the jungle's sheets, every wave shrinks safely and the run still ends, with no Station enemies. The arena draws without its environment atlas.
+- **Touch:** portrait 390×844 and landscape 844×390, from a waypoint tap, through FIREFIGHT and a run, to Return to Star Map. The button is at least 44 px tall.
+- **Subpath:** from `/SPACE_COMMANDO/`, Campaign, Quickplay and FIREFIGHT all start from the Star Map, with every request under the mount.
+
+**Measured runs.** These come from `playthrough.mjs --mode=firefight --profile=first-clear`, counting the active run clock (the intro countdown and restock pauses included; menus excluded):
+
+| Destination | Normal (seed 1, seed 2) | Hard (seed 3) |
+| --- | --- | --- |
+| Station | 3:30, 3:31 | 3:59 |
+| Jungle | 3:27, 3:09 | 3:13 |
+| CyberCity | 4:08, 4:29 | 3:42 |
+| Ruins | 2:57, 3:19 | 3:05 |
+
+Jungle on seed 4 in phone portrait took 2:29.
+
+All of these were wins with no deaths. The bot also requeued 4–16 opponents per run, and gave up at most one. FIREFIGHT has no design time budget: the five waves are a tunable start in firefight.js.
 
 ## What the browser suite covers
 

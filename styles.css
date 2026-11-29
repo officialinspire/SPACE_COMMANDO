@@ -427,6 +427,9 @@ button:disabled { cursor: wait; opacity: .6; }
 .map-actions .action-campaign:hover { background: var(--amber-strong); }
 .map-actions .action-quickplay { background: #10191c; border: 1px solid #4f8e91; color: #dff8f9; }
 .map-actions .action-quickplay .menu-detail { color: #a9d9db; }
+.map-actions .action-firefight::before { content: "FIREFIGHT · wave survival"; color: #ff9f86; }
+.map-actions .action-firefight { background: #1c1112; border: 1px solid #a2554b; color: #ffe3dc; }
+.map-actions .action-firefight .menu-detail { color: #f0b3a8; }
 .map-actions .action-back { min-height: 44px; }
 .map-actions .menu-row[data-selected="true"] { box-shadow: inset 4px 0 var(--cyan), 0 0 0 2px var(--cyan); }
 .map-actions .menu-row[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }

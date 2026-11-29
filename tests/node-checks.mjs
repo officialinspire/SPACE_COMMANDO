@@ -86,6 +86,7 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(file('story.js'), 'utf8'), sandbox, { filename: 'story.js' });
 vm.runInContext(fs.readFileSync(file('station-layout.js'), 'utf8'), sandbox, { filename: 'station-layout.js' });
 vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filename: 'missions.js' });
+vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
 const STORY = sandbox.SpaceStory;
 const LAYOUT = sandbox.SpaceStation;
 {
@@ -270,6 +271,61 @@ const LAYOUT = sandbox.SpaceStation;
       check(`mission ${data.mission}: escape route exists and an ideal run uses under half the countdown (touch margin)`, Boolean(path) && secs < limit / 2, `${secs.toFixed(1)} s`);
     }
   }
+}
+
+
+// ------------------------------------------------------------------ FIREFIGHT
+{
+  const FF = sandbox.SpaceFirefight;
+  const src = fs.readFileSync(file('index.js'), 'utf8');
+  const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
+  const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
+  const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
+  const stages = ['station', 'jungle', 'cyber', 'desert'];
+  const weapons = ['pistol', 'rifle', 'shotgun', 'laser'];
+  for (const stage of stages) {
+    const allowed = STORY.ENEMIES[stage];
+    const safe = FF.safeArena(stage);
+    const safeLayout = LAYOUT.buildAuthored(safe, config, { validate: true });
+    const safeReasons = FF.checkArena(safeLayout, safe, LAYOUT);
+    check(`firefight ${stage}: the known-safe arena validates (route, ladders, headroom, no softlocks, two routes, a loop, a safe start, fair lanes, reachable recovery)`, !safeReasons.length, safeReasons.join('; '));
+    // Representative and edge seeds: each builds a passing arena, mostly on the first try.
+    const seeds = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, ...Array.from({ length: 24 }, (_, i) => Math.imul(i + 11, 2654435761) >>> 0)];
+    const bad = [], sigs = new Set();
+    let firstTry = 0, ms = 0;
+    for (const seed of seeds) {
+      const t0 = Date.now();
+      const r = FF.build(stage, seed, LAYOUT, config);
+      ms += Date.now() - t0;
+      const reasons = FF.checkArena(r.layout, r.mission, LAYOUT);
+      if (reasons.length) bad.push(`${seed}: ${reasons[0]}`);
+      if (r.attempt === 0) firstTry++;
+      sigs.add(JSON.stringify(r.mission.rooms.map(rm => [rm.kind, rm.solids.length, rm.ladders.map(l => l[0])])) + r.mission.lanes.map(l => l.x).join());
+    }
+    check(`firefight ${stage}: ${seeds.length} seeds (incl. 0, 2^31−1, 2^31, 2^32−1) each give a passing arena (${firstTry} on the first try, ${Math.round(ms / seeds.length)} ms each)`, !bad.length, bad.slice(0, 4).join('; '));
+    check(`firefight ${stage}: New Map varies the arena (${sigs.size} distinct of ${seeds.length})`, sigs.size >= seeds.length * 0.8);
+    // Same seed: same geometry and the same scheduled roster per difficulty.
+    const a = FF.build(stage, 424242, LAYOUT, config), b = FF.build(stage, 424242, LAYOUT, config);
+    const geo = r => JSON.stringify([r.layout.solids, r.layout.ladders, r.mission.lanes, r.mission.start]);
+    const same = geo(a) === geo(b) && ['easy', 'normal', 'hard'].every(d => JSON.stringify(FF.schedule(stage, 424242, d, allowed)) === JSON.stringify(FF.schedule(stage, 424242, d, allowed)));
+    const differs = JSON.stringify(FF.schedule(stage, 424242, 'normal', allowed)) !== JSON.stringify(FF.schedule(stage, 424243, 'normal', allowed));
+    check(`firefight ${stage}: the same seed reproduces the geometry and each difficulty's scheduled roster; another seed changes the order`, same && differs);
+    // Roster scope: every scheduled opponent, at every difficulty, is on the stage's registry entry; five waves, the last the finale, escalating.
+    const scoped = ['easy', 'normal', 'hard'].every(d => FF.schedule(stage, 7, d, allowed).every(w => w.list.every(t => allowed.includes(t))));
+    const waves = FF.schedule(stage, 7, 'normal', allowed);
+    const declared = FF.WAVES[stage].every(w => Object.keys(w.mix).every(t => allowed.includes(t)));
+    check(`firefight ${stage}: five waves from the stage's registry only (${allowed.join(', ')}), escalating, the last marked final`, scoped && declared && waves.length === FF.WAVE_COUNT && waves.at(-1).final && waves.every((w, i) => !i || w.list.length >= waves[i - 1].list.length) && waves.at(-1).list.length > waves[0].list.length,
+      waves.map(w => w.list.length).join('/'));
+    const hard = FF.schedule(stage, 7, 'hard', allowed).reduce((n, w) => n + w.list.length, 0), easy = FF.schedule(stage, 7, 'easy', allowed).reduce((n, w) => n + w.list.length, 0);
+    check(`firefight ${stage}: difficulty scales the waves (easy ${easy} < hard ${hard})`, easy < hard);
+    const kit = FF.KITS[stage];
+    check(`firefight ${stage}: a standalone kit of known weapons`, kit && kit.owned.every(w => weapons.includes(w)) && kit.owned.includes(kit.weapon) && kit.health === 100);
+  }
+  // Bounded retry: with every generated arena failing, the build gives up after its attempts and returns the destination's safe arena.
+  let calls = 0;
+  const flaky = { ...LAYOUT, buildAuthored: (m, c, o) => { calls++; if (!m.safe) throw new Error('probe'); return LAYOUT.buildAuthored(m, c, o); } };
+  const fb = FF.build('cyber', 99, flaky, config);
+  check('firefight: generation retries a bounded number of times, then uses the known-safe arena', fb.fallback && fb.mission.safe && fb.attempt === 6 && calls === 7 && fb.tried.length === 6);
 }
 
 console.log(`\nnode checks: ${pass} passed, ${fail} failed${fail ? '\n  ' + failures.join('\n  ') : ''}`);

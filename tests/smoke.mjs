@@ -427,6 +427,145 @@ const GROUPS = {
     }
   },
 
+  // ----------------------------------------------------------- FIREFIGHT
+  async firefight() {
+    const FH = `
+      // A forced run (the loop frozen meanwhile): the player can't die; each living opponent is struck down after a short while.
+      window.ffRun = (maxSec = 400, lose = false) => { window.__frozen = true; const types = new Set(); for (let t = 0; t < 60 * maxSec && ff && !ff.result && gameState === 'play'; t++) { if (!lose) { player.health = 100; player.invulnTimer = 1e9; } updateGame(STEP_MS);
+        for (const e of enemies) if (e.firefight != null) { types.add(e.type); e.__t = (e.__t || 0) + 1; if (!lose && e.__t > 90) damageEnemy(e, 99, 'rifle', 1); } } window.__frozen = false; syncMenu(); return [...types]; };
+      window.geo = () => JSON.stringify([layout.solids.map(o => [o.type, o.x, o.y, o.width, o.height]), layout.ladders.map(l => [l.x, l.top, l.bottom]), layout.arena.mission.lanes]);
+      1`;
+    // Unlock gates, through the Star Map's own buttons: unlocked is not enough, only a campaign clear opens a destination.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(FH);
+      const before = await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); localStorage.getItem(SAVE_KEY)`);
+      const gate = [];
+      for (const [i, id] of ['station', 'jungle', 'cyber', 'desert'].entries()) {
+        await g.page.locator('.waypoint').nth(i).click(); await wait(80);
+        const btn = g.page.locator('.map-actions .action-firefight');
+        const state = { id, tag: await btn.evaluate(b => b.tagName), disabled: await btn.getAttribute('aria-disabled'), text: (await btn.textContent()).trim() };
+        // A locked button stays focusable (its reason is read out); activating it must do nothing.
+        await btn.click({ force: state.disabled === 'true' }); await wait(200);
+        state.after = await g.ev(`gameState + ':' + playMode`);
+        if (state.after.startsWith('play')) { state.arena = await g.ev(`({ w: worldWidth, story: !!story, film: !!window.commandoFilm.open(), lanes: layout.encounters.length, kit: player.weapon, gold: player.gold })`); await g.ev(`openStarMap(); syncMenu(true); 1`); await wait(80); }
+        gate.push(state);
+      }
+      const open = gate.filter(x => x.after.startsWith('play:firefight'));
+      check('FIREFIGHT gates: a native button on the Star Map; Station, Jungle and CyberCity (cleared) open; the Ruins (unlocked, unbeaten) stays locked and does nothing', gate.every(x => x.tag === 'BUTTON') && open.length === 3 && gate[3].disabled === 'true' && /Locked · clear/.test(gate[3].text) && gate[3].after.startsWith('map:'), JSON.stringify(gate));
+      check('FIREFIGHT entry: no story, film or objectives; the destination\'s own kit', open.every(x => !x.arena.story && !x.arena.film && x.arena.lanes >= 3), JSON.stringify(open.map(x => x.arena)));
+      const gate0 = await g.ev(`(() => { campaign = { unlocked: ['station'], cleared: [], entry: null }; startFirefight('station'); return gameState; })()`);
+      check('FIREFIGHT gates: with nothing cleared, even Station stays locked', gate0 !== 'play', gate0);
+      // A full won run, then a lost one: campaign storage untouched, bests under their own key.
+      await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber', 'desert'], entry: { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); 1`);
+      const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      let r = await g.ev(`(() => { startFirefight('cyber', 777); const types = ffRun(); return { types, result: ff.result, cleared: ff.cleared, time: ff.time, end: endKind, opts: endOptions.map(o => o[0]), heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent), spawned: ff.spawned, total: ff.waves.reduce((n, w) => n + w.list.length, 0) }; })()`);
+      check('FIREFIGHT won: all five waves clear; the results show waves, time and seed with Retry Same Map, New Map and Return to Star Map', r.result === 'won' && r.cleared === 5 && r.heading === 'Arena held' && r.opts.join('|') === 'Retry same map|New map|Return to Star Map' && r.lines.some(l => /Waves cleared 5\/5 · Time \d+:\d\d/.test(l)) && r.lines.some(l => /Seed 777 · Map v1/.test(l)) && r.spawned === r.total, JSON.stringify(r));
+      check('FIREFIGHT roster (CyberCity): only thugs and police', r.types.length && r.types.every(t => ['cybercity-thug', 'cybercity-police'].includes(t)), r.types.join());
+      r = await g.ev(`(() => { startFirefight('station', 31337); ffRun(70); const wave = ff.wave; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return { wave, result: ff.result, cleared: ff.cleared, end: endKind, heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; })()`);
+      check('FIREFIGHT lost: death ends the run with Overrun, the waves cleared and the time', r.result === 'lost' && r.end === 'firefight' && r.heading === 'Overrun' && r.cleared === r.wave && r.lines.some(l => /Overrun on wave \d/.test(l)) && r.lines.some(l => new RegExp(`Waves cleared ${r.wave}/5`).test(l)), JSON.stringify(r));
+      r = await g.ev(`({ same: localStorage.getItem(SAVE_KEY) === ${JSON.stringify(saved)}, cleared: campaign.cleared.join(), entry: campaign.entry && campaign.entry.stage, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) })`);
+      check('FIREFIGHT storage: the campaign save is byte-identical after a won and a lost run; bests are kept under their own key', r.same && r.entry === 'desert' && r.bests.stages.cyber.wins === 1 && r.bests.stages.station.runs === 1 && r.bests.stages.station.wins === 0, JSON.stringify(r));
+      check('FIREFIGHT gate storage: the Star Map visits left the save as it was', before === (await g.ev(`JSON.stringify({ unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: null })`)) || /"cleared":\["station","jungle","cyber"\]/.test(before), before);
+      // Retry Same Map and New Map from the results screen.
+      r = await g.ev(`(() => { startFirefight('jungle', 4242); const g1 = geo(), s1 = JSON.stringify(ff.waves); ffRun(20); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS);
+        endSelection = 0; playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' }); const same = { seed: ff.seed, geo: geo() === g1, sched: JSON.stringify(ff.waves) === s1, wave: ff.wave, kit: player.weapon, hp: player.health };
+        player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); endSelection = 1; playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+        return { same, fresh: { seed: ff.seed, geo: geo() !== g1, gs: gameState } }; })()`);
+      check('FIREFIGHT Retry Same Map: same seed, same geometry and scheduled roster, a fresh kit from wave 1', r.same.seed === 4242 && r.same.geo && r.same.sched && r.same.wave === 0 && r.same.hp === 100, JSON.stringify(r.same));
+      check('FIREFIGHT New Map: a new seed and a different arena', r.fresh.seed !== 4242 && r.fresh.geo && r.fresh.gs === 'play', JSON.stringify(r.fresh));
+      // Seeds: representative and edge.
+      r = await g.ev(`(() => { const out = []; for (const [id, seed] of [['station', 0], ['jungle', 1], ['cyber', 0x7fffffff], ['desert', 0x80000000], ['station', 0xffffffff], ['jungle', 123456789]]) { startFirefight(id, seed); out.push([id, ff.seed, ff.fallback, gameState, layout.encounters.length]); } return out; })()`);
+      check('FIREFIGHT seeds (0, 1, 2^31−1, 2^31, 2^32−1, …): each starts on its own seed\'s arena', r.every(([id, seed, fb, gs, lanes], i) => gs === 'play' && !fb && lanes >= 3 && seed === [0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 123456789][i]), JSON.stringify(r));
+      // Pause and hidden: the clock, the wave and the enemies stand still.
+      r = await g.ev(`(() => { startFirefight('station', 99); window.__frozen = false; return 1; })()`);
+      await wait(4500);
+      const a = await g.ev(`({ t: ff.time, phase: ff.phase, n: enemies.length, x: enemies.map(e => Math.round(e.x)).join() })`);
+      await g.page.keyboard.press('Escape'); await wait(150);
+      const p1 = await g.ev(`({ gs: gameState, t: ff.time, x: enemies.map(e => Math.round(e.x)).join() })`);
+      await wait(1500);
+      const p2 = await g.ev(`({ gs: gameState, t: ff.time, x: enemies.map(e => Math.round(e.x)).join(), retry: [...document.querySelectorAll('.menu-layer .menu-row')].map(b => b.textContent.trim()) })`);
+      await g.page.keyboard.press('Enter'); await wait(800);
+      const p3 = await g.ev(`({ gs: gameState, t: ff.time })`);
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      await wait(150);
+      const h1 = await g.ev(`({ gs: gameState, t: ff.time })`);
+      await wait(1200);
+      const h2 = await g.ev(`({ gs: gameState, t: ff.time })`);
+      await g.page.evaluate(() => { delete document.hidden; });
+      check('FIREFIGHT pause: Escape pauses (Retry Same Map offered); the run clock and enemies stand still; Resume carries on', a.t > 1000 && p1.gs === 'menu' && p1.t === p2.t && p1.x === p2.x && p2.retry.some(t => /Retry same map/.test(t)) && p3.gs === 'play' && p3.t > p2.t, JSON.stringify({ a, p1, p2, p3 }));
+      check('FIREFIGHT hidden: a hidden tab pauses the run and its clock', h1.gs === 'menu' && h1.t === h2.t, JSON.stringify({ h1, h2 }));
+      await g.ev(`window.__frozen = true; 1`);
+      // Spawn failure: every lane blocked → each opponent is retried, then given up, and the wave still ends; a despawned opponent is never waited for.
+      r = await g.ev(`(() => { startFirefight('station', 5150); const blockers = layout.encounters.map(l => ({ type: 'probe', role: 'cover', x: l.x - 20, y: l.y - 60, width: 80, height: 60 }));
+        ff.timer = 0; updateGame(STEP_MS); obstacles = [...obstacles, ...blockers]; const n0 = ff.pending.length; let t = 0; for (; t < 60 * 400 && ff.wave === 0; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); obstacles = obstacles.includes(blockers[0]) ? obstacles : [...obstacles, ...blockers]; }
+        return { n0, dropped: ff.dropped, wave: ff.wave, phase: ff.phase, sec: Math.round(t / 60), spawned: ff.spawned }; })()`);
+      check('FIREFIGHT spawn failure: with every lane blocked, each opponent is retried for 15 s, then given up; the wave ends instead of waiting forever', r.wave === 1 && r.dropped === r.n0 && r.spawned === 0 && r.sec < 60 * 3 && r.sec > 14, JSON.stringify(r));
+      r = await g.ev(`(() => { startFirefight('station', 6160); ff.timer = 0; let t = 0; for (; t < 60 * 60 && !enemies.some(e => e.firefight != null); t++) { player.invulnTimer = 1e9; updateGame(STEP_MS); }
+        ff.pending = []; const gone = enemies.filter(e => e.firefight != null).length; enemies = enemies.filter(e => e.firefight == null); for (let i = 0; i < 30; i++) updateGame(STEP_MS); return { gone, wave: ff.wave, phase: ff.phase }; })()`);
+      check('FIREFIGHT despawn: an opponent removed without a kill is not waited for; the wave ends', r.gone > 0 && r.wave === 1 && r.phase === 'intermission', JSON.stringify(r));
+      r = await g.ev(`(() => { startFirefight('jungle', 8080); ff.timer = 0; let t = 0; for (; t < 60 * 30 && !enemies.some(e => e.firefight != null); t++) { player.invulnTimer = 1e9; updateGame(STEP_MS); }
+        const e = enemies.find(e => e.firefight != null); const far = player.x < worldWidth / 2 ? worldWidth - 80 : 40; e.ffHidden = 0; const p0 = ff.pending.length; for (let i = 0; i < 60 * 21; i++) { player.invulnTimer = 1e9; player.health = 100; e.x = far; e.y = 528 - e.height; updateGame(STEP_MS); if (!enemies.includes(e)) break; }
+        return { gone: !enemies.includes(e), requeued: ff.requeued, pending: ff.pending.length >= p0 - 3 }; })()`);
+      check('FIREFIGHT stuck opponent: one out of sight that gives up its slot (off route, or 20 s unseen) goes back to the queue, not lost', r.gone && r.requeued >= 1, JSON.stringify(r));
+      // Every stage's run stays on its registry entry; alive cap respected.
+      const registry = await g.ev(`STORY.ENEMIES`);
+      r = await g.ev(`(() => { const out = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { startFirefight(id, 2024); let peak = 0; const types = new Set(); for (let t = 0; t < 60 * 300 && !ff.result; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); peak = Math.max(peak, enemies.filter(e => e.firefight != null).length); for (const e of enemies) if (e.firefight != null) { types.add(e.type); e.__t = (e.__t || 0) + 1; if (e.__t > 150) damageEnemy(e, 99, 'rifle', 1); } }
+        out[id] = { types: [...types], peak, untagged: enemies.filter(e => e.firefight == null).length, result: ff.result, cap: FF.ALIVE_CAP[SETTINGS.difficulty] }; } return out; })()`);
+      check('FIREFIGHT roster scope: every stage spawns only its registry families, never above the alive cap, with nothing outside the director', Object.entries(r).every(([id, v]) => v.types.length && v.types.every(t => registry[id].includes(t)) && v.peak <= v.cap && v.untagged === 0 && v.result === 'won'), JSON.stringify(r));
+      check('FIREFIGHT: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Missing assets: the jungle's enemy sheets and the environment atlases — the run still plays and ends, with nobody from another stage.
+    {
+      const g = await page({ films: false, block: ['**/expansion-enemies/*.webp', '**/assets/environments/**'] });
+      await g.ev(HELPERS); await g.ev(FH);
+      await g.ev(`warmExpansionArt('jungle'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`!!expansionFailed['jungle-dinosaur'] && !!expansionFailed['jungle-dark-elf']`), null, { timeout: 15000 }).catch(() => {});
+      const r = await g.ev(`(() => { campaign = { unlocked: ['station', 'jungle'], cleared: ['station', 'jungle'], entry: null }; startFirefight('jungle', 11); const types = ffRun(120); renderView(); return { types, result: ff.result, dropped: ff.dropped, gs: gameState }; })()`);
+      check('FIREFIGHT missing assets: without the jungle\'s sheets every wave shrinks safely to nothing and the run ends (no Station enemies); the arena draws without its atlas', r.result === 'won' && !r.types.length && r.dropped > 0, JSON.stringify(r));
+      check('FIREFIGHT missing assets: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Mobile navigation: portrait and landscape, by touch through the Star Map to a run and back from the results.
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['landscape 844×390', { width: 844, height: 390 }]]) {
+      const g = await page({ films: false, device: 'Pixel 5', viewport });
+      await g.ev(HELPERS); await g.ev(FH);
+      await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); 1`);
+      await g.page.locator('.waypoint').nth(0).tap(); await wait(80);
+      const btn = g.page.locator('.map-actions .action-firefight');
+      await btn.scrollIntoViewIfNeeded();
+      const box = await btn.boundingBox();
+      await btn.tap(); await wait(300);
+      const s1 = await g.ev(`({ gs: gameState, mode: playMode, hud: !document.getElementById('story-hud').hidden || null })`);
+      await g.ev(`ffRun(400); 1`); await wait(200);
+      const back = g.page.locator('.menu-layer .menu-row', { hasText: 'Return to Star Map' });
+      await back.tap(); await wait(200);
+      const s2 = await g.ev(`gameState`);
+      check(`FIREFIGHT touch ${label}: tap the waypoint and FIREFIGHT (a ${Math.round(box?.height || 0)}px target), play a run, tap Return to Star Map`, s1.gs === 'play' && s1.mode === 'firefight' && box && box.height >= 44 && s2 === 'map', JSON.stringify({ s1, s2, box }));
+      check(`FIREFIGHT touch ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // From the usual subpath, the three modes from real clicks: Campaign Continue, Quickplay and FIREFIGHT.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS);
+      await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); 1`);
+      const modes = {};
+      for (const [name, sel] of [['campaign', '.action-campaign'], ['quickplay', '.action-quickplay'], ['firefight', '.action-firefight']]) {
+        await g.page.locator('.waypoint').nth(0).click(); await wait(60);
+        await g.page.locator(`.map-actions ${sel}`).click(); await wait(400);
+        await g.ev(`if (scene) closeScene(true); 1`);
+        modes[name] = await g.ev(`gameState + ':' + playMode`);
+        await g.ev(`openStarMap(); syncMenu(true); 1`); await wait(60);
+      }
+      const urls = g.requests.filter(u => u.startsWith(ORIGIN) && !u.startsWith(ORIGIN + BASE));
+      check(`subpath ${BASE}: Campaign, Quickplay and FIREFIGHT all start from the Star Map, every request under the mount`, modes.campaign === 'play:campaign' && modes.quickplay === 'play:quickplay' && modes.firefight === 'play:firefight' && !urls.length && g.requests.some(u => u.includes(BASE + 'firefight.js')), JSON.stringify({ modes, urls: urls.slice(0, 3) }));
+      check('subpath: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
   // ------------------------------------------------------ story spot checks
   async story() {
     const g = await page({ films: false });

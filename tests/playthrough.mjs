@@ -41,6 +41,9 @@ const arg = (k, d) => (process.argv.find(a => a.startsWith(`--${k}=`)) || '').sp
 const stage = arg('stage', 'station');
 const routeArg = arg('route', '');
 const profile = arg('profile', 'expert');
+// --mode=firefight: a FIREFIGHT run on the stage (all four campaign stages cleared), from the Star Map button.
+const mode = arg('mode', 'campaign');
+const ffSeed = arg('seed', '');
 const difficulty = arg('difficulty', 'normal');
 const phone = process.argv.includes('--phone');
 const portrait = process.argv.includes('--portrait');
@@ -69,7 +72,8 @@ window.__bot = (opts) => {
   };
   const surfaceAt = (x, y) => SS.surfaceUnder(graph().surfaces, x, 32, y);
   const log = { segments: {}, rooms: {}, kills: 0, damage: 0, heals: 0, escapeLeft: null, escapeStart: null, scenes: [], stuck: null, route: [], types: {} };
-  const pacing = window.SpaceMissions[layout.mission].pacing;
+  // FIREFIGHT has no story: its segments are the waves.
+  const pacing = layout.arena ? Array.from({ length: FF.WAVE_COUNT }, (_, i) => ({ id: 'wave ' + (i + 1), minutes: 0, from: {} })) : window.SpaceMissions[layout.mission].pacing;
   let hpBefore = player.health, action = null, target = null, waypoints = [...opts.waypoints], waypoint = waypoints.shift() || null, startT = elapsedTime;
   // Active play only: the bot's own clock counts play ticks, so films, scenes, menus and pauses are excluded, and a retry's rewind of the game clock doesn't hide the time lost.
   let clock = 0;
@@ -95,8 +99,9 @@ window.__bot = (opts) => {
     if (room && !log.route.includes(room)) log.route.push(room);
     // First-clear: a new room is looked over before moving on.
     if (fc && room && !log.rooms[room]) log.hesitate = 90;
-    if (room && room !== log.lastRoom) { (log.trail ||= []).push(room + '@' + Math.round(clock / 1000) + 's(' + Math.round(player.x) + ',' + Math.round(player.y + player.height) + ')' + (waypoint ? '[wp]' : '') + (action ? '[' + action.kind + ']' : '') + (story.locks.length ? '[L:' + story.locks.map(l => l.id) + ']' : '')); log.lastRoom = room; }
-    const step = story.data.steps[story.step];
+    if (room && room !== log.lastRoom) { (log.trail ||= []).push(room + '@' + Math.round(clock / 1000) + 's(' + Math.round(player.x) + ',' + Math.round(player.y + player.height) + ')' + (waypoint ? '[wp]' : '') + (action ? '[' + action.kind + ']' : '') + (story?.locks?.length ? '[L:' + story.locks.map(l => l.id) + ']' : '')); log.lastRoom = room; }
+    const step = story ? story.data.steps[story.step] : { id: 'firefight', type: 'fight' };
+    if (ff && ff.phase === 'active') seg('wave ' + (ff.wave + 1));
     const stepId = step?.id;
     // Pacing: a segment starts on first entering one of its rooms, or when its step begins.
     for (const sg of pacing) if ((sg.from.room || []).includes(room) || sg.from.step === stepId) seg(sg.id);
@@ -110,7 +115,10 @@ window.__bot = (opts) => {
     for (const pk of pickups) if (Math.abs(pk.x - (player.x + 6)) < 14) pk.__tried = true;   // reached: taken, or not takeable (a full reserve)
     const drop = !foeNear() && pickups.filter(pk => !pk.__tried && Math.abs(pk.x - player.x) < 260 && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
       .sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
-    let goal = drop ? { x: drop.x - 10, y: player.y + player.height } : waypoint ? { x: waypoint[0], y: waypoint[1] } : step.type === 'reach' ? { x: (layout.exit.x0 + layout.exit.x1) / 2 - 16, y: layout.exit.y } : anchorFor(step.anchors ? ([opts.prefer, ...step.anchors].find(id => id && step.anchors.includes(id) && !story.done.has(id)) || step.anchors[0]) : step.anchor);
+    // FIREFIGHT: go to the nearest opponent, else hold the start bay.
+    const prey = !story && enemies.filter(e => e.firefight != null).sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
+    let goal = !story ? (drop ? { x: drop.x - 10, y: player.y + player.height } : prey ? { x: prey.x, y: prey.y + prey.height } : { x: layout.arena.mission.start.x, y: layout.arena.mission.start.y })
+      : drop ? { x: drop.x - 10, y: player.y + player.height } : waypoint ? { x: waypoint[0], y: waypoint[1] } : step.type === 'reach' ? { x: (layout.exit.x0 + layout.exit.x1) / 2 - 16, y: layout.exit.y } : anchorFor(step.anchors ? ([opts.prefer, ...step.anchors].find(id => id && step.anchors.includes(id) && !story.done.has(id)) || step.anchors[0]) : step.anchor);
     const keys = new Set();
     // Shopping, as a player would between fights: the rifle once affordable,
     // then ammo for the weapon in hand.
@@ -177,6 +185,7 @@ window.__bot = (opts) => {
       } else if (!action && here && there && here.id !== there.id) {
         const plan = SS.shortestPath(graph().edges, here.id, there.id);
         if (plan?.length) action = { ...plan[0], phase: 'approach', started: t, key: graphKey, wait: fc ? 24 : 0 };
+        else if (!story) { /* an arena opponent out of reach: hold and fight */ }
         else if (story.locks.length) { log.lockWait = (log.lockWait || 0) + 1; }   // a sealed room: hold and fight
         // A side point not reachable yet (behind a door that opens later): try it again later.
         else if (waypoint) { (log.deferred ||= []).push(waypoint); waypoint = waypoints.shift() || null; }
@@ -213,7 +222,7 @@ window.__bot = (opts) => {
         const dx = goal.x - player.x;
         if (Math.abs(dx) > 8) keys.add(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
         else if (step.type === 'interact' && !waypoint && story.near) pressedKeys.add('e');
-        else if (fc && story.near && story.data.anchors[story.near].optional) pressedKeys.add('e');
+        else if (fc && story?.near && story.data.anchors[story.near].optional) pressedKeys.add('e');
       }
     }
     // Re-planned while on a ladder: finish the climb toward the goal's level.
@@ -235,7 +244,7 @@ window.__bot = (opts) => {
     if (player.health < 25 && !fc) { player.health = 60; log.heals++; }
     if (gameState === 'play') clock += STEP_MS;
     if (step?.timer && story?.timer !== null) log.escapeLeft = Math.round(story.timer);
-    for (const e of enemies) if (!e.__seen) { e.__seen = 1; log.types[e.type] = (log.types[e.type] || 0) + 1; if (!e.encounter) log.untagged = (log.untagged || 0) + 1; }
+    for (const e of enemies) if (!e.__seen) { e.__seen = 1; log.types[e.type] = (log.types[e.type] || 0) + 1; if (!e.encounter && e.firefight == null) log.untagged = (log.untagged || 0) + 1; }
   }
   keyboardKeys.clear();
   log.endAt = Math.round(clock);
@@ -244,6 +253,7 @@ window.__bot = (opts) => {
   log.budgets = Object.entries(encounterState).filter(([k]) => !k.startsWith('lock:')).map(([k, v]) => k + ' ' + v.spawned + '/' + (v.spawned + v.left));
   log.shots = window.__shots; log.hits = window.__hits; log.gold = player.gold;
   log.end = gameState + ':' + endKind;
+  if (ff) log.ff = { seed: ff.seed, result: ff.result, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback };
   log.total = Math.round(clock);
   log.escapeTime = log.escapeStart ? Math.round(elapsedTime - log.escapeStart) : null;
   return log;
@@ -257,7 +267,7 @@ window.__bot = (opts) => {
   // Every branch of the mission unless --route names some.
   const sb = {}; sb.window = sb;
   for (const f of ['../story.js', '../missions.js']) vm.runInNewContext(fs.readFileSync(new URL(f, import.meta.url), 'utf8'), sb);
-  const routes = routeArg ? routeArg.split(',') : sb.SpaceMissions[stage].branches.map(b => b.id);
+  const routes = mode === 'firefight' ? (ffSeed ? ffSeed.split(',') : ['1', '2']) : routeArg ? routeArg.split(',') : sb.SpaceMissions[stage].branches.map(b => b.id);
   for (const route of routes) {
     const context = await browser.newContext(portrait ? { ...devices['Pixel 5'], viewport: { width: 390, height: 844 } } : phone ? { ...devices['Pixel 5'], viewport: { width: 844, height: 390 } } : { viewport: { width: 1280, height: 720 } });
     const page = await context.newPage();
@@ -283,8 +293,12 @@ window.__bot = (opts) => {
         checkpoint: { step: k + 1, at: anchors.at(-1), done: anchors, fired: data.triggers.filter(t => !t.authored).map(t => t.id).slice(0, 2), loadout: carried(i), elapsed: 0 } } }; saveCampaign(campaign); return 1; })()`);
     else if (stage !== 'station') await ev(`(() => { const ids = STAGES.map(s => s.id); const i = ids.indexOf('${stage}');
       campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: '${stage}', seed: freshSeed('${stage}'), loadout: carried(i), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); return 1; })()`);
+    if (mode === 'firefight') await ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); window.__ffSeed = ${Number(route) >>> 0}; const f = freshSeed; freshSeed = id => window.__ffSeed ?? f(id); 1`);
     await page.locator('.menu-layer button', { hasText: 'Star map' }).click();
-    await page.locator('.menu-layer button', { hasText: /Continue|Start/ }).first().click();
+    if (mode === 'firefight') {
+      await page.locator('.waypoint').nth(['station', 'jungle', 'cyber', 'desert'].indexOf(stage)).click();
+      await page.locator('.map-actions .action-firefight').click();
+    } else await page.locator('.menu-layer button', { hasText: /Continue|Start/ }).first().click();
     await page.waitForTimeout(800);
     const entry = await ev(`STAGES[stageIndex].id + ' ' + gameState + ':' + (window.commandoFilm.open()?.src || '') + (sessionEntry?.checkpoint ? ' checkpoint ' + sessionEntry.checkpoint.at + ' (step ' + sessionEntry.checkpoint.step + ')' : '')`);
     if (/cinematic/.test(entry)) { await page.keyboard.press('Escape'); await page.waitForTimeout(400); }   // skip the film (a checkpoint resume has none)
@@ -292,7 +306,8 @@ window.__bot = (opts) => {
     if (sceneState.startsWith('scene')) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }   // skip the opening scene
     await ev(BOT);
     await ev(`window.__frozen = true; 1`);
-    const mission = await ev(`JSON.stringify({ branches: SpaceMissions[layout.mission].branches, pacing: SpaceMissions[layout.mission].pacing, explore: SpaceMissions[layout.mission].explore })`).then(JSON.parse);
+    const mission = mode === 'firefight' ? { branches: [{ id: `seed ${route}` }], pacing: Array.from({ length: 5 }, (_, i) => ({ id: 'wave ' + (i + 1), minutes: 0 })) }
+      : await ev(`JSON.stringify({ branches: SpaceMissions[layout.mission].branches, pacing: SpaceMissions[layout.mission].pacing, explore: SpaceMissions[layout.mission].explore })`).then(JSON.parse);
     const branch = mission.branches.find(b => b.id === route) || mission.branches[0];
     // First-clear also looks into each optional room and anchor (missions.js `explore`), in route order.
     const explore = profile === 'first-clear' ? (mission.explore || []).filter(p => !p[3] || p[3] === branch.id) : [];
@@ -312,7 +327,8 @@ window.__bot = (opts) => {
     // A segment lasts until the next one to start (by time: a resumed run can skip or reorder segments).
     const dur = order.map((id, i) => at[i] == null ? null : Math.min(r.endAt, ...at.filter(v => v != null && v > at[i])) - at[i]);
     console.log(`\n${stage} · route ${r.branch} · ${profile} · ${saveKind} save · ${difficulty} · ${portrait ? 'phone portrait 390×844' : phone ? 'phone landscape 844×390' : 'desktop'} · entry ${r.entry} → ${r.sceneState}`);
-    console.log('  ' + order.map((id, i) => `${id} ${fmt(dur[i])} (budget ${r.pacing[i].minutes}:00)`).join(' · ') + ` · total ${fmt(r.total)}`);
+    console.log('  ' + order.map((id, i) => `${id} ${fmt(dur[i])}${r.pacing[i].minutes ? ` (budget ${r.pacing[i].minutes}:00)` : ''}`).join(' · ') + ` · total ${fmt(r.total)}`);
+    if (r.ff) console.log(`  FIREFIGHT seed ${r.ff.seed}: ${r.ff.result} · waves cleared ${r.ff.cleared}/5 · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''}`);
     if (r.escapeStart != null) console.log(`  countdown: ${fmt(r.escapeTime)} used, ${fmt(r.escapeLeft)} left`);
     console.log(`  kills ${r.kills} (shots ${r.shots}, hits ${r.hits}) · damage taken ${Math.round(r.damage)} (bot healed ${r.heals}×) · deaths ${r.deaths}${r.retries.length ? ' (' + r.retries.join(', ') + ')' : ''} · end ${r.end}${r.stuck ? ' · ' + r.stuck : ''} · errors ${r.errors}`);
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
@@ -328,5 +344,5 @@ window.__bot = (opts) => {
   // Campaign pressure comes only from authored room budgets: no spawn without an encounter.
   const untagged = results.reduce((n, r) => n + (r.untagged || 0), 0);
   if (untagged) console.log(`UNTAGGED SPAWNS: ${untagged} (an endless spawner stacked with the authored waves)`);
-  process.exit(results.every(r => /^gameover:(cleared|complete)$/.test(r.end) && !r.errors) && !foreign.length && !untagged ? 0 : 1);
+  process.exit(results.every(r => (mode === 'firefight' ? /^gameover:firefight$/.test(r.end) : /^gameover:(cleared|complete)$/.test(r.end)) && !r.errors) && !foreign.length && !untagged ? 0 : 1);
 })();
