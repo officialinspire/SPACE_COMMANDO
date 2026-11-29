@@ -77,18 +77,19 @@
 
     <div id="mobile-controls" class="touch-controls" role="group" aria-label="Touch controls" hidden>
       <!-- Each stick: a ring you drag (pointer only) and a fixed centre button.
-           Left: the ring moves, crouches and climbs; the centre is Jump (a press
-           there can also drag into movement). Right: the ring aims high or low;
-           the centre is Fire (hold for automatics, drag to aim while firing). -->
+           Left: the ring moves, crouches (held) and climbs; the centre is a
+           Crouch toggle (a tap latches or releases crouch; a drag from it
+           moves instead). Right: the ring aims high or low; the centre is Fire
+           (hold for automatics, drag to aim while firing). -->
       <div id="stick-move" class="stick stick-move">
         <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
-        <button class="stick-center" type="button" data-key="Space" aria-label="Jump">Jump</button>
+        <button class="stick-center crouch-toggle" type="button" data-action="crouch" aria-pressed="false" aria-label="Crouch">Crouch</button>
       </div>
       <div id="stick-aim" class="stick stick-aim">
         <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
         <button class="stick-center" type="button" data-key="z" aria-label="Fire. Hold for automatic weapons; drag up or down to aim.">Fire</button>
       </div>
-      <!-- A long Jump bar between the sticks; the same jump as the left centre. -->
+      <!-- A long Jump bar between the sticks: the touch Jump. -->
       <button id="jump-bar" class="jump-bar" type="button" data-key="Space" aria-label="Jump">Jump</button>
       <!-- Grenade: one throw per press, with the stock shown. -->
       <button id="grenade-btn" class="control-btn touch-slot-grenade grenade-btn" type="button" data-key="g" aria-label="Grenade, 2 left">Grenade <span class="grenade-count" aria-hidden="true">2</span></button>

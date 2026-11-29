@@ -253,6 +253,20 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - move; a held Space jumps once;
   - Z, Up+Z and crouch+Z;
   - X reload, G grenade, P shop, Escape pause, Enter resume.
+- **Crouch toggle (`--only=crouch`), with real CDP touches in portrait 390×844 and short landscape 568×320, plus desktop.** The left stick's centre is a native Crouch toggle button (`aria-pressed`); the Jump bar is the touch Jump. Checked:
+  - **One tap, one toggle:** latched means pressed, crouched and feet anchored; the next tap releases it. The tap's compatibility click is ignored.
+  - **Drag from the centre:** it moves, and while held down it crouches, but it never toggles.
+  - **No stray toggles:** a cancelled touch, lost capture and a long press toggle nothing. Two fingers on the centre toggle once.
+  - **Stand blocked:** released under a low ceiling, the button is not pressed but the body stays crouched (dashed amber), feet on the deck, and stands once clear.
+  - **Jump priority:** latched, the Jump bar stands, jumps, clears the latch and lands standing. Under a low ceiling it does nothing.
+  - **Climb priority:** latched at a ladder, pushing up climbs and clears the latch once there is room, and fails safely until then.
+  - **Crouched combat:** latched, Fire shoots level from the crouch and Grenade throws low.
+  - **Mixed input:** keyboard Down plus a toggle-off stays crouched until the key lifts. Lifting a key keeps the touch's hold.
+  - **Pause:** pause releases held contacts but keeps the latch, and resuming is crouched with the button still pressed. Rotation does the same.
+  - **Shop:** a Shop tap's follow-up click neither buys nor toggles.
+  - **Button activation:** an assistive click, and Enter or Space on the focused button, each toggle once. Space there doesn't jump.
+  - **Reset:** retry, stage entry, death and a mode change reset the latch and the button.
+  - **Desktop:** held Down is a momentary crouch with the same stand clearance, and there is no latch.
 - **Touch, at portrait 390×844, landscape 844×390 and short landscape 568×320:**
   - Three contacts held at once; lifting one keeps the others.
   - Fire dragged onto the ring aims high while firing.

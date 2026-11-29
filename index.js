@@ -1231,6 +1231,20 @@
     const touchKeys = new Map();
     const pressedKeys = new Set();
     let clearTouchInputs = () => {};
+    // Crouch as a stance request (the touch Crouch toggle), separate from a
+    // held Down or aim-down and from ladder intent. While latched the body
+    // crouches on the ground; a successful jump or ladder grab clears it.
+    // Releasing it under a low ceiling keeps the body crouched until it can
+    // stand. Pause, blur, rotation and fullscreen changes release held
+    // contacts but keep the latch, so a paused player resumes in the stance
+    // the button shows; stage entry, retry, death and mode changes reset it.
+    let crouchLatch = false;
+    let stanceBlocked = false;
+    let syncCrouchToggle = () => {};
+    function setCrouchLatch(value) {
+      crouchLatch = Boolean(value);
+      syncCrouchToggle();
+    }
     let jumpBuffer = 0;
     let coyoteTime = 0;
     let accumulator = 0;
@@ -1692,8 +1706,9 @@
       // Horizontal input needs HORIZONTAL; up and down need VERTICAL and an
       // angle within 55° of straight up or down, so a sideways drag never
       // crouches or climbs.
-      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, crouch)
-      //   Jump centre  Space; the same touch can drag into movement
+      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, a held crouch)
+      //   Crouch centre a toggle: a tap latches or releases crouch; a touch
+      //                that drags from it moves instead (and never toggles)
       //   aim ring     AimUp/AimDown: aim high or low without firing
       //   Fire centre  z (one round, held for automatics); dragging from it
       //                aims too, for one-thumb aim and fire
@@ -1708,10 +1723,15 @@
         for (const k of next) if (!contact.keys.has(k)) pressGameplayKey(touchKeys, k);
         contact.keys = next;
       };
-      function endContact(pointerId) {
+      // How a contact ends decides whether it was a tap: only a pointerup
+      // counts. A cancel, lost capture or forced release (pause, blur,
+      // rotation) never acts.
+      const TAP = { slop: 0.22, ms: 600 };
+      function endContact(pointerId, reason = 'cancel') {
         const contact = contacts.get(pointerId);
         if (!contact) return;
         contacts.delete(pointerId);
+        if (reason === 'up' && contact.onTap && !contact.moved && performance.now() - contact.t0 < TAP.ms) contact.onTap();
         holdKeys(contact, new Set());
         try { if (contact.target.hasPointerCapture?.(pointerId)) contact.target.releasePointerCapture(pointerId); } catch {}
         pointerActivity.set(contact.target, performance.now());
@@ -1723,7 +1743,7 @@
         if (event.cancelable) event.preventDefault();
         event.stopPropagation();
         if (contacts.has(event.pointerId)) return null;
-        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null };
+        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null, t0: performance.now(), start: null, moved: false, onTap: null };
         contacts.set(event.pointerId, contact);
         pointerActivity.set(target, performance.now());
         try { target.setPointerCapture(event.pointerId); } catch {}
@@ -1735,8 +1755,12 @@
         const next = new Set(contact.base);
         if (contact.stick) {
           contact.v = contact.stick.vector(event);
-          for (const k of contact.stick.directions(contact.v)) next.add(k);
+          contact.start ??= contact.v;
+          const dirs = contact.stick.directions(contact.v);
+          for (const k of dirs) next.add(k);
           contact.stick.last = contact;
+          // Past the tap slop, or holding a direction at all: a drag, not a tap.
+          if (dirs.length || Math.hypot(contact.v.x - contact.start.x, contact.v.y - contact.start.y) > TAP.slop) contact.moved = true;
         }
         holdKeys(contact, next);
         contact.stick?.sync();
@@ -1750,18 +1774,18 @@
         }, { passive: false });
         // Lifting, a cancel (system gesture, palm) or losing capture ends
         // that one contact only.
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        for (const [type, reason] of [['pointerup', 'up'], ['pointercancel', 'cancel'], ['lostpointercapture', 'lost']]) {
           target.addEventListener(type, event => {
             const contact = contacts.get(event.pointerId);
-            if (contact && contact.target === target) endContact(event.pointerId);
+            if (contact && contact.target === target) endContact(event.pointerId, reason);
           });
         }
         target.addEventListener('contextmenu', event => event.preventDefault());
       }
       // Wherever a pointer's end lands (its control hidden mid-press, or
       // capture taken by another element), it ends that pointer's contact.
-      for (const type of ['pointerup', 'pointercancel']) {
-        document.addEventListener(type, event => endContact(event.pointerId), true);
+      for (const [type, reason] of [['pointerup', 'up'], ['pointercancel', 'cancel']]) {
+        document.addEventListener(type, event => endContact(event.pointerId, reason), true);
       }
       // Keyboard and assistive activation of a native button: one press of
       // its key. The compatibility click after a pointer press is ignored.
@@ -1811,12 +1835,34 @@
           if ([...contacts.values()].some(c => c.target === ring)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
           startContact(event, ring, new Set(), stick);
         }, { passive: false });
+        const crouch = center.dataset.action === 'crouch';
         center.addEventListener('pointerdown', event => {
-          startContact(event, center, new Set([center.dataset.key]), stick);
+          // The Crouch centre takes one contact at a time, holding no key: a
+          // tap toggles, a drag moves like the ring.
+          if (crouch && [...contacts.values()].some(c => c.target === center)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
+          const contact = startContact(event, center, crouch ? new Set() : new Set([center.dataset.key]), stick);
+          if (contact && crouch) contact.onTap = () => { if (gameState === 'play') setCrouchLatch(!crouchLatch); };
         }, { passive: false });
         watchContact(ring);
         watchContact(center);
-        nativeActivation(center, center.dataset.key);
+        if (crouch) {
+          // Keyboard and assistive activation toggle once; the compatibility
+          // click after a touch is ignored (the tap already decided).
+          center.addEventListener('click', event => {
+            event.stopPropagation();
+            if (performance.now() - (pointerActivity.get(center) ?? -Infinity) < POINTER_CLICK_WINDOW) return;
+            if (gameState === 'play') setCrouchLatch(!crouchLatch);
+          });
+          let shown = '';
+          syncCrouchToggle = () => {
+            const stance = crouchLatch ? 'latched' : stanceBlocked ? 'blocked' : 'standing';
+            if (stance === shown) return;
+            shown = stance;
+            center.setAttribute('aria-pressed', String(crouchLatch));
+            center.dataset.stance = stance;
+          };
+          syncCrouchToggle();
+        } else nativeActivation(center, center.dataset.key);
         stick.sync();
         sticks.push(stick);
         return stick;
@@ -1824,8 +1870,8 @@
       makeStick(document.getElementById('stick-move'), 'move');
       makeStick(document.getElementById('stick-aim'), 'aim');
 
-      // The Jump bar: the same buffered Space as the Jump centre. Holding
-      // both is one held Space, so it never jumps twice.
+      // The Jump bar: the touch Jump (a buffered Space). With the keyboard's
+      // Space held as well it is one held Space, so it never jumps twice.
       const jumpBar = document.getElementById('jump-bar');
       jumpBar.addEventListener('pointerdown', event => {
         const contact = startContact(event, jumpBar, new Set(['Space']));
@@ -2127,6 +2173,7 @@
     // End screens list their actions; Enter runs the selected one.
     function showEnd(kind) {
       endKind = kind;
+      setCrouchLatch(false);
       endSelection = 0;
       const next = STAGES[stageIndex + 1];
       const checkpoint = playMode === 'campaign' && sessionEntry?.checkpoint;
@@ -2295,6 +2342,7 @@
       player.hitFlashTimer = 0;
       lastLanding = -Infinity;
       resetGameplayInput();
+      setCrouchLatch(false);
       story = null;
       encounterState = {};
       generateEnvironment();
@@ -4435,6 +4483,7 @@
       const key = player.weapon;
       const weapon = WEAPONS[key];
       const wasGrounded = player.onGround;
+      const wasClimbing = player.isClimbing;
       const up = held('ArrowUp') || held('w');
       const down = held('ArrowDown') || held('s');
       const left = held('ArrowLeft') || held('a');
@@ -4475,9 +4524,14 @@
         coyoteTime = 0;
       }
 
-      player.isDucking = !player.isClimbing && ((wasGrounded && (down || aimDown) && !(up || aimUp)) || !canStand);
+      // A ladder grab is a deliberate stand: it clears the latch.
+      if (player.isClimbing && !wasClimbing) setCrouchLatch(false);
+      player.isDucking = !player.isClimbing && ((wasGrounded && (((down || aimDown) && !(up || aimUp)) || crouchLatch)) || !canStand);
       player.height = player.isDucking ? Math.floor(player.baseHeight * 0.6) : player.baseHeight;
       player.y = bottom - player.height;
+      // The toggle shows when standing is requested but blocked overhead.
+      stanceBlocked = player.isDucking && !canStand && !crouchLatch;
+      syncCrouchToggle();
 
       if (player.isClimbing) {
         player.vx = 0;
@@ -4491,6 +4545,8 @@
           player.vy = -MOVEMENT.jumpSpeed;
           jumpBuffer = 0;
           coyoteTime = 0;
+          // Jumping stands up for good: the latch doesn't re-crouch on landing.
+          setCrouchLatch(false);
           playLegacyEffect(jumpSfx);
         }
         player.vy += MOVEMENT.gravity;

@@ -724,6 +724,147 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------------------ crouch toggle
+  async crouch() {
+    const SETUP = `campaign.unlocked = ['station']; startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.health = 1e6; player.invulnTimer = 1e9;
+      // A clear stretch of deck for the player, and a ladder found in the level.
+      window.__spot = () => { player.x = 1300; player.y = 528 - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; obstacles = obstacles.filter(o => o.role !== 'cover' && !(o.x < 1420 && o.x + o.width > 1180 && o.y < 528 && o.y + o.height > 380)); snapCamera(); };
+      // A low ceiling over the player: a crouched body fits under it, a standing one does not.
+      window.__lowCeiling = on => { obstacles = obstacles.filter(o => o.type !== 'probe-ceiling'); if (on) obstacles.push({ type: 'probe-ceiling', role: 'platform', x: player.x - 40, y: 528 - 26 - 14, width: 112, height: 14 }); };
+      window.__shots = []; { const o = fireRound; fireRound = (a, b, u) => { __shots.push({ up: u, ducking: player.isDucking }); return o(a, b, u); }; }
+      __spot(); 1`;
+    const S = `({ latch: crouchLatch, ducking: player.isDucking, h: player.height, feet: Math.round(player.y + player.height), climbing: player.isClimbing, vy: +player.vy.toFixed(2), pressed: document.querySelector('#stick-move .crouch-toggle').getAttribute('aria-pressed'), stance: document.querySelector('#stick-move .crouch-toggle').dataset.stance, held: [...touchKeys.keys()].sort().join(), kb: [...keyboardKeys.keys()].join(), gs: gameState, contacts: window.commandoTouch?.contacts.size ?? 0 })`;
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['short landscape 568×320', { width: 568, height: 320 }]]) {
+      const g = await page({ device: 'Pixel 5', viewport, films: false });
+      const t = await touch(g);
+      const st = () => g.ev(S);
+      const tap = async (id, sel, fx = 0, fy = 0) => { await t.down(id, await t.at(sel, fx, fy)); await wait(70); await t.up(id); await wait(450); };
+      await g.ev(SETUP);
+      const btn = g.page.locator('#stick-move .crouch-toggle');
+      const a11y = { tag: await btn.evaluate(b => b.tagName), label: await btn.getAttribute('aria-label'), pressed: await btn.getAttribute('aria-pressed'), jump: await g.page.locator('#jump-bar').getAttribute('aria-label') };
+      check(`${label}: the left centre is a native Crouch toggle (aria-pressed) and the Jump bar is Jump`, a11y.tag === 'BUTTON' && a11y.label === 'Crouch' && a11y.pressed === 'false' && a11y.jump === 'Jump', JSON.stringify(a11y));
+      // One tap, one toggle (the compatibility click after it is ignored); the feet stay put.
+      await tap(1, '#stick-move .stick-center');
+      let s1 = await st();
+      await tap(2, '#stick-move .stick-center');
+      let s2 = await st();
+      check(`${label}: one tap latches crouch (pressed, crouched, feet anchored), the next releases it`, s1.latch && s1.pressed === 'true' && s1.stance === 'latched' && s1.ducking && s1.h === 19 && s1.feet === 528 && !s2.latch && s2.pressed === 'false' && !s2.ducking && s2.h === 32 && s2.feet === 528, JSON.stringify({ s1, s2 }));
+      // Drag from centre: it moves, it doesn't toggle; down is a held crouch only while held.
+      await t.down(3, await t.at('#stick-move .stick-center')); await wait(40); await t.move(3, await t.at('#stick-move', 0.85, 0)); await wait(200);
+      const drag = { ...(await st()), vx: await g.ev(`player.vx`) };
+      await t.move(3, await t.at('#stick-move', 0, 0.85)); await wait(120);
+      const dragDown = await st();
+      await t.up(3); await wait(450);
+      const after = await st();
+      check(`${label}: a drag from the centre moves (and held down crouches) but never toggles`, drag.held === 'ArrowRight' && drag.vx > 0 && dragDown.held === 'ArrowDown' && dragDown.ducking && !after.latch && !after.ducking && after.held === '', JSON.stringify({ drag, dragDown, after }));
+      await g.ev(`__spot(); 1`);
+      // Cancellation, lost capture, a second finger and a long press: no duplicate or stray toggles.
+      await t.down(4, await t.at('#stick-move .stick-center')); await wait(60); await t.cancel(); await wait(450);
+      const cancelled = await st();
+      await t.down(5, await t.at('#stick-move .stick-center')); await wait(40);
+      await g.ev(`(() => { for (const c of window.commandoTouch.contacts.values()) c.target.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: c.pointerId, bubbles: true })); return 1; })()`);
+      await t.up(5); await wait(450);
+      const lost = await st();
+      await t.down(6, await t.at('#stick-move .stick-center')); await t.down(7, await t.at('#stick-move .stick-center', 0.1, 0.1)); await wait(60); await t.up(7); await t.up(6); await wait(450);
+      const two = await st();
+      await t.down(8, await t.at('#stick-move .stick-center')); await wait(800); await t.up(8); await wait(450);
+      const long = await st();
+      check(`${label}: a cancelled touch, lost capture and a long press toggle nothing; two fingers on the centre toggle once`, !cancelled.latch && !lost.latch && two.latch && two.latch === long.latch && long.contacts === 0, JSON.stringify({ cancelled, lost, two, long }));
+      // Stand blocked, then cleared: released under a low ceiling the body stays crouched (dashed), and stands once clear.
+      await g.ev(`__lowCeiling(true); 1`);
+      await tap(9, '#stick-move .stick-center'); await wait(100);
+      const blocked = await st();
+      await g.ev(`__lowCeiling(false); 1`); await wait(150);
+      const cleared = await st();
+      check(`${label}: released under a low ceiling: not pressed, still crouched (blocked), feet anchored; it stands once clear`, !blocked.latch && blocked.pressed === 'false' && blocked.ducking && blocked.stance === 'blocked' && blocked.feet === 528 && !cleared.ducking && cleared.stance === 'standing' && cleared.feet === 528, JSON.stringify({ blocked, cleared }));
+      // Jump priority: latched, the Jump bar stands and jumps and clears the latch; under a low ceiling it fails safely.
+      await tap(10, '#stick-move .stick-center');
+      await t.down(11, await t.at('#jump-bar')); await wait(90);
+      const jumped = await st();
+      await t.up(11); await wait(1400);
+      const landed = await st();
+      check(`${label}: latched, the Jump bar jumps, clears the latch and lands standing`, jumped.vy < 0 && !jumped.latch && jumped.pressed === 'false' && !landed.latch && !landed.ducking && landed.feet === 528, JSON.stringify({ jumped, landed }));
+      await g.ev(`__spot(); 1`); await tap(12, '#stick-move .stick-center'); await g.ev(`__lowCeiling(true); 1`);
+      await t.down(13, await t.at('#jump-bar')); await wait(200); await t.up(13); await wait(300);
+      const noJump = await st();
+      await g.ev(`__lowCeiling(false); 1`);
+      check(`${label}: under a low ceiling the Jump bar does nothing: still latched and crouched, feet on the deck`, noJump.latch && noJump.ducking && noJump.feet === 528 && noJump.vy >= 0, JSON.stringify(noJump));
+      // Climb priority: latched at a ladder's foot, pushing up climbs and clears the latch; under a low ceiling it doesn't.
+      const lad = await g.ev(`(() => { const l = ladders.find(l => Math.abs(l.bottom - 528) < 1); player.x = l.x + l.width / 2 - 16; player.y = 528 - player.height; player.vx = player.vy = 0; player.onGround = true; snapCamera(); return [l.x, l.top]; })()`);
+      await g.ev(`__lowCeiling(true); 1`); await wait(60);
+      await t.down(14, await t.at('#stick-move', 0, -0.85)); await wait(300);
+      const noClimb = await st();
+      await g.ev(`__lowCeiling(false); 1`); await wait(300);
+      const climb = await st();
+      await t.up(14); await wait(100);
+      check(`${label}: latched at a ladder: pushing up climbs and clears the latch once there is room, and fails safely until then`, noClimb.latch && noClimb.ducking && !noClimb.climbing && climb.climbing && !climb.latch && climb.pressed === 'false', JSON.stringify({ lad, noClimb, climb }));
+      // Crouch and fire, crouch and throw.
+      await g.ev(`__spot(); player.weapon = 'rifle'; player.ownedWeapons.rifle = true; player.ammoInClip.rifle = 50; player.grenades = 2; __shots = []; grenadeLog.length = 0; 1`);
+      await tap(15, '#stick-move .stick-center');
+      await tap(16, '#stick-aim .stick-center');
+      await tap(17, '#grenade-btn');
+      const fire = await g.ev(`({ shots: __shots.slice(), throws: grenadeLog.filter(x => x.thrown).map(x => x.aim), latch: crouchLatch, ducking: player.isDucking })`);
+      check(`${label}: latched, Fire shoots level from the crouch and Grenade throws low, staying crouched`, fire.shots.length >= 1 && fire.shots.every(x => !x.up && x.ducking) && fire.throws.join() === 'low' && fire.latch && fire.ducking, JSON.stringify(fire));
+      // Mixed keyboard and touch: each release only ends its own intent.
+      await g.page.keyboard.down('ArrowDown'); await wait(60);
+      await tap(18, '#stick-move .stick-center');
+      const kbDown = await st();
+      await g.page.keyboard.up('ArrowDown'); await wait(120);
+      const kbUp = await st();
+      await g.page.keyboard.down('ArrowRight'); await t.down(19, await t.at('#stick-move', 0.85, 0)); await wait(80); await g.page.keyboard.up('ArrowRight'); await wait(80);
+      const mixed = { ...(await st()), vx: await g.ev(`player.vx`) };
+      await t.up(19); await wait(100);
+      check(`${label}: keyboard Down plus a toggle-off stays crouched until the key lifts; lifting a key keeps the touch's hold`, !kbDown.latch && kbDown.ducking && !kbUp.ducking && mixed.held === 'ArrowRight' && mixed.kb === '' && mixed.vx > 0, JSON.stringify({ kbDown, kbUp, mixed }));
+      // Pause keeps the stance; held contacts are released; the button stays in sync. Rotation releases holds, keeps the latch.
+      await g.ev(`__spot(); 1`); await tap(20, '#stick-move .stick-center');
+      await t.down(21, await t.at('#stick-move', 0.85, 0)); await wait(60);
+      await t.down(22, await t.at('[data-key="Escape"]')); await wait(40); await t.up(22); await wait(300);
+      const paused = await st();
+      await t.cancel(); await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(300);
+      const resumed = await st();
+      await t.down(23, await t.at('#stick-move', 0.85, 0)); await wait(60); await g.ev(`window.dispatchEvent(new Event('orientationchange')); 1`); await wait(80);
+      const rotated = await st();
+      await t.cancel();
+      check(`${label}: pause releases held contacts but keeps the latch; resuming is crouched with the button still pressed; rotation the same`, paused.gs === 'menu' && paused.held === '' && paused.contacts === 0 && paused.latch && resumed.gs === 'play' && resumed.latch && resumed.ducking && resumed.pressed === 'true' && rotated.held === '' && rotated.latch, JSON.stringify({ paused, resumed, rotated }));
+      // Shop isolation: the Shop tap's follow-up click neither buys nor toggles.
+      await g.ev(`player.gold = 500; 1`);
+      await t.down(24, await t.at('[data-key="p"]')); await wait(40); await t.up(24); await wait(450);
+      const shop = { ...(await st()), gold: await g.ev(`player.gold`) };
+      await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(300);
+      const back = await st();
+      check(`${label}: a Shop tap opens the shop; its click buys nothing and leaves the latch; back in play still crouched`, shop.gs === 'shop' && shop.gold === 500 && shop.latch && back.gs === 'play' && back.latch && back.ducking, JSON.stringify({ shop, back }));
+      // Keyboard and assistive activation of the button: one toggle each; Space on it doesn't jump.
+      const kb = await g.ev(`(() => { const b = document.querySelector('#stick-move .crouch-toggle'); const before = crouchLatch; b.click(); const one = crouchLatch; b.click(); return { before, one, two: crouchLatch }; })()`);
+      await btn.focus(); await g.page.keyboard.press('Enter'); await wait(120);
+      const enter = await st();
+      await g.page.keyboard.press(' '); await wait(200);
+      const space = { ...(await st()), vy: await g.ev(`player.vy`) };
+      check(`${label}: assistive click and Enter or Space on the focused button toggle once each; Space there doesn't jump`, kb.one !== kb.before && kb.two === kb.before && enter.latch !== kb.two && space.latch === kb.two && space.vy >= 0, JSON.stringify({ kb, enter, space }));
+      // Reset: stage entry, retry, death and a mode change all clear the latch.
+      const resets = await g.ev(`(() => { const out = {}; const on = () => setCrouchLatch(true);
+        on(); retryStage(); out.retry = crouchLatch; on(); startQuickplay('station'); out.entry = crouchLatch; on(); player.health = 1; player.invulnTimer = 0; damagePlayer(1e6); out.death = crouchLatch; campaign.cleared = ['station']; on(); startFirefight('station', 3); out.mode = crouchLatch;
+        out.pressed = document.querySelector('#stick-move .crouch-toggle').getAttribute('aria-pressed'); return out; })()`);
+      check(`${label}: retry, stage entry, death and a mode change reset the latch (and the button)`, !resets.retry && !resets.entry && !resets.death && !resets.mode && resets.pressed === 'false', JSON.stringify(resets));
+      check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Desktop: no touch controls; Down stays a momentary crouch with the same stand clearance.
+    {
+      const g = await page({ films: false });
+      const k = g.page.keyboard;
+      await g.ev(SETUP);
+      await k.down('ArrowDown'); await wait(120);
+      const down = await g.ev(S);
+      await g.ev(`__lowCeiling(true); 1`); await k.up('ArrowDown'); await wait(120);
+      const blocked = await g.ev(S);
+      await g.ev(`__lowCeiling(false); 1`); await wait(150);
+      const up = await g.ev(S);
+      check('desktop: touch controls hidden; held Down crouches (feet anchored), released under a ceiling stays down until clear; no latch', await g.page.locator('#mobile-controls').isHidden() && down.ducking && down.feet === 528 && blocked.ducking && blocked.feet === 528 && !up.ducking && !down.latch && !up.latch, JSON.stringify({ down, blocked, up }));
+      check('desktop: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
   // ------------------------------------------------------ failing assets
   async assets() {
     const scenarios = [

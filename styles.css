@@ -681,6 +681,14 @@ body:not([data-state="play"]) .touch-controls { display: none; }
    and the bar sink with an inner ring. */
 .stick[data-center="true"] .stick-center { transform: scale(.9); outline: 3px solid currentColor; outline-offset: 3px; }
 .stick[data-ring="true"] .ring-mark { border-width: 6px; }
+/* The Crouch toggle. Latched (aria-pressed) is a filled, squared-off
+   button with a down chevron: a lasting state, unlike the momentary
+   shrink-and-outline of a finger on it. Released but still held down by a
+   low ceiling, it shows a dashed border until the body can stand. */
+.stick-move .crouch-toggle { font-size: 11px; letter-spacing: .06em; }
+.stick-move .crouch-toggle[aria-pressed="true"] { background: var(--cyan); border-color: #e9fbfc; color: #0b1a1d; border-radius: 30%; box-shadow: 0 0 0 3px #0b1a1d, 0 0 0 5px var(--cyan); }
+.stick-move .crouch-toggle[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; bottom: 14%; width: 10px; height: 10px; margin-left: -5px; border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; transform: rotate(45deg); }
+.stick-move .crouch-toggle[data-stance="blocked"] { border-style: dashed; border-color: var(--amber); }
 .jump-bar.pressed { transform: translateY(2px); box-shadow: inset 0 0 0 2px currentColor; }
 .control-btn.pressed { transform: translateY(2px) scale(.96); box-shadow: inset 0 0 0 2px currentColor; }
 /* The Grenade button: beside the bar in landscape, above it in portrait. */
