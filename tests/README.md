@@ -253,6 +253,20 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - move; a held Space jumps once;
   - Z, Up+Z and crouch+Z;
   - X reload, G grenade, P shop, Escape pause, Enter resume.
+- **Transitions (`--only=transitions`):**
+  - **Boot:** the splash fades out inert and the intro fades in. Skipping leaves the title live at once while the intro fades as an inert ghost, gone within 0.7 s, with focus on the title.
+  - **Film:** the footage fades up from black. Skip hands over at once (the scene is live) while the film's last frame dips to black as an inert ghost. The media is released, there is one stage opening, and focus lands on the scene.
+  - **Scene → play:** play resumes at once while the scene fades out.
+  - **Return to title:** a reveal from black.
+  - **Spam:** Enter spam through Continue and the film gives one film close and one docking scene on its first beat. Tap spam on Skip gives the same, because a late pointer click only counts if its press began on that scene's controls.
+  - **Essential lines:** a Skip-scene spam replays each essential line once.
+  - **Music:** once settled, only the music director's tracks sound, and the film is silent.
+  - **Touch:** a scene opening from play dips up from black and releases a held stick.
+  - **Media failures:** a late play promise neither reopens the film nor plays media. Missing and stalled films each reach the docking scene once, with no overlay left.
+  - **Hidden tab:** a tab hidden mid-dip settles at once to its destination.
+  - **Menu reopen:** pausing while the scene fades opens the menu with focus on Resume.
+  - **Reduced motion:** both the reduced-effects setting and `prefers-reduced-motion` give no curtain and no ghost.
+  - **Direct entry:** Quickplay and FIREFIGHT start in play with no film, scene or curtain.
 - **Crouch toggle (`--only=crouch`), with real CDP touches in portrait 390×844 and short landscape 568×320, plus desktop.** The left stick's centre is a native Crouch toggle button (`aria-pressed`); the Jump bar is the touch Jump. Checked:
   - **One tap, one toggle:** latched means pressed, crouched and feet anchored; the next tap releases it. The tap's compatibility click is ignored.
   - **Drag from the centre:** it moves, and while held down it crouches, but it never toggles.

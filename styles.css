@@ -81,6 +81,14 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  /* Transition tokens. Ordinary overlays (menus, a closing scene, a scene
+     frame) fade fast; large handoffs (boot to title, film to scene, into a
+     story scene, back to the title) dip briefly through black. Nothing
+     fades between an input and its gameplay feedback. */
+  --t-fast: 160ms;
+  --t-cine: 460ms;
+  --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --ease-cine: cubic-bezier(.45, 0, .25, 1);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -206,7 +214,8 @@ button:disabled { cursor: wait; opacity: .6; }
   font-size: clamp(44px, min(9vw, 20vh), 128px);
 }
 .launch-panel .primary-button { min-width: 200px; font-size: 17px; }
-.intro-layer { z-index: 3; background: #05070a; display: grid; place-items: center; }
+.intro-layer { z-index: 3; background: #000; display: grid; place-items: center; }
+.intro-layer.is-leaving { --leave-ms: var(--t-cine); }
 .intro-layer video { display: block; width: 100%; height: 100%; object-fit: contain; }
 #skip-intro { position: absolute; bottom: max(12px, var(--safe-bottom)); right: max(12px, var(--safe-right)); background: #13171dd9; }
 
@@ -539,6 +548,27 @@ button:disabled { cursor: wait; opacity: .6; }
   .story-caption { top: calc(100% + 6px); right: 0; width: 100%; }
 }
 
+/* --------------------------------------------------------- transitions
+   Visual only: the game has already moved on underneath. An outgoing layer
+   is inert and fades as a ghost; the curtain dips through black above
+   everything for the large handoffs, swallowing taps while it is dark.
+   Timers in the script finish every one, so a missing animationend (reduced
+   motion, a hidden tab, a removed element) never strands an overlay. */
+.is-entering { animation: fade-in var(--enter-ms, var(--t-fast)) var(--ease-out) both; }
+.is-leaving { animation: fade-out var(--leave-ms, var(--t-fast)) var(--ease-out) forwards; pointer-events: none !important; }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+.curtain { position: absolute; inset: 0; z-index: 6; background: #000; opacity: 0; pointer-events: none; }
+body[data-touch] .curtain { position: fixed; }
+/* A dip: to black over the ghost, a short hold, then up into the destination. */
+.curtain.run[data-kind="dip"] { animation: curtain-dip var(--t-dip, 760ms) var(--ease-cine) forwards; }
+.curtain.run[data-kind="reveal"] { animation: curtain-reveal var(--t-cine) var(--ease-cine) forwards; }
+.curtain[data-dark="true"] { pointer-events: auto; }
+@keyframes curtain-dip { 0% { opacity: 0; } 36%, 52% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes curtain-reveal { from { opacity: 1; } to { opacity: 0; } }
+.menu-layer:not([hidden]) .menu-panel.is-entering { animation-name: panel-in; }
+@keyframes panel-in { from { opacity: 0; transform: translateY(6px); } }
+
 /* ------------------------------------------------------------- scenes */
 .story-scene {
   position: absolute;
@@ -548,16 +578,24 @@ button:disabled { cursor: wait; opacity: .6; }
   background: #040507;
   font-size: clamp(12px, 2.1cqw, 18px);
 }
-.scene-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.story-scene::after { content: ""; position: absolute; inset: 55% 0 0; background: linear-gradient(#04050700, #040507de); pointer-events: none; }
-.scene-caption { position: absolute; z-index: 1; left: 50%; bottom: max(4%, 10px, var(--safe-bottom)); transform: translateX(-50%); width: min(92%, 760px); min-height: 4.2em; }
+/* Shadowbox: the still is contained on black (nothing cropped, faces stay in
+   frame in portrait and landscape) under a restrained vignette, with a
+   scrim behind the caption. */
+.scene-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.story-scene::before { content: ""; position: absolute; inset: 0; z-index: 0; background: radial-gradient(ellipse 78% 72% at 50% 46%, #0000 58%, #000a 100%); pointer-events: none; }
+.story-scene::after { content: ""; position: absolute; inset: 58% 0 0; background: linear-gradient(#04050700, #040507d0 70%, #040507eb); pointer-events: none; }
+.scene-caption { position: absolute; z-index: 1; left: 50%; bottom: calc(max(3.5%, 10px) + var(--safe-bottom)); transform: translateX(-50%); width: min(92%, 760px, 100% - var(--safe-left) - var(--safe-right) - 20px); min-height: 4.2em; box-shadow: 0 6px 22px #000c; }
 .scene-caption .caption-speaker { display: block; font-size: .9em; letter-spacing: .09em; text-transform: uppercase; }
 .scene-actions { position: absolute; z-index: 1; top: max(3%, 8px, var(--safe-top)); right: max(2%, 8px, var(--safe-right)); display: flex; gap: 8px; }
 .scene-actions button { min-height: 44px; min-width: 44px; }
 #scene-skip, #film-skip { background: #13171dd9; }
 /* Stage-entry films: letterboxed on black, captions only for speech. */
-.stage-film { position: absolute; inset: 0; z-index: 3; overflow: hidden; background: #040507; font-size: clamp(12px, 2.1cqw, 18px); }
-.film-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #040507; }
+.stage-film { position: absolute; inset: 0; z-index: 3; overflow: hidden; background: #000; font-size: clamp(12px, 2.1cqw, 18px); }
+/* Footage is contained on black, its frame softened by a vignette. */
+.film-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.stage-film::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 85% 80% at 50% 50%, #0000 62%, #0009 100%); pointer-events: none; }
+.stage-film .scene-caption, .stage-film .scene-actions { z-index: 2; }
+.film-video.is-entering { --enter-ms: var(--t-cine); }
 
 /* ---------------------------------------------- handheld thumb controls
    Two sticks over the playfield's lower corners and a few compact buttons
@@ -805,6 +843,7 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .curtain { display: none !important; }
 }
 
 /* ------------------------------------------------------------ credits */

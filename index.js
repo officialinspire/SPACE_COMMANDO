@@ -2893,10 +2893,16 @@
       musicEntry.scene++;
       resetGameplayInput();
       const beats = data.frames.flatMap((frame, f) => frame.lines.map(line => ({ frame: f, line })));
+      const fromPlay = gameState === 'play';
       scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement };
       gameState = 'scene';
       sceneTitle.textContent = data.title;
+      reclaim(sceneLayer);
+      sceneArt.removeAttribute('data-frame');
       sceneLayer.hidden = false;
+      // Into a story scene from play: up from black (a film's own dip is
+      // already handing over when it opens one).
+      if (fromPlay && !curtainRun) dipCurtain('reveal');
       gameContainer.inert = true;
       menuLayer.inert = true;
       showBeat(0);
@@ -2907,6 +2913,8 @@
     // Missing story art falls back to an existing environment image.
     function setSceneArt(frame) {
       if (sceneArt.dataset.frame === frame.art) return;
+      // A new frame within the scene crossfades from black.
+      if (sceneArt.dataset.frame && !motionOff()) { sceneArt.style.setProperty('--enter-ms', `${VEIL_MS.art}ms`); restartClass(sceneArt, 'is-entering'); }
       sceneArt.dataset.frame = frame.art;
       sceneArt.hidden = false;
       sceneArt.onerror = () => {
@@ -2937,10 +2945,11 @@
       else closeScene(false);
     }
 
-    function closeSceneView() {
+    function closeSceneView(instant = false) {
       const closed = scene;
       scene = null;
-      sceneLayer.hidden = true;
+      // Back to play: the scene fades fast over the live game.
+      if (instant) { reclaim(sceneLayer, false); sceneLayer.hidden = true; } else fadeAway(sceneLayer, VEIL_MS.fast);
       gameContainer.inert = false;
       menuLayer.inert = false;
       return closed;
@@ -2970,12 +2979,18 @@
     // Just after a film closes, a second tap or press meant for the film's
     // Skip must not also skip or advance the scene it opened.
     function sceneGuarded() {
-      return performance.now() - filmClosedAt < FILM_HANDOFF_GUARD_MS;
+      return performance.now() - filmClosedAt < filmHandoffGuardMs();
     }
     // An ignored tap must not leave focus on Skip either.
-    sceneNext.addEventListener('click', () => { if (!sceneGuarded()) advanceScene(); });
-    sceneSkip.addEventListener('click', () => {
-      if (!sceneGuarded()) closeScene(true);
+    // A pointer click counts only if its press began on this scene's own
+    // controls: a late click from taps aimed at the film's Skip (which sat
+    // in the same place) never presses the scene's. Keyboard and assistive
+    // clicks (detail 0) need no press.
+    for (const btn of [sceneNext, sceneSkip]) btn.addEventListener('pointerdown', () => { if (scene && !sceneGuarded()) scene.pressed = btn; });
+    const sceneClick = (btn, event) => !sceneGuarded() && (event.detail === 0 || scene?.pressed === btn);
+    sceneNext.addEventListener('click', event => { if (sceneClick(sceneNext, event)) advanceScene(); });
+    sceneSkip.addEventListener('click', event => {
+      if (sceneClick(sceneSkip, event)) closeScene(true);
       else sceneNext.focus({ preventScroll: true });
     });
     // Keep keyboard focus inside the open scene.
@@ -2986,6 +3001,108 @@
       const i = items.indexOf(document.activeElement);
       items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
     });
+
+
+    // ---------------------------------------------------------------------
+    // Visual handoffs. The game state always changes at once, with one owner
+    // per change (finishFilm, closeScene, openScene, syncMenu); these only
+    // dress it, so a Skip, ended, error or visibility event arriving with
+    // another can't complete anything twice. An outgoing layer stays up as
+    // an inert ghost and fades; the curtain dips through black above it.
+    // Timers end every one (animationend can be absent), a new curtain
+    // settles the old one at once, and with reduced effects, reduced motion
+    // or a hidden tab there is no motion at all.
+    const curtainEl = document.getElementById('curtain');
+    const VEIL_MS = { dip: 760, reveal: 460, fast: 160, art: 260, video: 460 };
+    const veilLog = [];
+    const ghosts = new Map();   // layer → { timer, onGone }
+    let curtainRun = null;      // { kind, timers, ghost }
+    const motionOff = () => effectsReduced() || document.hidden;
+
+    function restartClass(el, cls) {
+      el.classList.remove(cls);
+      void el.offsetWidth;   // restart the animation
+      el.classList.add(cls);
+    }
+    // An outgoing layer: inert, unannounced and fading; hidden by a timer.
+    function fadeAway(el, ms = VEIL_MS.fast, onGone = null) {
+      reclaim(el, false);
+      if (el.contains(document.activeElement)) document.activeElement.blur();
+      const gone = () => {
+        ghosts.delete(el);
+        el.hidden = true;
+        el.inert = false;
+        el.removeAttribute('aria-hidden');
+        el.classList.remove('is-leaving');
+        el.style.removeProperty('--leave-ms');
+        onGone?.();
+      };
+      if (motionOff() || el.hidden) { gone(); return; }
+      el.inert = true;
+      el.setAttribute('aria-hidden', 'true');
+      el.style.setProperty('--leave-ms', `${ms}ms`);
+      restartClass(el, 'is-leaving');
+      ghosts.set(el, { timer: setTimeout(gone, ms + 40), gone });
+      veilLog.push({ kind: 'fade', layer: el.id, at: Math.round(performance.now()) });
+    }
+    // A layer coming back while its ghost still fades: stop the fade, keep it
+    // up and live (or, with `finish`, run the fade's end now).
+    function reclaim(el, keep = true) {
+      const g = ghosts.get(el);
+      if (!g) return;
+      clearTimeout(g.timer);
+      ghosts.delete(el);
+      if (!keep) { g.gone(); return; }
+      el.inert = false;
+      el.removeAttribute('aria-hidden');
+      el.classList.remove('is-leaving');
+      el.style.removeProperty('--leave-ms');
+    }
+    function settleCurtain() {
+      const run = curtainRun;
+      if (!run) return;
+      curtainRun = null;
+      run.timers.forEach(clearTimeout);
+      if (run.ghost) reclaim(run.ghost, false);
+      curtainEl.hidden = true;
+      curtainEl.removeAttribute('data-kind');
+      curtainEl.removeAttribute('data-dark');
+    }
+    // 'dip': to black over `ghost` (which goes once covered), then up into
+    // the new state. 'reveal': from black up into it. Taps while it is dark
+    // land on the curtain, never on the destination's controls.
+    function dipCurtain(kind, ghost = null, onGhostGone = null) {
+      settleCurtain();
+      if (ghost) {
+        reclaim(ghost, false);
+        ghost.inert = true;
+        ghost.setAttribute('aria-hidden', 'true');
+        if (ghost.contains(document.activeElement)) document.activeElement.blur();
+        ghosts.set(ghost, { timer: null, gone: () => { ghosts.delete(ghost); ghost.hidden = true; ghost.inert = false; ghost.removeAttribute('aria-hidden'); onGhostGone?.(); } });
+      }
+      if (motionOff()) { if (ghost) reclaim(ghost, false); return; }
+      const total = kind === 'dip' ? VEIL_MS.dip : VEIL_MS.reveal;
+      const covered = kind === 'dip' ? Math.round(total * 0.36) : 0;
+      const light = kind === 'dip' ? Math.round(total * 0.52) : 120;
+      curtainEl.hidden = false;
+      curtainEl.dataset.kind = kind;
+      curtainEl.dataset.dark = 'true';
+      curtainEl.style.setProperty('--t-dip', `${VEIL_MS.dip}ms`);
+      restartClass(curtainEl, 'run');
+      const run = { kind, ghost, timers: [] };
+      curtainRun = run;
+      if (ghost) run.timers.push(setTimeout(() => { if (curtainRun === run) { run.ghost = null; reclaim(ghost, false); } }, covered));
+      run.timers.push(setTimeout(() => { if (curtainRun === run) curtainEl.dataset.dark = 'false'; }, light));
+      run.timers.push(setTimeout(() => { if (curtainRun === run) settleCurtain(); }, total + 40));
+      veilLog.push({ kind, ghost: ghost?.id || null, at: Math.round(performance.now()) });
+    }
+    // A hidden tab ends every handoff where it was going.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      settleCurtain();
+      for (const el of [...ghosts.keys()]) reclaim(el, false);
+    });
+    window.commandoVeil = { log: veilLog, busy: () => Boolean(curtainRun) || ghosts.size > 0, ghosts: () => [...ghosts.keys()].map(el => el.id), curtain: () => curtainRun?.kind || null };
 
     // ---------------------------------------------------------------------
     // Stage-entry films. The video loads only when its entry starts and is
@@ -3001,7 +3118,10 @@
     // errors) or no progress for this long while visible: carry on.
     const FILM_START_MS = 8000;
     const FILM_STALL_MS = 5000;
-    const FILM_HANDOFF_GUARD_MS = 400;
+    // Until the handoff dip has revealed the scene (or 400 ms without
+    // motion): the scene's Skip sits where the film's was, so spam meant for
+    // one never presses the other.
+    const filmHandoffGuardMs = () => (motionOff() ? 400 : VEIL_MS.dip + 60);
     let film = null;
     let playStarted = false;
     let filmClosedAt = -Infinity;
@@ -3027,8 +3147,11 @@
       const volume = filmVolume();
       filmVideo.volume = Math.min(1, volume);
       filmVideo.muted = volume === 0;
+      reclaim(filmLayer);
       filmVideo.src = data.src;
       filmLayer.hidden = false;
+      // From black: the menu is already gone; the footage fades up.
+      if (!motionOff()) restartClass(filmVideo, 'is-entering');
       gameContainer.inert = true;
       menuLayer.inert = true;
       syncMenu();
@@ -3060,10 +3183,16 @@
       filmClosedAt = performance.now();
       filmLog.push({ id: done.id, reason, at: Math.round(filmVideo.currentTime * 1000) / 1000 });
       filmVideo.pause();
-      filmVideo.removeAttribute('src');
-      filmVideo.load();
-      filmLayer.hidden = true;
+      // The last frame dips to black (an inert ghost), then the media is
+      // released; whatever the film opens is already live underneath.
+      const release = () => {
+        if (film) return;   // a new film has the element now
+        filmVideo.removeAttribute('src');
+        filmVideo.load();
+        filmVideo.classList.remove('is-entering');
+      };
       filmCaption.hidden = true;
+      dipCurtain('dip', filmLayer, release);
       gameContainer.inert = false;
       menuLayer.inert = false;
       if (filmLayer.contains(document.activeElement)) document.activeElement.blur();
@@ -3094,6 +3223,8 @@
     }
 
     filmVideo.addEventListener('ended', () => finishFilm('ended'));
+    // A play request that settles after its film closed must not leave the element playing.
+    filmVideo.addEventListener('play', () => { if (!film) filmVideo.pause(); });
     filmVideo.addEventListener('error', () => { if (film && filmVideo.getAttribute('src')) finishFilm('error'); });
     filmSkip.addEventListener('click', () => finishFilm('skip'));
     // A hidden tab pauses the film; it resumes where it was on return.
@@ -3345,7 +3476,8 @@
       story = null;
       storyPlan = null;
       stopStorySfx();
-      if (scene) closeSceneView();
+      if (scene) closeSceneView(true);
+      settleCurtain();
       stageBanner = null;
       player.x = 100;
       player.height = player.baseHeight;
@@ -7028,8 +7160,13 @@
       const mode = document.body.dataset.boot === 'ready' ? gameState : 'boot';
       const changed = mode !== menuMode;
       if (changed) {
+        const previous = menuMode;
         menuMode = mode;
         buildMenu(mode);
+        // Menus fade in fast; coming back to the title dips up from black.
+        const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
+        if (panel && !motionOff()) panel.classList.add('is-entering');
+        if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
         document.body.dataset.state = mode;
       }

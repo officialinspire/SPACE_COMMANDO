@@ -73,6 +73,8 @@
         <video id="intro-video" src="inspiresoftwareintro.mp4" playsinline muted preload="metadata"></video>
         <button id="skip-intro" class="system-button" type="button">Skip intro</button>
       </div>
+      <!-- The transition curtain: a brief dip through black over large handoffs. -->
+      <div id="curtain" class="curtain" aria-hidden="true" hidden></div>
     </div>
 
     <div id="mobile-controls" class="touch-controls" role="group" aria-label="Touch controls" hidden>
@@ -121,6 +123,22 @@
       const video = document.getElementById('intro-video');
       const skip = document.getElementById('skip-intro');
       let stallTimer;
+      // A layer leaving fades as an inert ghost and is hidden by a timer
+      // (never by animationend alone); reduced motion hides it at once.
+      const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.hidden;
+      function leave(el, ms) {
+        if (reduced()) { el.hidden = true; return; }
+        el.inert = true;
+        el.classList.remove('is-entering');
+        el.style.setProperty('--leave-ms', `${ms}ms`);
+        el.classList.add('is-leaving');
+        setTimeout(() => {
+          el.hidden = true;
+          el.inert = false;
+          el.classList.remove('is-leaving');
+          el.style.removeProperty('--leave-ms');
+        }, ms + 40);
+      }
 
       function toggleFullscreen() {
         const request = document.fullscreenElement
@@ -132,7 +150,8 @@
       function finishIntro() {
         if (document.body.dataset.boot !== 'intro') return;
         clearTimeout(stallTimer);
-        intro.hidden = true;
+        // The title is live at once; the intro fades out over it.
+        leave(intro, 460);
         video.pause();
         // The game's music director starts the menu theme once boot is ready.
         document.body.dataset.boot = 'ready';
@@ -148,8 +167,9 @@
       function begin() {
         if (document.body.dataset.boot !== 'start') return;
         document.body.dataset.boot = 'intro';
-        splash.hidden = true;
+        leave(splash, 180);
         intro.hidden = false;
+        if (!reduced()) intro.classList.add('is-entering');
         if (!document.fullscreenElement) toggleFullscreen();
         skip.focus({ preventScroll: true });
         if (video.error) {
