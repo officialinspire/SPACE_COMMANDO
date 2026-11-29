@@ -24,6 +24,11 @@
 //   node tests/playthrough.mjs --stage=desert --profile=first-clear
 //   node tests/playthrough.mjs --stage=jungle --route=canopy --phone       (landscape 844×390; --portrait for 390×844)
 //   node tests/playthrough.mjs --stage=cyber --save=old                    (resume a pre-authored checkpoint)
+//   node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1  (seeded Math.random: drops, rolls and misses repeat)
+//
+// Each run also prints an economy line: gold and usable ammo per kill as
+// rolled (usable: for a weapon owned or the next one to buy), end gold and
+// rounds, shop buys, and emergency lock releases (no-ammo, timeout).
 //
 // A route is one of the mission's `branches`; the bot follows its `via`
 // points. Stages after the first are entered as a fresh campaign entry with
@@ -49,11 +54,23 @@ const phone = process.argv.includes('--phone');
 const portrait = process.argv.includes('--portrait');
 // --save=old: resume from a representative pre-authored checkpoint (no layout tag) at the first checkpoint step.
 const saveKind = arg('save', 'clean');
+// --rng=N: seed Math.random in the page (mulberry32), so drops, rolls and the bot's own misses repeat run to run.
+const rngSeed = arg('rng', '');
 
 // The bot, evaluated inside the game's scope.
 const BOT = String.raw`
 window.__kills = 0;
-{ const sp = spawnPickups; spawnPickups = e => { window.__kills++; return sp(e); }; }
+// Economy: every kill's drops, as rolled (gold, and ammo by type; usable = for a weapon owned at the time or the next one to buy).
+window.__econ = { gold: 0, ammo: {}, usable: 0, usableDamage: 0, wasted: 0, ammoDrops: 0, health: 0, byFamily: {} };
+{ const sp = spawnPickups; spawnPickups = e => { window.__kills++; const n = pickups.length; const r = sp(e); const E = window.__econ;
+  const fam = (E.byFamily[e.type] ||= { kills: 0, gold: 0, usable: 0 }); fam.kills++;
+  for (const pk of pickups.slice(n)) {
+    if (pk.type === 'gold') { E.gold += pk.value; fam.gold += pk.value; }
+    else if (pk.type === 'health') E.health++;
+    else if (pk.type === 'ammo') { E.ammoDrops++; E.ammo[pk.ammoType] = (E.ammo[pk.ammoType] || 0) + pk.value;
+      if (player.ownedWeapons[pk.ammoType] || pk.ammoType === WEAPON_KEYS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0]) { E.usable += pk.value; E.usableDamage += pk.value * WEAPONS[pk.ammoType].damage * (WEAPONS[pk.ammoType].pellets || 1); fam.usable += pk.value * WEAPONS[pk.ammoType].damage * (WEAPONS[pk.ammoType].pellets || 1); } else E.wasted += pk.value; }
+  }
+  return r; }; }
 window.__shots = 0; window.__hits = 0;
 { const fr = fireRound; fireRound = (k, w, u) => { window.__shots++; return fr(k, w, u); }; }
 { const de = damageEnemy; damageEnemy = (e, a, w, d) => { if (w !== 'grenade') window.__hits++; return de(e, a, w, d); }; }
@@ -252,6 +269,8 @@ window.__bot = (opts) => {
   log.locks = Object.entries(encounterState).filter(([k]) => k.startsWith('lock:')).map(([k, v]) => k.slice(5) + ' ' + v.state + (v.why ? ' (' + v.why + ' @' + Math.round(v.at / 1000) + 's)' : ''));
   log.budgets = Object.entries(encounterState).filter(([k]) => !k.startsWith('lock:')).map(([k, v]) => k + ' ' + v.spawned + '/' + (v.spawned + v.left));
   log.shots = window.__shots; log.hits = window.__hits; log.gold = player.gold;
+  log.econ = { ...window.__econ, reserve: Object.fromEntries(WEAPON_KEYS.filter(k => player.ownedWeapons[k]).map(k => [k, player.ammoInClip[k] + player.reserveAmmo[k]])), owned: WEAPON_KEYS.filter(k => player.ownedWeapons[k]), buys: log.buys || 0,
+    noAmmoReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'no ammo').length, timeoutReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'timeout').length };
   log.end = gameState + ':' + endKind;
   if (ff) log.ff = { seed: ff.seed, result: ff.result, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback };
   log.total = Math.round(clock);
@@ -270,6 +289,7 @@ window.__bot = (opts) => {
   const routes = mode === 'firefight' ? (ffSeed ? ffSeed.split(',') : ['1', '2']) : routeArg ? routeArg.split(',') : sb.SpaceMissions[stage].branches.map(b => b.id);
   for (const route of routes) {
     const context = await browser.newContext(portrait ? { ...devices['Pixel 5'], viewport: { width: 390, height: 844 } } : phone ? { ...devices['Pixel 5'], viewport: { width: 844, height: 390 } } : { viewport: { width: 1280, height: 720 } });
+    if (rngSeed) await context.addInitScript(seed => { let a = 2166136261; for (const ch of String(seed)) a = Math.imul(a ^ ch.charCodeAt(0), 16777619) >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }, rngSeed + ':' + route);
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
@@ -331,6 +351,7 @@ window.__bot = (opts) => {
     if (r.ff) console.log(`  FIREFIGHT seed ${r.ff.seed}: ${r.ff.result} · waves cleared ${r.ff.cleared}/5 · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''}`);
     if (r.escapeStart != null) console.log(`  countdown: ${fmt(r.escapeTime)} used, ${fmt(r.escapeLeft)} left`);
     console.log(`  kills ${r.kills} (shots ${r.shots}, hits ${r.hits}) · damage taken ${Math.round(r.damage)} (bot healed ${r.heals}×) · deaths ${r.deaths}${r.retries.length ? ' (' + r.retries.join(', ') + ')' : ''} · end ${r.end}${r.stuck ? ' · ' + r.stuck : ''} · errors ${r.errors}`);
+    if (r.econ) { const e = r.econ, k = Math.max(1, r.kills); console.log(`  economy: ${r.kills} kills · gold ${e.gold} (${(e.gold / k).toFixed(2)}/kill) · ammo drops ${e.ammoDrops}, usable ${e.usable} rds (${(e.usableDamage / k).toFixed(1)} dmg/kill), wasted ${e.wasted} rds · health ${e.health} · end gold ${r.gold} · end rounds ${JSON.stringify(e.reserve)} · buys ${e.buys} · lock releases: no-ammo ${e.noAmmoReleases}, timeout ${e.timeoutReleases}`); }
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
     console.log(`  enemy types: ${Object.entries(r.types).map(([t, n]) => `${t} ×${n}`).join(', ')}`);
     if (r.locks.length) console.log(`  locks: ${r.locks.join(' · ')}`);

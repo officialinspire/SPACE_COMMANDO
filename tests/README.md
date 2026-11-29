@@ -49,6 +49,10 @@ node tests/playthrough.mjs --stage=jungle --route=canopy --phone
 node tests/playthrough.mjs --stage=cyber --difficulty=hard
 ```
 
+```bash
+node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1
+```
+
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
 - `smoke.mjs` takes about 70 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
@@ -184,6 +188,57 @@ Jungle on seed 4 in phone portrait took 2:29.
 
 All of these were wins with no deaths. The bot also requeued 4–16 opponents per run, and gave up at most one. FIREFIGHT has no design time budget: the five waves are a tunable start in firefight.js.
 
+## Combat and economy tuning
+
+All values live in `index.js` (`RANGED`, `CLOSE_ATTACK`, `THREAT_CAP`, `EXPANSION`, `KILL_GOLD`, `GOLD_SCALE`, `AMMO_DROP_CHANCE`, `AMMO_SCALE`). Each change is one number or flag, so each can be reverted on its own. Every attack still needs sight, range, the camera view and the end of spawn grace to start. Each one checks again as it resolves.
+
+**Close threats** are dodged or punished after a miss:
+
+| Family | Before | Now |
+| --- | --- | --- |
+| Breach Infantry (`zombie`) | 270 ms windup, a small 2.2 rush | 320 ms windup, then a committed 320 ms rush at 3.6 (about 44 px, enough to reach from its 72 px trigger). A miss leaves it rooted for 720 ms in the lunge's recovery pose. Cover dropped during the windup cancels the strike. |
+| Phase Echo (`ghost`) | 310 ms windup | Drifts in at 0.6× speed inside 150 px, then a 440 ms feint windup. After every strike, hit or miss, it backs off for 950 ms and can't attack. |
+| Thug (`cybercity-thug`) | Dash from 70 px | Dash from 105 px. A missed dash holds its recovery frame for 650 ms. |
+| Dinosaur (`jungle-dinosaur`) | Pounce with a short vulnerable landing | Needs floor under the whole arc and no bulkhead across it (low cover is cleared). The landing stays vulnerable (double damage) for another 600 ms. The pounce is rechecked as it resolves. |
+
+**Ranged threats** are broken by leaving their lane or line of sight:
+
+| Family | Before | Now |
+| --- | --- | --- |
+| Sentry (`robot`) | 420 ms windup, then roams | Holds its lane (stands still within ±70 px of its range on the player's level). Braces for 560 ms, then stands down for 520 ms after the bolt. A lane left mid-brace fires nothing. |
+| Ravel Scout (`alien`) | One 6-damage bolt | A two-bolt volley 200 ms apart (3 + 3, the same total), never from closer than 90 px. Then it repositions for 700 ms. |
+| Police (`cybercity-police`) | Holds range | Holds while its lane is open. Once the lane has been blocked for 700 ms it pushes in to 110 px. |
+| Dark Elf (`jungle-dark-elf`) | A lance broken by cover retries after 360 ms | Retries after 1500 ms. |
+
+Hit points, projectile speeds and per-hit damage are unchanged. A volley splits its total, and the difficulty steps stay ±2. `THREAT_CAP` allows at most 1, 2 or 3 windups, strikes, volleys or specials at once on Easy, Normal or Hard.
+
+**Kill drops.** The old roll was measured first, with expected values over a seeded sample of 20,000 rolls per family, loadout and difficulty (the smoke `combat` group).
+
+- **Gold:** each family's old range, scaled by `GOLD_SCALE` with unbiased rounding. That is −12% on Normal and Hard on every destination's kill mix. Easy is unchanged.
+- **Ammo:** rolled only for weapons the player owns or the next one they can buy (rounds for that weapon bank toward the purchase). Ammo further ahead, like the laser cells the old roll dropped on Station and in the Jungle, is never rolled. The chance is scaled so expected usable rounds are `AMMO_SCALE` × the old roll for that loadout: 0.88 on Normal, 0.95 on Hard (whose old roll was already leaner, so it stays below Normal), 1.0 on Easy.
+- **Callout:** the `+DROP` callout now names what spawned, for example `+5G +RIFLE +HP`. Bullet and grenade kills share the same path.
+- **Unchanged:** authored caches, initial kits, FIREFIGHT restocks, health drops and shop prices. No reduction stacks on another.
+
+**Measured runs** (`playthrough.mjs --profile=first-clear --rng=1`; FIREFIGHT seeds 1 and 2; before → after). Per run, gold per kill fell 7–17% (about −11% on average). Usable ammo per kill varied −32% to +21% per run (the exact expectation is −12%).
+
+| Run | Gold/kill | End gold | End rifle rounds | Emergency lock releases |
+| --- | --- | --- | --- | --- |
+| Station crawlway / catwalk | 6.82 / 7.07 → 6.35 / 6.39 | 674 / 774 → 528 / 622 | 82 / 79 → 75 / 94 | 0 / 1 → 0 / 1 (timeouts) |
+| CyberCity tunnel / roof | 6.01 / 6.12 → 5.37 / 5.46 | 586 / 637 → 471 / 578 | 123 / 171 → 90 / 109 | 0 → 0 |
+| Ruins tunnel / gallery | 6.60 / 6.39 → 5.76 / 5.84 | 670 / 654 → 618 / 572 | 255 / 300 → 250 / 230 | 0 → 0 |
+| Jungle, 3 seeds × 2 routes | 6.6–7.1 → 5.5–5.9 | ravine 3–74, canopy 119–384 → ravine 0–8, canopy 22–305 | — | 3 → 1 timeouts in 6 runs |
+| FIREFIGHT CyberCity / Ruins / Jungle | 5.9–6.7 → 5.1–5.9 | all won 5/5 | 110–350 → 98–290 | — |
+| Station Hard crawlway | 7.19 → 6.30 | 787 → 573 | 93 → 95 | 1 → 1 (no ammo) |
+| Jungle Hard canopy, 3 seeds | 6.4–6.9 → 5.8–6.0 | 353–425 → 363–385 | 100–162 → 103–166 | 0 → 0 |
+
+Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle runs vary from run to run even with a fixed `--rng`, because expansion sprites load at different times. Its rows span three seeds.
+
+- **Hard ravine-floor:** the first-clear bot death-loops here (15 retries) on the ravine's dinosaurs both before and after the change. Before: 2 of 2 runs, one never clearing. After: 2 of 3 runs, neither clearing; the third cleared with 3 deaths. This is still unresolved and needs a human pass.
+- **Expert profile on Station:** it never picks up drops, so it still runs dry. Emergency releases stayed at 6 in total (no-ammo releases 4 → 6, timeouts 2 → 0).
+- **Arc check:** an earlier arc check that also treated low cover and ceilings as blocking stopped dinosaur pounces at relay-perimeter. That doubled the Hard canopy deaths and added a lock timeout. It now blocks only bulkheads and doors.
+
+**Evidence:** all of this is automated (the smoke `combat` group and the bots above). No human has played the new behaviors yet. Touch and keyboard counterplay rely on existing moves (step back, crouch behind cover, change deck, jump) and the timings above, not on a new input.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -294,6 +349,13 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
+- **Combat behaviors and the kill economy (`--only=combat`), with a seeded `Math.random`:**
+  - **Economy:** expected gold and usable ammo per kill against the old roll, for every family, loadout and difficulty. Easy ≥ Normal ≥ Hard, health drops are unchanged, and no ammo is rolled beyond the next purchase.
+  - **Defeat path:** bullet and grenade kills share one path, and the callout names exactly what spawned.
+  - **Close attacks:** the Breach Infantry telegraph, a hit when standing still, a rooted whiff when dodged, and cancellation by cover at resolve. The Phase Echo feint and its retreat window.
+  - **Ranged attacks:** the Sentry's lane hold, brace and downtime, and a wasted brace when the lane is left. The Ravel Scout's volley spacing and damage, its reposition, and no volley from point-blank.
+  - **Expansion families:** a whiff hold for the thug, the dinosaur's vulnerable landing (and a wall stopping its pounce), the Dark Elf's line-of-sight penalty, and police pushing in on a blocked lane.
+  - **Limits:** the threat cap on each difficulty. Pause freezes a brace, and retry clears every attack. Damage steps are ordered by difficulty.
 - **Comms panel, objective and status lanes (`--only=comms`):**
   - **Layers together:** real Ruins events show at once. The Commando's progress line is in the comms panel, the locked console's hint is an Alert in the status lane, and "1 of 2" is in the objective lane.
   - **System notices stay out of dialogue:** the exit lockout and the old-layout resume notice go to the status lane only. They never enter `story.queue` or the comms panel, and the line already playing isn't delayed or cut.

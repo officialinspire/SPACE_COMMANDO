@@ -725,6 +725,189 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- combat behaviours and the kill economy
+  async combat() {
+    // Seeded Math.random for every page in this group: rolls repeat run to run.
+    const seeded = seed => { let a = seed >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+    const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // A clear stretch of floor with one enemy of the given family \`gap\` ahead of the player.
+      window.arena = (stage, type, gap, keepCover = false) => { campaignAt(stage); quiet(); layout.rooms.forEach(r => { r.encounters = []; }); for (const k of Object.keys(encounterState)) delete encounterState[k];
+        enemies = []; enemyBullets = []; spawnCooldown = 1e9; player.invulnTimer = 0; player.health = 100;
+        const span = Math.abs(gap) + 260;
+        // The first stretch (lowest deck first) clear of walls at body height for the whole fight, cover aside.
+        let region = null, px = 0;
+        const solidIn = (r, x0, x1) => obstacles.some(o => o.role !== 'cover' && o.x < x1 && o.x + o.width > x0 && o.y < r.y - 2 && o.y + o.height > r.y - 140);
+        for (const r of [...layout.regions].sort((a, b) => b.y - a.y)) {
+          for (let x = r.x0 + 300; x + Math.abs(gap) + 300 < r.x1; x += 40) { const lo = Math.min(x, x + gap) - 300, hi = Math.max(x, x + gap) + 300; if (!solidIn(r, lo, hi)) { region = r; px = x; break; } }
+          if (region) break;
+        }
+        if (!region) return null;
+        const ex = px + gap;
+        const lo = Math.min(px, ex) - 300, hi = Math.max(px, ex) + 300;
+        if (!keepCover) { const gone = o => o.role === 'cover' && o.x < hi && o.x + o.width > lo && o.y < region.y + 1 && o.y > region.y - 140; layout.solids = layout.solids.filter(o => !gone(o)); obstacles = obstacles.filter(o => !gone(o)); }
+        feet(px, region.y); player.facing = gap > 0 ? 1 : -1;
+        // Spawns keep 220 px from the player; the enemy is then walked in to the gap.
+        const far = px + Math.sign(gap || 1) * Math.max(260, Math.abs(gap));
+        if (!spawnEnemy({ type, points: [{ x: far, y: region.y, region: region.id, room: 'x' }] })) return null;
+        const e = enemies.at(-1); e.x = ex; e.spawnGrace = 0; e.shootTimer = 0; e.pathRecalcTimer = 0; window.__px = px; window.__py = region.y; window.__e = e; return { px, ex, y: region.y };
+      };
+      window.hold = () => { player.x = __px; player.vx = 0; };
+      1`;
+    const g = await page({ films: false, init: seeded, initArg: 7 });
+    await g.ev(HELPERS); await g.ev(CB);
+    await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'cybercity-thug', 'jungle-dark-elf', 'jungle-dinosaur'].every(t => expansionArt[t] || (warmExpansionArt(t.startsWith('cyber') ? 'cyber' : 'jungle'), false))`), null, { timeout: 20000 }).catch(() => {});
+
+    // ---- Economy: expected drops per kill against the old roll (analytic), over a large seeded sample.
+    const econ = await g.ev(`(() => {
+      const OLD_GOLD = { zombie: [4, 7], ghost: [6, 10], robot: [5, 8], alien: [5, 9] };
+      const OLD_CHANCE = { easy: { zombie: 0.7, ghost: 0, robot: 0.8, alien: 0.75 }, normal: { zombie: 0.62, ghost: 0, robot: 0.72, alien: 0.66 }, hard: { zombie: 0.54, ghost: 0, robot: 0.64, alien: 0.58 } };
+      const value = k => WEAPONS[k].ammoDrop * WEAPONS[k].damage * (WEAPONS[k].pellets || 1);
+      // Relevant: owned, or the next weapon to buy (its rounds bank toward it).
+      const rel = owned => [...owned, WEAPON_KEYS.filter(k => !owned.includes(k)).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0]].filter(Boolean);
+      const oldUsable = (d, fam, owned) => { const t = ENEMY_DROP_TABLES[fam] || []; const W = t.reduce((s, x) => s + x.weight, 0); return W ? OLD_CHANCE[d][fam] * t.filter(x => rel(owned).includes(x.item)).reduce((s, x) => s + x.weight / W * value(x.item), 0) : 0; };
+      const loadouts = { pistol: ['pistol'], rifle: ['pistol', 'rifle'], shotgun: ['pistol', 'rifle', 'shotgun'], all: ['pistol', 'rifle', 'shotgun', 'laser'] };
+      const N = 20000, out = {};
+      for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; out[d] = {};
+        for (const [name, owned] of Object.entries(loadouts)) { for (const k of WEAPON_KEYS) player.ownedWeapons[k] = owned.includes(k);
+          for (const fam of ['zombie', 'ghost', 'robot', 'alien']) { let gold = 0, usable = 0, wasted = 0, health = 0;
+            for (let i = 0; i < N; i++) { const r = rollKillDrops(fam); gold += r.gold; if (r.ammo) { if (rel(owned).includes(r.ammo.key)) usable += value(r.ammo.key); else wasted++; } if (r.health) health++; }
+            const oldGold = (OLD_GOLD[fam][0] + OLD_GOLD[fam][1]) / 2;
+            out[d][name + ':' + fam] = { gold: gold / N / oldGold, usable: oldUsable(d, fam, owned) ? usable / N / oldUsable(d, fam, owned) : (usable ? Infinity : 1), wasted, health: health / N, goldPerKill: +(gold / N).toFixed(2), usablePerKill: +(usable / N).toFixed(2) }; } } }
+      SETTINGS.difficulty = 'normal'; out.scale = AMMO_SCALE; return out; })()`);
+    const vals = (d, key) => Object.entries(econ[d]).filter(([k]) => !key || k.endsWith(key)).map(([, v]) => v);
+    // Kill mix per destination (the baseline playthroughs' economy families): Station all four, CyberCity robot+zombie, Jungle alien+robot, Ruins robot.
+    const MIX = { station: { zombie: 0.42, ghost: 0.22, robot: 0.2, alien: 0.16 }, cyber: { robot: 0.46, zombie: 0.54 }, jungle: { alien: 0.5, robot: 0.5 }, desert: { robot: 1 } };
+    const OLDG = { zombie: 5.5, ghost: 8, robot: 6.5, alien: 7 };
+    const mixGold = d => Object.fromEntries(Object.entries(MIX).map(([st, m]) => [st, +(Object.entries(m).reduce((s, [f, w]) => s + w * econ[d]['rifle:' + f].goldPerKill, 0) / Object.entries(m).reduce((s, [f, w]) => s + w * OLDG[f], 0)).toFixed(3)]));
+    const ng = mixGold('normal'), eg = mixGold('easy');
+    check('economy gold: Normal is 10–15% below the old roll on every destination\'s kill mix; Easy keeps the old amounts; Hard matches Normal', Object.values(ng).every(v => v >= 0.85 && v <= 0.9) && Object.values(eg).every(v => v > 0.98 && v < 1.02) && Object.entries(mixGold('hard')).every(([k, v]) => Math.abs(v - ng[k]) < 0.01), JSON.stringify({ normal: ng, easy: eg }));
+    const usableN = vals('normal').filter(v => v.usable !== 1 || v.usablePerKill), usableE = vals('easy').filter(v => v.usablePerKill), usableH = vals('hard').filter(v => v.usablePerKill);
+    check('economy ammo: usable ammo per kill (owned weapons plus the next purchase) is AMMO_SCALE × the old roll for every loadout and family (±3%): 0.88 on Normal, 0.95 on Hard (whose old roll was already leaner), 1.0 on Easy; never ammo for a weapon beyond the next purchase', usableN.every(v => Math.abs(v.usable - econ.scale.normal) < 0.03) && usableH.every(v => Math.abs(v.usable - econ.scale.hard) < 0.03) && usableE.every(v => Math.abs(v.usable - 1) < 0.03) && econ.scale.normal >= 0.85 && econ.scale.normal <= 0.9 && ['easy', 'normal', 'hard'].every(d => vals(d).every(v => v.wasted === 0)), JSON.stringify(Object.fromEntries(Object.entries(econ.normal).map(([k, v]) => [k, [v.usable.toFixed(3), v.usablePerKill]]))));
+    check('economy difficulty order: usable ammo and gold per kill Easy ≥ Normal ≥ Hard for every loadout; health drops unchanged (22% / 16% / 10%)', Object.keys(econ.normal).every(k => econ.easy[k].usablePerKill >= econ.normal[k].usablePerKill && econ.normal[k].usablePerKill >= econ.hard[k].usablePerKill && econ.easy[k].goldPerKill >= econ.normal[k].goldPerKill) && Math.abs(vals('easy')[0].health - 0.22) < 0.01 && Math.abs(vals('normal')[0].health - 0.16) < 0.01 && Math.abs(vals('hard')[0].health - 0.1) < 0.01, JSON.stringify(vals('normal')[0]));
+
+    // ---- The single defeat path: bullet and grenade kills drop, and the callout names what spawned.
+    const kills = await g.ev(`(() => { const out = [];
+      for (const weapon of ['rifle', 'grenade']) { arena('station', 'zombie', 120); const e = __e; const n = pickups.length, f = floatingTexts.length;
+        const dir = 1; if (weapon === 'grenade') { e.health = 1; grenades.push({ x: e.x + 8, y: e.y + e.height - 8, width: 7, height: 7, vx: 0, vy: 0, fuse: 1, resting: true, bounces: 0, id: 999 }); for (let i = 0; i < 4; i++) updateGame(STEP_MS); }
+        else damageEnemy(e, 99, 'rifle', dir);
+        const spawned = pickups.slice(n).map(p => p.type === 'ammo' ? 'ammo:' + p.ammoType : p.type + (p.type === 'gold' ? ':' + p.value : ''));
+        const label = floatingTexts.slice(f).map(t => t.text).find(t => /^\\+\\d+G/.test(t));
+        out.push({ weapon, gone: !enemies.includes(e), spawned, label }); }
+      return out; })()`);
+    const labelOk = k => { const gold = k.spawned.find(x => x.startsWith('gold:'))?.slice(5); return k.label && k.label.startsWith('+' + gold + 'G') && /\+(PISTOL|RIFLE|SHELLS|CELL)/.test(k.label) === k.spawned.some(x => x.startsWith('ammo')) && /\+HP/.test(k.label) === k.spawned.includes('health'); };
+    check('defeat path: bullet and grenade kills both remove the enemy, drop gold, and show a callout that names exactly what spawned', kills.length === 2 && kills.every(k => k.gone && labelOk(k)), JSON.stringify(kills));
+
+    // ---- Breach Infantry: committed rush; a whiff leaves it rooted in its recovery pose.
+    const zb = await g.ev(`(() => { const run = dodge => { arena('station', 'zombie', 64); const e = __e; let wind = null, strike = null, hp = 100, rooted = null, x0 = null, pose = null;
+        for (let i = 0; i < 60 * 4; i++) { hold(); updateGame(STEP_MS);
+          if (e.windupTimer > 0 && wind === null) wind = i;
+          if (e.attackTimer > 115 && strike === null) { strike = i; if (dodge) { player.x = __px - 140; __px -= 140; } }
+          if (e.recoverTimer > 400 && rooted === null) { rooted = e.recoverTimer; x0 = e.x; pose = enemySprite(e).frame === clipFrame('enemies', 'zombieAttack', 1e6); }
+          if (rooted !== null && e.recoverTimer > 0) { if (Math.abs(e.x - x0) > 0.5) rooted = -1; }
+          if (strike !== null && i > strike + 60) break; }
+        return { wind, strike, telegraphMs: strike !== null && wind !== null ? Math.round((strike - wind) * STEP_MS) : null, hit: player.health < 100, rooted, pose }; };
+      return { stand: run(false), dodge: run(true) }; })()`);
+    check('Breach Infantry: a ≥300 ms windup telegraphs the rush; standing still it lands; dodged, it whiffs and stays rooted ~700 ms in its recovery pose', zb.stand.telegraphMs >= 300 && zb.stand.hit && !zb.dodge.hit && zb.dodge.rooted >= 600 && zb.dodge.pose, JSON.stringify(zb));
+    // Rechecked as it resolves: a crate dropped between them during the windup cancels the strike.
+    const zc = await g.ev(`(() => { arena('station', 'zombie', 64); const e = __e; let canceled = null;
+      for (let i = 0; i < 60 * 2; i++) { hold(); updateGame(STEP_MS); if (e.windupTimer > 0 && e.windupTimer < 120 && !window.__crate) { window.__crate = { x: e.x - 14, y: __py - 30, width: 10, height: 30, role: 'cover' }; obstacles.push(__crate); }
+        if (window.__crate && e.windupTimer === 0) { canceled = { strike: e.attackTimer, recover: e.recoverTimer }; break; } }
+      obstacles = obstacles.filter(o => o !== window.__crate); window.__crate = null; return canceled; })()`);
+    check('Breach Infantry: cover placed during the windup cancels the strike when it resolves', zc && zc.strike === 0 && zc.recover > 0, JSON.stringify(zc));
+
+    // ---- Phase Echo: slower in close, a long feint, then a clean retreat after every strike.
+    const gh = await g.ev(`(() => { arena('station', 'ghost', 110); const e = __e; let wind = null, strike = null, retreat = null, d0 = null, d1 = null, attackedDuring = false;
+      for (let i = 0; i < 60 * 8; i++) { hold(); player.health = 100; updateGame(STEP_MS);
+        if (e.windupTimer > 0 && wind === null) wind = i;
+        if (e.attackTimer > 115 && strike === null) strike = i;
+        if (e.retreatTimer > 0 && retreat === null) { retreat = e.retreatTimer; d0 = Math.abs(e.x - player.x); }
+        if (retreat !== null && e.retreatTimer > 0) { d1 = Math.abs(e.x - player.x); if (e.windupTimer > 0 || e.attackTimer > 115) attackedDuring = true; }
+        if (retreat !== null && e.retreatTimer === 0) break; }
+      return { telegraphMs: strike !== null ? Math.round((strike - wind) * STEP_MS) : null, retreat, opened: d1 - d0, attackedDuring }; })()`);
+    check('Phase Echo: a ≥400 ms feint before contact, then a ~950 ms retreat that opens distance with no attack in it', gh.telegraphMs >= 400 && gh.retreat >= 900 && gh.opened > 40 && !gh.attackedDuring, JSON.stringify(gh));
+
+    // ---- Sentry: holds its lane, a visible brace, downtime after the shot; a lane left mid-brace wastes it.
+    const se = await g.ev(`(() => { const run = leave => { arena('station', 'robot', 240); const e = __e; let brace = null, shot = null, held = 0, moved = 0, bullets = 0, x0 = null, still = 0;
+        for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; const nb = enemyBullets.length; const ex = e.x; updateGame(STEP_MS);
+          if (enemyBullets.length > nb) { bullets++; if (shot === null) shot = i; }
+          if (e.queuedShot && brace === null) brace = i;
+          if (leave && brace !== null) { player.y = __py - 200 - player.height; player.vy = 0; }
+          if (shot !== null && e.holdTimer > 0) { held++; if (Math.abs(e.x - ex) > 0.01) moved++; }
+          if (brace === null && e.holdsLane) { still++; if (Math.abs(e.x - ex) > 0.01) moved++; }
+          if (leave && brace !== null && i > brace + 60) break; if (!leave && shot !== null && i > shot + 50) break; }
+        return { braceMs: shot !== null ? Math.round((shot - brace) * STEP_MS) : null, heldMs: Math.round(held * STEP_MS), moved, bullets, still }; };
+      return { open: run(false), left: run(true) }; })()`);
+    check('Sentry: holds its lane standing still, braces ≥550 ms before the bolt, stands down ≥500 ms after; a lane left mid-brace fires nothing', se.open.braceMs >= 550 && se.open.heldMs >= 500 && se.open.moved === 0 && se.open.bullets === 1 && se.left.bullets === 0, JSON.stringify(se));
+
+    // ---- Ravel Scout: a two-bolt volley from a fair lane (same total damage), then repositions; never point-blank.
+    const rs = await g.ev(`(() => { arena('station', 'alien', 220); const e = __e; const times = [], dmg = []; let repo = null, windDuring = false;
+      for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; const nb = enemyBullets.length; updateGame(STEP_MS);
+        for (const b of enemyBullets.slice(nb)) { times.push(i); dmg.push(b.damage); }
+        if (e.repositionTimer > 0 && repo === null) repo = { left: e.repositionTimer, x: e.x };
+        if (repo && e.repositionTimer > 0 && e.queuedShot) windDuring = true;
+        if (repo && e.repositionTimer === 0) { repo.moved = Math.round(Math.abs(e.x - repo.x)); break; } }
+      const close = (() => { arena('station', 'alien', 60); const c = __e; let wound = false; for (let i = 0; i < 60 * 2; i++) { hold(); c.x = __px + 60; updateGame(STEP_MS); if (c.queuedShot) wound = true; } return wound; })();
+      return { volley: times.length, gapMs: times.length > 1 ? Math.round((times[1] - times[0]) * STEP_MS) : null, total: dmg.reduce((a, b) => a + b, 0), repo, windDuring, pointBlank: close }; })()`);
+    check('Ravel Scout: a two-bolt volley ~200 ms apart totalling 6 on Normal, then a ~700 ms reposition that moves it with no windup; no volley from point-blank (60 px)', rs.volley === 2 && rs.gapMs >= 180 && rs.gapMs <= 240 && rs.total === 6 && rs.repo && rs.repo.left >= 650 && rs.repo.moved > 20 && !rs.windDuring && !rs.pointBlank, JSON.stringify(rs));
+
+    // ---- Threat cap: five Sentries in one lane never brace more than the cap at once, per difficulty.
+    const cap = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; arena('station', 'robot', 200);
+        for (let k = 1; k < 5; k++) { const e0 = __e; spawnEnemy({ type: 'robot', points: [{ x: __px + 260 + k * 90, y: __py, region: regionAt(e0).id, room: 'x' }] }); const r = enemies.at(-1); if (r !== e0) { r.x = __px + 200 + k * 36; r.spawnGrace = 0; r.shootTimer = 0; } }
+        let peak = 0, shots = 0; for (let i = 0; i < 60 * 8; i++) { hold(); player.health = 100; player.invulnTimer = 1e9; const nb = enemyBullets.length; updateGame(STEP_MS); shots += enemyBullets.length > nb ? 1 : 0; peak = Math.max(peak, countThreats()); }
+        out[d] = { peak, shots, n: enemies.length }; } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('threat cap: at most 1 / 2 / 3 high-threat attacks at once on Easy / Normal / Hard (five Sentries in a lane), and they still fire', cap.easy.peak === 1 && cap.normal.peak === 2 && cap.hard.peak <= 3 && cap.easy.shots > 0 && cap.normal.shots > 0 && cap.hard.shots > 0, JSON.stringify(cap));
+
+    // ---- Pause holds a windup; retry clears every attack.
+    const pr = await g.ev(`(() => { arena('station', 'robot', 240); const e = __e; for (let i = 0; i < 200 && !e.queuedShot; i++) { hold(); updateGame(STEP_MS); }
+      const w0 = e.windupTimer; handleMenuInput({ key: 'Escape' }); const paused = gameState; return { w0, paused }; })()`);
+    await wait(700);
+    const pr2 = await g.ev(`(() => { const w1 = __e.windupTimer; handleMenuInput({ key: 'Escape' }); const resumed = gameState; retryStage(); if (scene) closeScene(true);
+      return { w1, resumed, threats: countThreats(), enemies: enemies.filter(e => e.queuedShot || e.special || e.windupTimer > 0).length, bullets: enemyBullets.length }; })()`);
+    check('pause/retry: a Sentry\'s brace is frozen while paused; a retry leaves no attack, threat or bolt in flight', pr.w0 > 0 && pr.paused === 'menu' && pr2.w1 === pr.w0 && pr2.resumed === 'play' && pr2.threats === 0 && pr2.enemies === 0 && pr2.bullets === 0, JSON.stringify({ pr, pr2 }));
+
+    // ---- Expansion families.
+    const ex = await g.ev(`(() => { const out = {};
+      // Thug: a committed dash from further out; a miss holds its recovery pose ~650 ms.
+      { arena('cyber', 'cybercity-thug', 100); const e = __e; let start = null, held = null, hit = false;
+        for (let i = 0; i < 60 * 4; i++) { hold(); player.health = 100; updateGame(STEP_MS); const sp = e.special;
+          if (sp && start === null) { start = Math.round(Math.abs(e.x - player.x)); player.y -= 120; }   // out of its level: the dash misses
+          if (sp && sp.hold > 0 && held === null) held = sp.hold; if (sp && sp.hit) hit = true; if (start !== null && !sp) break; }
+        out.thug = { start, held, hit }; }
+      // Dinosaur: no pounce without landing room; a landing holds vulnerable (double damage) ~600 ms.
+      { arena('jungle', 'jungle-dinosaur', 150); const e = __e; let landed = null, held = 0, dmg = null;
+        for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); const sp = e.special;
+          if (sp && sp.vulnerable) { held++; if (dmg === null) { const h = e.health; damageEnemy(e, 1, 'pistol', 1); dmg = h - e.health; } }
+          if (landed === null && sp && sp.vulnerable) landed = i; if (landed !== null && !sp) break; }
+        out.dino = { vulnerableMs: Math.round(held * STEP_MS), dmg };
+        arena('jungle', 'jungle-dinosaur', 150); const d = __e; const wall = { x: d.x - 70, y: __py - 60, width: 16, height: 60, role: 'wall' }; obstacles.push(wall);
+        let pounced = false; for (let i = 0; i < 60 * 3; i++) { hold(); updateGame(STEP_MS); if (d.special && d.special.fired) pounced = true; } obstacles = obstacles.filter(o => o !== wall);
+        out.dino.blocked = pounced; }
+      // Dark Elf: breaking the lance's line during its windup costs it 1.5 s.
+      { arena('jungle', 'jungle-dark-elf', 220); const e = __e; let after = null, beam = false;
+        for (let i = 0; i < 60 * 3; i++) { hold(); player.health = 100; const nb = beams.length; updateGame(STEP_MS); if (beams.length > nb) beam = true;
+          if (e.special && !e.special.fired && e.special.t > 60 && !window.__wall) { window.__wall = { x: e.x - 30, y: __py - 80, width: 16, height: 80, role: 'wall' }; obstacles.push(__wall); }
+          if (window.__wall && !e.special) { after = e.shootTimer; break; } }
+        obstacles = obstacles.filter(o => o !== window.__wall); window.__wall = null; out.elf = { cooldown: after, beam }; }
+      // Police: with the lane blocked they push in; with it open they hold.
+      { arena('cyber', 'cybercity-police', 300); const e = __e; const wall = { x: __px + 60, y: __py - 80, width: 16, height: 80, role: 'cover' }; obstacles.push(wall);
+        const d0 = Math.abs(e.x - player.x); let shots = 0; for (let i = 0; i < 60 * 4; i++) { hold(); const nb = enemyBullets.length; updateGame(STEP_MS); if (enemyBullets.length > nb && enemyBullets.at(-1).kind === 'police') shots++; }
+        out.police = { d0: Math.round(d0), d1: Math.round(Math.abs(e.x - player.x)), blocked: Math.round(e.laneBlockedFor || 0), shotsBehindCover: 0 };
+        obstacles = obstacles.filter(o => o !== wall); }
+      return out; })()`);
+    check('thug: a committed dash from ~100 px; when it misses it holds its recovery ~650 ms', ex.thug.start >= 80 && ex.thug.held >= 600 && !ex.thug.hit, JSON.stringify(ex.thug));
+    check('dinosaur: its landing stays vulnerable (double damage) for ≥600 ms; a wall in the arc means no pounce at all', ex.dino.vulnerableMs >= 600 && ex.dino.dmg === 2 && ex.dino.blocked === false, JSON.stringify(ex.dino));
+    check('dark elf: breaking line of sight mid-windup cancels the lance (no beam) and costs it 1.5 s', ex.elf.cooldown >= 1400 && !ex.elf.beam, JSON.stringify(ex.elf));
+    check('police: with their lane blocked by cover they push in (closer than they started)', ex.police.d1 < ex.police.d0 - 30 && ex.police.blocked > 0, JSON.stringify(ex.police));
+
+    // ---- Damage steps by difficulty: modest, ordered.
+    const steps = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; out[d] = Object.fromEntries(Object.entries(EXPANSION).map(([t, def]) => [t, specialDamage(def)])); } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('damage steps: every expansion attack is Easy < Normal < Hard and no single hit exceeds 11', Object.keys(steps.normal).every(t => steps.easy[t] < steps.normal[t] && steps.normal[t] < steps.hard[t] && steps.hard[t] <= 11), JSON.stringify(steps));
+    check('combat: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
   // ------------------------------------------- comms panel, objective and status lanes
   async comms() {
     const CH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
