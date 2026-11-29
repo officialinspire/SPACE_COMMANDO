@@ -208,7 +208,45 @@ button:disabled { cursor: wait; opacity: .6; }
   inset: 0;
   background: linear-gradient(90deg, #07090dee 0%, #07090da0 44%, transparent 80%);
 }
-.launch-panel { position: relative; }
+/* Title atmosphere: the shipped backdrop drifts slowly on its own
+   composited layer with a faint band of light crossing it; the gradient
+   and the labels above never move. Paused while hidden or covered, a
+   still under reduced motion (the element's own background stays as the
+   still and the fallback). */
+.title-drift { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.title-drift::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #0b1118 url("assets/ui/orbital-breach.webp") right center / cover no-repeat;
+  animation: title-drift 64s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.title-light {
+  position: absolute;
+  inset: 0 -40%;
+  background: linear-gradient(100deg, #0000 38%, #8adddf12 47%, #f4c37b10 52%, #0000 61%);
+  animation: title-light 26s linear infinite;
+  will-change: transform;
+}
+@keyframes title-drift { from { transform: scale(1.03) translate3d(0, 0, 0); } to { transform: scale(1.08) translate3d(-1.6%, -1.1%, 0); } }
+@keyframes title-light { from { transform: translate3d(-28%, 0, 0); } to { transform: translate3d(28%, 0, 0); } }
+.start-screen::before, .title-art.menu-layer::before { z-index: 1; }
+.launch-panel, .title-art .menu-panel { position: relative; z-index: 2; }
+html[data-hidden] .title-drift::before, html[data-hidden] .title-light,
+body:not([data-boot="start"]) #tap-to-start .title-drift::before, body:not([data-boot="start"]) #tap-to-start .title-light,
+body[data-state]:not([data-state="start"]) .menu-layer .title-drift::before, body[data-state]:not([data-state="start"]) .menu-layer .title-light { animation-play-state: paused; }
+body[data-effects="reduced"] .title-drift::before, body[data-effects="reduced"] .title-light { animation: none; }
+body[data-effects="reduced"] .title-light { display: none; }
+/* The start-screen status: a compact spinner while loading, then a settled line. */
+.boot-status { display: flex; align-items: center; gap: .55em; min-height: 1.4em; margin: 14px 0 0; font-size: 14px; color: var(--muted); text-shadow: 0 1px 6px #000; }
+.boot-status .spinner { width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid #8adddf40; border-top-color: var(--cyan); border-radius: 50%; animation: spin .9s linear infinite; }
+.boot-status:not([data-state="loading"]) .spinner { display: none; }
+.boot-status[data-state="ready"] { color: var(--cleared); }
+.boot-status[data-state="partial"], .boot-status[data-state="slow"] { color: var(--amber); }
+.boot-status[data-state="ready"]::before { content: "✓"; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .boot-status .spinner { border-top-color: var(--cyan); border-right-color: var(--cyan); } }
 .launch-panel h1 {
   margin-bottom: clamp(20px, 5vh, 44px);
   font-size: clamp(44px, min(9vw, 20vh), 128px);

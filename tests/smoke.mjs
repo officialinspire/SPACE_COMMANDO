@@ -725,6 +725,146 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- UI cues, loading status, title motion
+  async polish() {
+    // Cue recipes, rendered offline: short, distinct, pitched apart from gunfire and speech.
+    {
+      const g = await page({});
+      const r = await g.ev(`(async () => { const out = {}; for (const n of ['tick', 'confirm', 'back', 'denied']) out[n] = await window.combatAudio.renderUi(n); return out; })()`);
+      const v = Object.values(r);
+      check('UI cues: four original recipes, each under 0.25 s, audible and distinct', v.every(x => x && x.length < 0.25 && x.peak > 0.02 && x.peak < 0.5) && new Set(v.map(x => x.hash)).size === 4, JSON.stringify(r));
+      check('UI cues: navigation and confirm are pitched high, back lower, denied lowest (below speech fundamentals-plus-formants and clear of broadband gunfire)', r.tick.pitch > 2000 && r.confirm.pitch > 1200 && r.back.pitch < r.confirm.pitch && r.denied.pitch < 400, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, x]) => [k, x.pitch]))));
+      // Keyboard: arrows tick only when the selection moves; Enter confirms; Escape goes back; a value change ticks.
+      const log = () => g.ev(`window.combatAudio.uiLog.slice()`);
+      const clear = () => g.ev(`window.combatAudio.uiLog.length = 0; 1`);
+      await clear();
+      await g.page.keyboard.press('ArrowDown'); await wait(120);
+      await g.page.keyboard.press('Enter'); await wait(120);
+      await g.page.keyboard.press('ArrowRight'); await wait(120);
+      await g.page.keyboard.press('Escape'); await wait(120);
+      let l = await log();
+      check('UI cues keyboard: ArrowDown ticks, Enter (Settings) confirms, a changed value ticks, Escape goes back', l.join() === 'tick,confirm,tick,back', l.join());
+      // Hover and re-render focus are silent; a click confirms exactly once (no pointer + compatibility click double).
+      await clear();
+      const rows = g.page.locator('.menu-layer .menu-row');
+      for (let i = 0; i < 3; i++) { const b = await rows.nth(i).boundingBox(); await g.page.mouse.move(b.x + 10, b.y + 10); await wait(60); }
+      await g.ev(`syncMenu(true); buildMenu('start'); syncMenu(true); 1`); await wait(60);
+      const quiet = await log();
+      await rows.nth(1).click(); await wait(200);
+      l = await log();
+      check('UI cues pointer: hover and focus moved by a re-render are silent; one click confirms once', quiet.length === 0 && l.join() === 'confirm', JSON.stringify({ quiet, l }));
+      // Locked actions are denied: Quickplay and FIREFIGHT on a locked or unbeaten destination; Star map before the art is ready.
+      await g.ev(`handleMenuInput({ key: 'Escape' }); campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; openStarMap(); syncMenu(true); mapPick = 1; syncMenu(); 1`); await wait(100);
+      await clear();
+      await g.page.locator('.map-actions .action-firefight').click({ force: true }); await wait(120);
+      await g.ev(`mapPick = 3; syncMenu(); 1`);
+      await g.page.locator('.map-actions .action-quickplay').click({ force: true }); await wait(120);
+      l = await log();
+      check('UI cues locked: an unbeaten FIREFIGHT and a locked Quickplay sound denied and do nothing', l.join() === 'denied,denied' && (await g.ev(`gameState`)) === 'map', l.join());
+      // SFX Off: nothing; caps: at most two at once; ticks rate-limited; a hidden tab stops and blocks them.
+      const caps = await g.ev(`(() => { const out = {}; SETTINGS.sfx = false; out.off = uiCue('confirm'); SETTINGS.sfx = true;
+        for (let i = 0; i < 8; i++) window.combatAudio.playUi('confirm'); out.voices = window.combatAudio.uiVoices();
+        let ticks = 0; for (let i = 0; i < 6; i++) if (window.combatAudio.playUi('tick')) ticks++; out.ticks = ticks; return out; })()`);
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const hidden = await g.ev(`({ voices: window.combatAudio.uiVoices(), played: window.combatAudio.playUi('confirm') })`);
+      await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      check('UI cues limits: Sound effects Off is silent; eight confirms leave at most two voices; a burst of ticks plays once; a hidden tab stops them and plays none', caps.off === false && caps.voices <= 2 && caps.ticks === 1 && hidden.voices === 0 && hidden.played === false, JSON.stringify({ caps, hidden }));
+      // Gameplay and story cues are untouched.
+      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'squelch', gain: 0.16 }), legacy: typeof selectSfx }))()`);
+      check('UI cues: story recipes still render; the in-world interact clip is kept', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
+      check('UI cues: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Before a gesture: no context, no cue.
+    {
+      const g = await page({ boot: false });
+      const r = await g.ev(`({ played: window.combatAudio.playUi('confirm') })`);
+      check('UI cues: nothing plays before a user gesture unlocks audio', r.played === false, JSON.stringify(r));
+      await g.close();
+    }
+    // Touch: a tap on a menu row confirms once; the touch Menu button ticks once (not again for its click).
+    {
+      const g = await page({ device: 'Pixel 5', viewport: { width: 390, height: 844 }, films: false });
+      await g.ev(`window.combatAudio.uiLog.length = 0; 1`);
+      await g.page.locator('.menu-layer .menu-row').nth(1).tap(); await wait(300);
+      const a = await g.ev(`window.combatAudio.uiLog.slice()`);
+      await g.ev(`handleMenuInput({ key: 'Escape' }); campaign.unlocked = ['station']; startQuickplay('station'); window.combatAudio.uiLog.length = 0; 1`); await wait(200);
+      await g.page.locator('[data-key="Escape"]').tap(); await wait(400);
+      const b = await g.ev(`({ log: window.combatAudio.uiLog.slice(), gs: gameState })`);
+      check('UI cues touch: a tapped row confirms once; the Menu button opens the pause menu with one tick', a.join() === 'confirm' && b.log.join() === 'tick' && b.gs === 'menu', JSON.stringify({ a, b }));
+      await g.close();
+    }
+    // Loading status: tied to the atlases; Tap to start usable while loading; settles on fallbacks or a timeout; announced once per change.
+    const statusWatch = () => { window.__statusChanges = []; document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => window.__statusChanges.push(document.querySelector('.boot-status-text').textContent)).observe(document.getElementById('boot-status'), { subtree: true, childList: true, characterData: true })); };
+    {
+      const g = await page({ boot: false, init: statusWatch });
+      await g.page.route('**/assets/sprites/manifest.json', async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
+      await g.page.reload(); await wait(400);
+      const loading = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, role: document.getElementById('boot-status').getAttribute('role'), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
+      await g.page.click('#launch-game');
+      const intro = await g.page.evaluate(() => ({ boot: document.body.dataset.boot }));
+      await g.page.waitForFunction(() => document.body.dataset.assets, null, { timeout: 15000 });
+      const after = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, changes: window.__statusChanges.slice(), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
+      check('loading status: a spinner and "Loading game data…" while the atlases load; Tap to start works meanwhile; then Ready, announced once', loading.state === 'loading' && loading.role === 'status' && loading.spinner !== 'none' && intro.boot === 'intro' && after.state === 'ready' && after.changes.join('|') === 'Ready' && after.spinner === 'none', JSON.stringify({ loading, intro, after }));
+      await g.close();
+    }
+    {
+      const g = await page({ boot: false, block: ['**/assets/sprites/*.webp'], init: statusWatch });
+      await g.page.waitForFunction(() => document.body.dataset.assets, null, { timeout: 15000 });
+      const r = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, text: document.querySelector('.boot-status-text').textContent, changes: window.__statusChanges.length }));
+      check('loading status: missing atlases settle as "Ready · some art is still on its way" (fallback art), once', r.state === 'partial' && /still on its way/.test(r.text) && r.changes === 1, JSON.stringify(r));
+      await g.close();
+    }
+    {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+      const p = await context.newPage();
+      await p.route('**/SPACE_COMMANDO/index.js', r => r.abort());
+      await p.goto(ORIGIN + BASE);
+      const g = { page: p, close: () => context.close() };
+      await wait(15600);
+      const r = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, text: document.querySelector('.boot-status-text').textContent }));
+      await g.page.click('#launch-game');
+      const boot = await g.page.evaluate(() => document.body.dataset.boot);
+      check('loading status: with the game script unavailable it settles after 15 s ("Still loading · you can start now") and Tap to start still works', r.state === 'slow' && /you can start now/.test(r.text) && boot === 'intro', JSON.stringify({ r, boot }));
+      await g.close();
+    }
+    // Title motion: running on the title, paused when hidden or covered, a still under reduced motion; labels and focus never move.
+    {
+      const g = await page({});
+      const anim = () => g.page.evaluate(() => document.getAnimations().filter(a => /title-(drift|light)/.test(a.animationName) && a.effect.target.closest(".menu-layer")).map(a => a.animationName + ':' + a.playState).sort().join());
+      const box = async () => JSON.stringify(await g.page.locator('.menu-layer .menu-row').first().boundingBox());
+      await wait(800); const run = await anim(); const b0 = await box(); await wait(2500); const b1 = await box();  // past the panel's own entrance
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const hid = await anim();
+      await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      await g.ev(`openStarMap(); syncMenu(true); 1`); await wait(100);
+      const covered = await g.page.evaluate(() => document.querySelectorAll('.menu-layer .title-drift').length);
+      await g.ev(`gameState = 'start'; SETTINGS.effects = 'reduced'; syncMenu(true); 1`); await wait(100);
+      const red = await anim();
+      check('title motion: the backdrop drift and light run on the title; paused while hidden; gone under the Star Map; none with reduced effects; the menu labels stay put', /title-drift:running/.test(run) && /title-light:running/.test(run) && /title-drift:paused/.test(hid) && covered === 0 && red === '' && b0 === b1, JSON.stringify({ run, hid, covered, red, b0, b1 }));
+      await g.close();
+    }
+    {
+      const g = await page({ reducedMotion: 'reduce' });
+      const anim = await g.page.evaluate(() => document.getAnimations().filter(a => /title-(drift|light)/.test(a.animationName)).length);
+      check('title motion: prefers-reduced-motion shows the still', anim === 0, String(anim));
+      await g.close();
+    }
+    // Repeated start/retry cycles across every mode: no errors, nothing left over.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS);
+      const r = await g.ev(`(() => { campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber', 'desert'], entry: null }; const out = [];
+        for (let i = 0; i < 6; i++) { for (const id of ['station', 'jungle', 'cyber', 'desert']) { startStage('campaign', id, 100 + i, defaultLoadout()); if (scene) closeScene(true); for (let k = 0; k < 30; k++) updateGame(STEP_MS); retryStage(); if (scene) closeScene(true); startQuickplay(id); for (let k = 0; k < 30; k++) updateGame(STEP_MS); startFirefight(id, 7 + i); for (let k = 0; k < 30; k++) updateGame(STEP_MS); } }
+        return { gs: gameState, mode: playMode, ghosts: window.commandoVeil.ghosts().length, curtain: !document.getElementById('curtain').hidden, scene: !!scene, film: !!window.commandoFilm.open(), keys: touchKeys.size + keyboardKeys.size }; })()`);
+      await wait(1000);
+      const settled = await g.ev(`({ ghosts: window.commandoVeil.ghosts().length, curtain: !document.getElementById('curtain').hidden, music: Object.values(window.commandoMusic.tracks).filter(t => !t.audio.paused).length })`);
+      check('repeated start/retry cycles (6 × four stages × campaign, retry, Quickplay, FIREFIGHT): ends cleanly in FIREFIGHT, nothing left over, at most two music tracks', r.gs === 'play' && r.mode === 'firefight' && !r.scene && !r.film && settled.ghosts === 0 && !settled.curtain && settled.music <= 2, JSON.stringify({ r, settled }));
+      check('repeated cycles: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
   // ----------------------------------------------------- transitions
   async transitions() {
     const STATE = `({ gs: gameState, boot: document.body.dataset.boot, scene: scene && scene.id, sceneIndex: scene ? scene.index : null, film: !!window.commandoFilm.open(), films: window.commandoFilm.log.length,

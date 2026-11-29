@@ -28,7 +28,7 @@ All of these are CC0 1.0, per [assets/audio/field-sfx/README.md](assets/audio/fi
 | robot-move.mp3 | MnG - Mech Step.wav (Freesound) | SergeyIonov |
 | zombie-hurt.mp3 | Monster Sound Effects Pack, monster-3.wav (OpenGameArt) | Ogrebane |
 
-Story cues (radio squelch, the Analyst's signature, playback glitch, seal release, station alarm, courier ignition, archive drone and fly buzz) are synthesized in the game code (`combat-audio.js`) and are original. Door, relay, blast and ship-fire cues reuse the CC0 clips above. See the Story cues table in [assets/audio/field-sfx/README.md](assets/audio/field-sfx/README.md).
+Story cues (radio squelch, the Analyst's signature, playback glitch, seal release, station alarm, courier ignition, archive drone and fly buzz) are synthesized in the game code (`combat-audio.js`) and are original. Menu interface cues (a navigation tick, confirm, back and denied/locked) are also original synthesized recipes in `combat-audio.js`; no audio file is involved. They replaced `select_sfx.mp3` on every menu. Door, relay, blast and ship-fire cues reuse the CC0 clips above. See the Story cues table in [assets/audio/field-sfx/README.md](assets/audio/field-sfx/README.md).
 
 ## Typeface
 
@@ -55,7 +55,7 @@ These files ship with the game, but no record in the repository names their crea
   - Iron and Sand (Instrumental Credits)
 
   There's no composer, source or licence for any of them.
-- **Legacy audio:** `menu_background_music.mp3`, `game-background-music.mp3` and `starting-menu-theme-music.mp3`, used as music fallbacks. Also `pistol_shoot.mp3`, `rifle_shoot.mp3`, `shotgun_shoot.mp3`, `laser_shoot.mp3`, `select_sfx.mp3`, `player_jump.mp3`, `player_damage.mp3` and `enemy_death.mp3`. They have no source record.
+- **Legacy audio:** `menu_background_music.mp3`, `game-background-music.mp3` and `starting-menu-theme-music.mp3`, used as music fallbacks. Also `pistol_shoot.mp3`, `rifle_shoot.mp3`, `shotgun_shoot.mp3`, `laser_shoot.mp3`, `select_sfx.mp3` (now only the in-world interact sound), `player_jump.mp3`, `player_damage.mp3` and `enemy_death.mp3`. They have no source record.
 - **Combat cue bank:** `assets/audio/combat-bank.mp3` has no source record. The README only covers `assets/audio/field-sfx/`.
 - **Art:**
   - the player, enemy, pickup and expansion-enemy sprite sheets (`assets/sprites/`, `assets/characters/`);

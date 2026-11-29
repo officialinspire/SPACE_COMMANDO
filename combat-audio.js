@@ -55,6 +55,13 @@
   const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2, blast: 2 };
   // Story cues share the SFX master but have their own bus, cap and stop-all.
   const STORY_VOICE_LIMIT = 4;
+  // Interface cues: their own quiet bus and a cap of two, so a held arrow
+  // never stacks; ticks are rate-limited on top.
+  const UI_VOICE_LIMIT = 2;
+  const UI_TICK_GAP = 0.07;
+  const uiVoices = [];
+  let uiBus;
+  let lastTickAt = -1;
   const storyVoices = [];
   let storyBus;
   let storyDucked = false;
@@ -121,6 +128,8 @@
         fireBus.connect(output);
         storyBus = context.createGain();
         storyBus.connect(output);
+        uiBus = context.createGain();
+        uiBus.connect(output);
         contextReady();
       }
       // Sounds are wanted now (a gesture in play or a menu).
@@ -138,8 +147,8 @@
   // Suspend with the tab and resume on return, so no cue plays while hidden.
   document.addEventListener('visibilitychange', () => {
     if (!context) return;
-    // Pending, delayed and looping story cues never survive a hidden tab.
-    if (document.hidden) stopStory();
+    // Pending, delayed and looping story cues (and interface cues) never survive a hidden tab.
+    if (document.hidden) { stopStory(); stopUi(); }
     if (document.hidden) context.suspend().catch(() => {});
     else if (unlocked) context.resume().catch(() => {});
   });
@@ -352,6 +361,82 @@
   };
 
   // A cleared clip with an optional rate, low-pass and repeats.
+  // ---------------------------------------------------------------------
+  // Interface cues: original recipes for a restrained military console,
+  // pitched and shaped well apart from gunfire (broadband, percussive) and
+  // dialogue (speech band, long): short, soft-edged tones above 1 kHz for
+  // navigation and confirm, a lower falling pair for back, and a quiet,
+  // dull double pulse for denied or locked. Deterministic, like the story
+  // recipes, and renderable offline.
+  const UI_RECIPES = {
+    // Focus moved: a 30 ms sine blip at 2.4 kHz with a softened attack.
+    tick(ctx, out, t) {
+      const dur = 0.034;
+      const o = osc(ctx, 'sine', 2400, t, dur);
+      const g = ctx.createGain();
+      env(g.gain, t, [[0, 0], [0.003, 0.5], [0.012, 0.22], [dur, 0]]);
+      o.connect(g).connect(out);
+      return dur;
+    },
+    // Confirm: two rising triangle steps (1.32 → 1.98 kHz), crisp but filtered.
+    confirm(ctx, out, t) {
+      const dur = 0.13;
+      const g = ctx.createGain();
+      const lp = filter(ctx, 'lowpass', 5200, 0.7);
+      const a = osc(ctx, 'triangle', 1320, t, 0.06);
+      const b = osc(ctx, 'triangle', 1980, t + 0.055, dur - 0.055);
+      env(g.gain, t, [[0, 0], [0.004, 0.75], [0.05, 0.45], [0.055, 0.8], [0.08, 0.45], [dur, 0]]);
+      a.connect(lp); b.connect(lp); lp.connect(g).connect(out);
+      return dur;
+    },
+    // Back or cancel: a lower falling pair (880 → 587 Hz), softer.
+    back(ctx, out, t) {
+      const dur = 0.15;
+      const g = ctx.createGain();
+      const lp = filter(ctx, 'lowpass', 2600, 0.7);
+      const a = osc(ctx, 'triangle', 880, t, 0.07);
+      const b = osc(ctx, 'triangle', 587, t + 0.065, dur - 0.065);
+      env(g.gain, t, [[0, 0], [0.006, 0.6], [0.06, 0.35], [0.065, 0.55], [0.1, 0.3], [dur, 0]]);
+      a.connect(lp); b.connect(lp); lp.connect(g).connect(out);
+      return dur;
+    },
+    // Denied or locked: two quiet, dull pulses at 196 Hz through a low-pass.
+    denied(ctx, out, t) {
+      const dur = 0.2;
+      const g = ctx.createGain();
+      const lp = filter(ctx, 'lowpass', 700, 1.1);
+      const o = osc(ctx, 'square', 196, t, dur);
+      env(g.gain, t, [[0, 0], [0.006, 0.45], [0.06, 0.4], [0.07, 0], [0.11, 0], [0.116, 0.4], [0.17, 0.35], [dur, 0]]);
+      o.connect(lp).connect(g).connect(out);
+      return dur;
+    }
+  };
+  const UI_GAIN = { tick: 0.1, confirm: 0.16, back: 0.14, denied: 0.18 };
+  function stopUi() {
+    for (const voice of uiVoices.splice(0)) { clearTimeout(voice.timer); try { voice.gain.disconnect(); } catch {} }
+  }
+  // Play an interface cue: true if it sounded. Never before a gesture has
+  // unlocked audio, never while hidden; at most two at once, and ticks no
+  // closer than 70 ms.
+  function playUi(name) {
+    if (!context || context.state !== 'running' || !uiBus || !UI_RECIPES[name] || document.hidden) return false;
+    const now = context.currentTime;
+    if (name === 'tick' && now - lastTickAt < UI_TICK_GAP) return false;
+    if (name === 'tick') lastTickAt = now;
+    if (uiVoices.length >= UI_VOICE_LIMIT) { const old = uiVoices.shift(); clearTimeout(old.timer); try { old.gain.disconnect(); } catch {} }
+    const gain = context.createGain();
+    gain.gain.value = UI_GAIN[name];
+    gain.connect(uiBus);
+    const length = UI_RECIPES[name](context, gain, now);
+    const voice = { name, gain, timer: 0 };
+    voice.timer = setTimeout(() => { const i = uiVoices.indexOf(voice); if (i >= 0) uiVoices.splice(i, 1); try { gain.disconnect(); } catch {} }, (length + 0.1) * 1000);
+    uiVoices.push(voice);
+    uiLog.push(name);
+    if (uiLog.length > 200) uiLog.shift();
+    return true;
+  }
+  const uiLog = [];
+
   function clipCue(ctx, out, t, spec, buffer, offset = 0, length = null) {
     const repeats = spec.repeat || 1;
     let end = 0;
@@ -416,21 +501,29 @@
   // Render a recipe offline (tests): peak and RMS, and a sample checksum.
   async function renderStory(spec) {
     const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!OfflineCtx || !RECIPES[spec.synth]) return null;
+    const recipe = RECIPES[spec.synth] || (spec.ui && UI_RECIPES[spec.ui]);
+    if (!OfflineCtx || !recipe) return null;
     const ctx = new OfflineCtx(1, 44100 * 3, 44100);
     const g = ctx.createGain();
     g.gain.value = spec.gain ?? 0.3;
     g.connect(ctx.destination);
-    const length = RECIPES[spec.synth](ctx, g, 0, spec);
+    const length = recipe(ctx, g, 0, spec);
     const data = (await ctx.startRendering()).getChannelData(0);
     let peak = 0, sum = 0, hash = 0;
     const n = Math.ceil(length * 44100);
-    for (let i = 0; i < n; i++) { const v = data[i]; peak = Math.max(peak, Math.abs(v)); sum += v * v; hash = (hash * 31 + Math.round(v * 1e4)) | 0; }
-    return { length, peak, rms: Math.sqrt(sum / n), hash };
+    let crossings = 0;
+    for (let i = 0; i < n; i++) { const v = data[i]; peak = Math.max(peak, Math.abs(v)); sum += v * v; hash = (hash * 31 + Math.round(v * 1e4)) | 0; if (i && (data[i - 1] < 0) !== (v < 0)) crossings++; }
+    // A rough pitch: zero crossings per second, halved.
+    return { length, peak, rms: Math.sqrt(sum / n), hash, pitch: Math.round(crossings / 2 / length) };
   }
 
   window.combatAudio = {
     play,
+    playUi,
+    stopUi,
+    uiLog,
+    uiVoices: () => uiVoices.length,
+    renderUi: name => UI_RECIPES[name] ? renderStory({ ui: name, gain: UI_GAIN[name] }) : Promise.resolve(null),
     playStory,
     stopStory,
     renderStory,

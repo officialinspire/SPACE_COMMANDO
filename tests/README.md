@@ -294,6 +294,13 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
+- **Menu cues, loading status and title motion (`--only=polish`):**
+  - **Cues:** the four synthesized recipes (tick, confirm, back, denied) are rendered offline. Each is under 0.25 s and distinct, pitched high to low in that order.
+  - **Cue triggers:** keyboard arrows tick only when the selection moves, Enter confirms, Escape goes back, and a changed setting ticks. Hover and focus moved by a re-render are silent. A click or tap confirms once, and the touch Menu button ticks once. Locked FIREFIGHT and Quickplay sound denied.
+  - **Cue limits:** nothing plays with Sound effects Off or before a gesture unlock. A burst of cues leaves at most two voices, a burst of ticks plays once, and a hidden tab stops them. Story recipes and the in-world interact clip are unchanged.
+  - **Loading status:** a spinner and "Loading game data…" show while the sprite atlases load, and Tap to start works meanwhile. The status then reads Ready, announced once. Missing atlases settle as "some art is still on its way". If the game script never arrives, the status settles after 15 s and Tap to start still works.
+  - **Title motion:** the backdrop drift and light band run on the title and pause on a hidden tab. They are gone under the Star Map and absent with reduced effects or prefers-reduced-motion. The menu rows don't move.
+  - **Repeated cycles:** six passes of all four stages through campaign start, retry, Quickplay and FIREFIGHT end cleanly, with no leftover curtain, ghosts, film or extra music.
 - **Perf (`--perf`):** Pixel 5 profile at 1.6 Mbps / 150 ms RTT with 4× CPU throttling.
   - Measures the splash, whether the first tap works, when the title becomes interactive, stage-entry time, and gameplay frame times.
   - Fails if the title takes longer than 15 s or the p95 frame time exceeds 50 ms.
@@ -316,3 +323,33 @@ What the automation does and doesn't touch:
 - **Keyboard:** the smoke suite sends real key events (move, Jump, fire, aim, reload, grenade, shop, pause). The playthrough bot writes the game's keyboard state directly, so it exercises the controls' effects, not key-event delivery.
 - **Touch:** the smoke suite drives real multi-touch through CDP in portrait 390×844, landscape 844×390 and short landscape 568×320. The playthroughs on `--phone` and `--portrait` use the same emulated device and layout, with the bot's keyboard state as input, not touches.
 - **Not played on real hardware:** none of the four authored missions has been played end to end on a real phone, tablet, Firefox or Safari, and no human has played any of them. Their timings above are bot runs only.
+
+## Release QA: menu cues, loading status, title motion
+
+Run on headless Chromium against the baseline `0c0f164`:
+
+- `node tests/node-checks.mjs`: 165 passed, 0 failed.
+- `node tests/smoke.mjs`: 294 passed, 0 failed (197 s). This includes the new `polish` group (17 checks), `mounts` (`/` and `/SPACE_COMMANDO/`), `saves` (old saves and checkpoints), `campaign`, `missions` (four entries and exits), `firefight` (clear-only unlocks, retry/new map, blocked spawns, campaign-save isolation) and `assets` (missing media).
+- `--perf` (Pixel 5, 1.6 Mbps / 150 ms, 4× CPU), two runs each:
+
+  | Measure | Baseline `0c0f164` | This branch |
+  | --- | --- | --- |
+  | Splash | 312–355 ms | 339–353 ms |
+  | Title interactive | 5.50–5.62 s | 5.60–5.62 s |
+  | KB loaded by the title | 826 | 837 (code only, no new media) |
+  | Stage frames p50 / p95 | 16.7 / 16.8 ms | 16.7 / 16.7–16.8 ms |
+  | Animated-title frames p50 / p95 | 16.7–33.3 / 33.4 ms | 16.7 / 33.4 ms |
+
+- Playthroughs: every run cleared with 0 script errors. These are bot times, not human ones.
+
+  | Run | Times |
+  | --- | --- |
+  | Station, first-clear, desktop | 8:02 crawlway, 7:53 catwalk |
+  | Jungle canopy, first-clear | 7:27, 1 death |
+  | CyberCity, first-clear, `--phone` | 6:29 tunnel |
+  | Ruins, first-clear, `--portrait` | 6:54 tunnel first, 7:09 gallery first |
+  | FIREFIGHT Jungle, first-clear | 3:57 and 3:09 |
+  | CyberCity `--save=old` | 2:00 and 3:05 |
+  | Station expert | 4:38 and 4:31 |
+
+- **Not covered:** no real iOS Safari or Android Chrome device, which are emulated with Playwright's Pixel 5 profile. No Firefox or Safari desktop. No human first clears, so the 15-minute target is still unmeasured. Bot first clears land at about 6.5–8 minutes, and the gap should be judged from human playtests and feedback before any waves or delays are added.

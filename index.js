@@ -76,6 +76,10 @@
     } finally {
       artReady = true;
       clearTimeout(timeout);
+      // The start screen's status: every atlas in, or playing on fallbacks for now.
+      const complete = ['player', 'enemies', 'pickups'].every(name => atlases[name]);
+      document.body.dataset.assets = complete ? 'ready' : 'partial';
+      document.dispatchEvent(new CustomEvent('commando-assets', { detail: { complete } }));
     }
   }
 
@@ -834,6 +838,16 @@
     voice.play().catch(() => {});
   }
 
+  // Interface cues (combat-audio.js): tick for moving focus with the keys,
+  // confirm, back and denied. Only from deliberate actions: key presses and
+  // activations (a click or tap runs through handleMenuInput once), never
+  // from hover, pointer focus or the focus a re-render moves. Off with
+  // Sound effects; silent until a gesture unlocks audio.
+  function uiCue(name) {
+    if (!SETTINGS.sfx) return false;
+    return Boolean(window.combatAudio?.playUi(name));
+  }
+
   function playLegacyEffect(clip) {
     if (!SETTINGS.sfx) return;
     clip.currentTime = 0;
@@ -1355,6 +1369,7 @@
     function handleMenuInput(e) {
       if (document.body.dataset.boot !== 'ready') return;
       const previousState = gameState;
+      const previousRow = selectedRow();
       if (gameState === 'shop') {
         // Purchase menu navigation for both weapons and ammo items
         if (e.key === 'ArrowUp') {
@@ -1410,15 +1425,17 @@
               shopNotice = `Requires ${item.cost} gold`;
             }
           }
-          // Play selection sound whenever a purchase is attempted
-          playLegacyEffect(selectSfx);
+          // A purchase or equip confirms; a refused one (short of gold, pouch full) is denied.
+          uiCue(/^Requires|full/.test(shopNotice) ? 'denied' : 'confirm');
         } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
           // Close shop and resume play
+          uiCue('back');
           gameState = 'play';
         }
       } else if (gameState === 'play') {
         if (e.key === 'p' || e.key === 'P') {
           // Open purchase menu
+          uiCue('tick');
           gameState = 'shop';
           shopNotice = '';
           // Highlight the current weapon if present in the shop items.
@@ -1426,6 +1443,7 @@
           menuSelection = idx >= 0 ? idx : 0;
         } else if (e.key === 'Escape') {
           // Open pause/menu overlay
+          uiCue('tick');
           gameState = 'menu';
           mainMenuSelection = 0;
         }
@@ -1451,10 +1469,10 @@
             settingsSelection = 0;
             gameState = 'settings';
           }
-          // Play selection sound when choosing an option on the pause menu
-          playLegacyEffect(selectSfx);
+          uiCue(mainMenuSelection === 0 ? 'back' : 'confirm');
         } else if (e.key === 'Escape') {
           // cancel pause and resume play
+          uiCue('back');
           gameState = 'play';
         }
       } else if (gameState === 'settings') {
@@ -1482,7 +1500,7 @@
               if (!SETTINGS.sfx) {
                 stopEffects();
                 window.combatAudio?.stopStory();
-                selectSfx.pause();
+                window.combatAudio?.stopUi();
               }
             }
             // The music director follows the music level on the next frame.
@@ -1497,10 +1515,11 @@
             SETTINGS.effects = modes[(modes.indexOf(SETTINGS.effects) + step + modes.length) % modes.length];
           }
           clearShotFeedback();
-          // Play selection sound when adjusting a setting
-          playLegacyEffect(selectSfx);
+          // A changed value ticks (turning Sound effects off is silent).
+          uiCue('tick');
         } else if (e.key === 'Escape') {
           // Exit settings and return to the previous menu
+          uiCue('back');
           gameState = prevSettingsState || 'start';
         }
       } else if (gameState === 'start') {
@@ -1512,7 +1531,7 @@
           startMenuSelection = (startMenuSelection + 1) % optionsCount;
         } else if (e.key === 'Enter') {
           if (startMenuSelection === 0) {
-            if (!artReady) return;
+            if (!artReady) { uiCue('denied'); return; }
             openStarMap();
           } else if (startMenuSelection === 1) {
             // open settings from start menu
@@ -1522,8 +1541,7 @@
           } else if (startMenuSelection === 2) {
             openCredits('start');
           }
-          // Play selection sound on start menu action
-          playLegacyEffect(selectSfx);
+          uiCue('confirm');
         }
         // no escape action on start menu
       } else if (gameState === 'credits') {
@@ -1538,7 +1556,7 @@
           roll.scrollTop = e.key === 'Home' ? 0 : roll.scrollHeight;
           creditsRoll.holdUntil = performance.now() + 3000;
         } else if (e.key === 'Enter' || e.key === 'Escape') {
-          playLegacyEffect(selectSfx);
+          uiCue('back');
           leaveCredits();
         }
       } else if (gameState === 'gameover') {
@@ -1546,7 +1564,7 @@
         if (e.key === 'ArrowUp') endSelection = (endSelection + count - 1) % count;
         else if (e.key === 'ArrowDown') endSelection = (endSelection + 1) % count;
         else if (e.key === 'Enter' && endOptions[endSelection]) {
-          playLegacyEffect(selectSfx);
+          uiCue('confirm');
           endOptions[endSelection][1]();
         }
       } else if (gameState === 'cinematic') {
@@ -1562,17 +1580,21 @@
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') mapRow = (mapRow + 1) % rows;
         if (mapRow < STAGES.length && e.key.startsWith('Arrow')) mapPick = mapRow;
         if (e.key === 'Enter') {
-          playLegacyEffect(selectSfx);
-          if (mapRow < STAGES.length) mapPick = mapRow;
-          else if (mapRow === STAGES.length) continueCampaign();
-          else if (mapRow === STAGES.length + 1) startQuickplay(STAGES[mapPick].id);
-          else if (mapRow === STAGES.length + 2) startFirefight(STAGES[mapPick].id);
-          else { gameState = 'start'; startMenuSelection = 0; }
+          const picked = STAGES[mapPick].id;
+          if (mapRow < STAGES.length) { mapPick = mapRow; uiCue('tick'); }
+          else if (mapRow === STAGES.length) { uiCue('confirm'); continueCampaign(); }
+          // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
+          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); startQuickplay(picked); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); startFirefight(picked); }
+          else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
+          uiCue('back');
           gameState = 'start';
           startMenuSelection = 0;
         }
       }
+      // Moving focus with the keys ticks (only when the selection really moved).
+      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
         // Story cues (the self-destruct alarm, door seals) stop with play
@@ -7022,6 +7044,10 @@
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
       if (mode === 'start') {
+        const drift = element('div', 'title-drift');
+        drift.setAttribute('aria-hidden', 'true');
+        drift.append(element('span', 'title-light'));
+        menuLayer.prepend(drift);
         // Wordmark: a tracked SPACE over a heavy COMMANDO, then a short line.
         heading.textContent = '';
         heading.classList.add('wordmark');
@@ -7168,6 +7194,7 @@
         if (panel && !motionOff()) panel.classList.add('is-entering');
         if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
+        document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
         document.body.dataset.state = mode;
       }
       if (menuLayer.hidden) return;

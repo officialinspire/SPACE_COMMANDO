@@ -107,9 +107,14 @@
   </main>
 
   <div id="tap-to-start" class="start-screen title-art">
+    <!-- A slow drift and a faint light across the shipped backdrop (decorative). -->
+    <div class="title-drift" aria-hidden="true"><span class="title-light"></span></div>
     <section class="launch-panel" aria-labelledby="launch-title">
       <h1 id="launch-title">SPACE<br>COMMANDO</h1>
       <button id="launch-game" class="system-button primary-button" type="button">Tap to start</button>
+      <!-- Real readiness of the game script and its sprite atlases; Tap to
+           start works throughout. Announced once per change. -->
+      <p id="boot-status" class="boot-status" role="status" data-state="loading"><span class="spinner" aria-hidden="true"></span><span class="boot-status-text">Loading game data…</span></p>
     </section>
   </div>
 
@@ -123,6 +128,31 @@
       const video = document.getElementById('intro-video');
       const skip = document.getElementById('skip-intro');
       let stallTimer;
+      // The title's drift pauses while the tab is hidden.
+      const syncHidden = () => document.documentElement.toggleAttribute('data-hidden', document.hidden);
+      document.addEventListener('visibilitychange', syncHidden);
+      syncHidden();
+      // Start-screen status: loading until the game reports its initial art
+      // (commando-assets), then ready or ready-with-fallbacks; if nothing
+      // arrives in 15 s it settles as "still loading" and stays usable.
+      const status = document.getElementById('boot-status');
+      const statusText = status.querySelector('.boot-status-text');
+      const STATUS = {
+        loading: 'Loading game data…',
+        ready: 'Ready',
+        partial: 'Ready · some art is still on its way',
+        slow: 'Still loading · you can start now'
+      };
+      function setStatus(state) {
+        if (status.dataset.state === state) return;
+        status.dataset.state = state;
+        statusText.textContent = STATUS[state];
+      }
+      const slowTimer = setTimeout(() => { if (status.dataset.state === 'loading') setStatus('slow'); }, 15000);
+      document.addEventListener('commando-assets', event => {
+        clearTimeout(slowTimer);
+        setStatus(event.detail?.complete ? 'ready' : 'partial');
+      });
       // A layer leaving fades as an inert ghost and is hidden by a timer
       // (never by animationend alone); reduced motion hides it at once.
       const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.hidden;
