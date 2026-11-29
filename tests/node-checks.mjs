@@ -174,10 +174,24 @@ const LAYOUT = sandbox.SpaceStation;
   const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
   const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
   // The stage allowlists and expansion minimum runs, as index.js defines them.
-  const listSrc = src.slice(src.indexOf('  const ORIGINAL_ENEMIES = '), src.indexOf('  function enemyEligible'));
-  const STAGE_ENEMIES = vm.runInNewContext(`${listSrc}\nSTAGE_ENEMIES`);
-  const minRun = Object.fromEntries([...src.matchAll(/'([\w-]+)': \{ stages: \[[^\]]*\],[^\n]*?minRun: (\d+)/g)].map(m => [m[1], Number(m[2])]));
-  check('index.js: stage allowlists and expansion minimum runs read', Boolean(STAGE_ENEMIES.jungle && STAGE_ENEMIES.cyber) && minRun['jungle-dinosaur'] > 0, JSON.stringify(minRun));
+  const STAGE_ENEMIES = STORY.ENEMIES;
+  const minRun = Object.fromEntries([...src.matchAll(/'([\w-]+)': \{[^\n]*?minRun: (\d+)/g)].map(m => [m[1], Number(m[2])]));
+  // One registry: every stage has a list, expansion families are known to index.js, and the stage-exclusive families stay home.
+  const expansionTypes = [...src.matchAll(/^    '([\w-]+)': \{ (?:guestWeight|kind)/gm)].map(m => m[1]);
+  const homes = { 'jungle-dinosaur': ['jungle'], 'cybercity-police': ['cyber'], 'cybercity-thug': ['cyber'] };
+  check('story.js: one enemy registry for all four stages; dinosaurs, police and thugs stay on their own stage', ['station', 'jungle', 'cyber', 'desert'].every(id => Array.isArray(STAGE_ENEMIES[id]) && STAGE_ENEMIES[id].length)
+    && Object.values(STAGE_ENEMIES).flat().every(t => ['zombie', 'ghost', 'robot', 'alien'].includes(t) || expansionTypes.includes(t))
+    && Object.entries(homes).every(([t, home]) => Object.entries(STAGE_ENEMIES).every(([id, list]) => !list.includes(t) || home.includes(id))), JSON.stringify({ STAGE_ENEMIES, expansionTypes }));
+  check('index.js: expansion minimum runs read', minRun['jungle-dinosaur'] > 0, JSON.stringify(minRun));
+  // The validator fails loudly: a required step onto a ledge near the full jump height, or an anchor in mid-air, throws in strict mode.
+  {
+    const rise = LAYOUT.jumpHeight(MOVEMENT);
+    const tiny = (h, anchorY) => ({ id: 'probe', version: 1, world: { width: 1400 }, roster: {}, start: { x: 100, y: 528 }, exit: { x0: 760, x1: 900, y: 528 - h },
+      rooms: [{ id: 'yard', bounds: [0, 0, 1400, 528], floor: 528, solids: [['block', 640, 528, 400, h]], anchors: { probe: [300, anchorY] } }], connectors: [] });
+    const strict = (h, anchorY) => { try { const l = LAYOUT.buildAuthored(tiny(h, anchorY), config); LAYOUT.placeNamed(l, config, { anchors: { probe: {} }, doors: [], phases: [['probe']], steps: [], triggers: [] }, { validate: true, strict: true }); return 'ok'; } catch (e) { return e.message; } };
+    const easy = strict(Math.round(rise * 0.6), 528), tight = strict(Math.round(rise - 6), 528), air = strict(Math.round(rise * 0.6), 300);
+    check(`validator: a ${Math.round(rise * 0.6)}-high step passes; a ${Math.round(rise - 6)}-high one (full rise ${rise.toFixed(1)}) and a mid-air anchor fail loudly`, easy === 'ok' && /exit unreachable from start by safe moves/.test(tight) && /probe/.test(air), JSON.stringify({ easy, tight, air }));
+  }
   for (const [stage, data] of Object.entries(STORY.STAGES)) {
     if (!data.mission) continue;
     const mission = sandbox.SpaceMissions[data.mission];
@@ -188,7 +202,8 @@ const LAYOUT = sandbox.SpaceStation;
     const layout = LAYOUT.buildAuthored(mission, config, { validate: true });
     check(`mission ${data.mission}: validated route (start → exit, ladders, headroom, no softlocks, every room/anchor/entry reachable)`, layout.report.ok, layout.report.reasons.join('; '));
     const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
-    const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases }, { validate: true });
+    const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
+    check(`mission ${data.mission}: at every gate phase, each required anchor (and finally the exit) is reachable by safe moves from the start, every earlier and same-phase anchor and every reachable checkpoint mark; checkpoint spawns are safe`, !plan.validation.reasons.length, plan.validation.reasons.slice(0, 8).join('; '));
     check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
     check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
     for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));

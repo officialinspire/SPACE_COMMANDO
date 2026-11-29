@@ -308,8 +308,72 @@ const GROUPS = {
       await g.ev(`__die()`); await wait(700);
       s = await g.ev(`__retryCp()`);
       check(`cyber ${label}: the tunnel side of the fork saves the same checkpoint; retry restores it`, s.gs === 'play' && s.step === 0 && s.fired.includes('bypass') && s.x === 2340 && s.y === 528, JSON.stringify(s));
+      // ---- Ancient Planet Ruins
+      await g.ev(`campaignAt('desert')`);
+      s = await g.ev(`({ authored: layout.authored, width: worldWidth, shut: shut(), threshold: blocks('threshold'), seal: blocks('extraction-seal') })`);
+      check(`ruins ${label}: the campaign plays the authored temple (7000 wide); the inner threshold and the extraction passage start shut and solid`, s.authored && s.width === 7000 && s.threshold && s.seal && s.shut.includes('threshold') && s.shut.includes('extraction-seal'), JSON.stringify(s));
+      await g.ev(`feet(400, 528); tick(3); drain(); quiet(); feet(2450, 388); tick(3); drain(); feet(2700, 388); tick(3); 1`);
+      s = await g.ev(`({ cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at })`);
+      check(`ruins ${label}: the antechamber (the hub of the twin routes) saves a checkpoint`, s.cp === 'antechamber', JSON.stringify(s));
+      // Gallery first, then the tunnel: one terminal leaves the threshold shut; both open it.
+      s = await g.ev(`(() => { quiet(); use('terminal-b'); drain(); const one = { step: story.step, shut: shut() }; quiet(); use('terminal-a'); drain(); return { one, step: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
+      check(`ruins ${label}: gallery then tunnel — one terminal keeps the threshold shut, both open it (checkpoint at the last terminal)`, s.one.step === 0 && s.one.shut.includes('threshold') && s.step === 'activate' && !s.shut.includes('threshold') && s.shut.includes('extraction-seal') && s.cp === 'terminal-a', JSON.stringify(s));
+      // The archive: locked out while rangers hold it; then the drive, the reveal scene, the uplink.
+      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); return { locked, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
+      check(`ruins ${label}: the archive is locked out while rangers hold it; the drive opens the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
+      s = await g.ev(`(() => { closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
+        for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'uplink'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); for (const id of ['uplink-cut', 'uplink-lying', 'uplink-done']) if (at[id] == null && (story.heard.has(id) || story.queue.some(l => l.id === id) || story.caption?.line.id === id)) at[id] = +(story.hold / (step.seconds * 1000)).toFixed(2); }
+        return { stepWas: step.id, seconds: step.seconds, at, now: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
+      check(`ruins ${label}: the uplink keeps its 22 s and its cue timing (cut ≈0.4, lying ≈0.6, done ≈0.9), then opens the extraction passage`, s.stepWas === 'uplink' && s.seconds === 22 && Math.abs(s.at['uplink-cut'] - 0.4) < 0.03 && Math.abs(s.at['uplink-lying'] - 0.6) < 0.03 && Math.abs(s.at['uplink-done'] - 0.9) < 0.03 && s.now === 'extract' && !s.shut.includes('extraction-seal') && s.cp === 'archive', JSON.stringify(s));
+      s = await g.ev(`(() => { quiet(); encounterState['extraction-passage#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); const held = gameState; quiet(); toExit(); tick(30); return { held, gs: gameState, end: endKind }; })()`);
+      check(`ruins ${label}: the courier holds while the passage is under fire, then extraction completes the campaign`, s.held === 'play' && s.gs === 'gameover' && s.end === 'complete', JSON.stringify(s));
+      // Tunnel first, then the gallery; die after the terminals and retry there.
+      s = await g.ev(`(() => { campaignAt('desert'); quiet(); use('terminal-a'); drain(); quiet(); use('terminal-b'); drain(); return { step: story.data.steps[story.step].id, shut: shut() }; })()`);
+      check(`ruins ${label}: tunnel then gallery also opens the threshold`, s.step === 'activate' && !s.shut.includes('threshold'), JSON.stringify(s));
+      await g.ev(`__die()`); await wait(700);
+      s = await g.ev(`__retryCp()`);
+      check(`ruins ${label}: death after the terminals retries at the last terminal (gallery deck), threshold open`, s.gs === 'play' && s.step === 1 && s.y === 248, JSON.stringify(s));
       check(`missions ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
       await g.close();
+    }
+    // ---- Campaign-wide: no endless pressure, eligibility in the ruins, old saves, data failure.
+    {
+      const g3 = await page({ films: false });
+      await g3.ev(HELPERS); await g3.ev(MH);
+      await g3.ev(`['jungle', 'cyber', 'desert'].forEach(id => warmExpansionArt(id)); 1`);
+      await g3.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf'] && !!expansionArt['jungle-dinosaur'] && !!expansionArt['cybercity-police'] && !!expansionArt['cybercity-thug']`), null, { timeout: 15000 }).catch(() => {});
+      let r = await g3.ev(`(() => { const out = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); player.invulnTimer = 1e9; const tagged = new Set(), untagged = [];
+        // Live budgets: every spawn belongs to an authored encounter.
+        for (const [x, y] of { station: [[1400, 528]], jungle: [[2300, 528]], cyber: [[1800, 528]], desert: [[3400, 528]] }[id]) { feet(x, y); for (let i = 0; i < 60 * 20; i++) { player.health = 100; updateGame(STEP_MS); for (const e of enemies) { if (e.encounter) tagged.add(e.encounter); else untagged.push(e.type); } } }
+        // Spent budgets: nothing more arrives, anywhere.
+        enemies = []; for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0;
+        layout.rooms.forEach(rm => (rm.encounters || []).forEach((set, i) => { encounterState[rm.id + '#' + i] = { left: 0, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; }));
+        let after = 0; for (let i = 0; i < 60 * 30; i++) { player.health = 100; updateGame(STEP_MS); after = Math.max(after, enemies.length); }
+        out[id] = { tagged: tagged.size, untagged: untagged.length, after }; } return out; })()`);
+      check('campaign pressure: every spawn belongs to an authored room encounter, and with the budgets spent nothing more arrives (no endless spawner stacking)', Object.values(r).every(v => v.tagged > 0 && v.untagged === 0 && v.after === 0), JSON.stringify(r));
+      r = await g3.ev(`(() => { campaignAt('desert'); player.invulnTimer = 1e9; const seen = {}; const run = (x, y, step) => { story.step = step; feet(x, y); enemies = []; for (let i = 0; i < 60 * 14; i++) { player.health = 100; updateGame(STEP_MS); for (const e of enemies) seen[roomAt(x + 16, y).id + ':' + e.type] = 1; } };
+        run(3400, 528, 0); run(3600, 248, 0); quiet(); story.done.add('terminal-a'); story.done.add('terminal-b'); syncDoors(true); run(5250, 528, 1); return Object.keys(seen); })()`);
+      check('ruins eligibility: rangers in the tunnel and gallery, Sentries only as the crypt\'s guardians, nothing from another stage', r.some(k => k === 'lower-tunnel:jungle-dark-elf') && r.some(k => k === 'crypt:robot') && r.every(k => /:(jungle-dark-elf|robot)$/.test(k)) && r.every(k => !k.endsWith(':robot') || k.startsWith('crypt:')), JSON.stringify(r));
+      // Old saves: a checkpoint written before the authored missions (no layout tag) resumes where it fits, and the stage plays to its end.
+      r = await g3.ev(`(() => { const out = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { const ids = STAGES.map(st => st.id); const i = ids.indexOf(id); const data = STORY.STAGES[id];
+        const k = data.steps.findIndex(st => st.checkpoint); const anchors = data.steps.slice(0, k + 1).flatMap(st => st.anchors || [st.anchor]);
+        campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: id, seed: 7, loadout: { ...defaultLoadout(), gold: 77 }, elapsed: 0, checkpoint: { step: k + 1, at: anchors.at(-1), done: anchors, fired: [], loadout: { ...defaultLoadout(), gold: 88 }, elapsed: 0 } } }; saveCampaign(campaign);
+        continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); window.__frozen = true;
+        const resumed = { step: story.step, at: sessionEntry.checkpoint && sessionEntry.checkpoint.at, gold: player.gold, x: Math.round(player.x) };
+        const d = drive(); out[id] = { ...resumed, end: d.state + ':' + d.end }; } return out; })()`);
+      check('old saves: an untagged checkpoint from before the authored missions resumes at its anchor (with its loadout) on all four missions, and each plays to its clear', Object.entries(r).every(([id, v]) => v.step === 1 && v.gold === 88 && v.at && /^gameover:(cleared|complete)$/.test(v.end)), JSON.stringify(r));
+      // Bad mission data at runtime: the stage falls back to the generated path from its entry, still playable.
+      r = await g3.ev(`(() => { const cyber = SpaceMissions.cyber; const room = cyber.rooms.find(rm => rm.id === 'impound'); const saved = room.anchors; room.anchors = { 'impound-door': saved['impound-door'] };
+        campaignAt('cyber'); const out = { authored: !!layout.authored, fallback: layoutFallback, story: !!story, gs: gameState, anchor: !!storyPlan.anchors.terminal }; room.anchors = saved; campaignAt('cyber'); out.restored = !!layout.authored; return out; })()`);
+      check('mission data failure: a mission missing a required anchor falls back to the generated stage (story intact) instead of moving the objective', !r.authored && r.fallback === 'cyber' && r.story && r.gs === 'play' && r.anchor && r.restored, JSON.stringify(r));
+      check('campaign: no console errors', !g3.errors.length, g3.errors.join(' | '));
+      await g3.close();
+      const g4 = await page({ films: false, block: ['**/missions.js'] });
+      await g4.ev(HELPERS);
+      r = await g4.ev(`(() => { campaign.unlocked = ['station', 'jungle']; campaign.cleared = ['station']; startStage('campaign', 'jungle', 2024, defaultLoadout()); if (scene) closeScene(true); return { authored: !!layout.authored, story: !!story, gs: gameState }; })()`);
+      check('missions.js missing: the campaign plays the generated stages (story intact)', !r.authored && r.story && r.gs === 'play', JSON.stringify(r));
+      check('missions.js missing: no script errors', !g4.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g4.errors.join(' | '));
+      await g4.close();
     }
     // ---- Checkpoint marks from saves; ranged cover; enemy eligibility.
     const g = await page({ films: false });

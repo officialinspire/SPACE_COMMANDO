@@ -216,7 +216,7 @@
         // `after`: usable only once that line has played, so the live signal
         // comes before the body and the pocket slip before the alarm.
         analyst: { kind: 'remains', chunks: [1], decks: [1, 0], f: [0.62, 0.78, 0.45, 0.3], prompt: 'Recover the field drive', after: 'packet-heard' },
-        scuttle: { kind: 'console', chunks: [3], decks: [2], f: [0.55, 0.4, 0.7, 0.25], prompt: 'Arm the self-destruct', after: 'analyst-pocket' }
+        scuttle: { kind: 'console', chunks: [3], decks: [2], f: [0.55, 0.4, 0.7, 0.25], prompt: 'Arm the self-destruct', after: 'analyst-pocket', clearOf: 'scuttle-console', clearHint: 'The console is locked out. Clear the upper deck first.' }
       },
       // `chunk`/`f` place things on a generated level; `connector`/`zone`
       // name them on the authored mission (missions.js), which the campaign
@@ -273,7 +273,9 @@
       ],
       triggers: [
         { id: 'mast', at: { chunk: 0, f: 0.3 }, until: { chunk: 3, f: 0.2 }, zone: 'mast', untilZone: 'annex', lines: ['jungle-mast', 'jungle-switch', 'jungle-why', 'jungle-nothing'] },
-        // Authored only: a checkpoint mark as the ravine routes rejoin at the annex.
+        // Authored only: checkpoint marks at the ravine mouth (past the basin) and where the ravine routes rejoin at the annex.
+        { id: 'ravine', authored: true, zone: 'ravine', lines: [], checkpoint: 'ravine-mouth' },
+        // (annex)
         { id: 'annex', authored: true, zone: 'annex', lines: [], checkpoint: 'annex-door' },
         // `lines` cut in; `then` follows as banter that expires at `until`.
         { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true }
@@ -316,12 +318,14 @@
     },
     desert: {
       anchors: {
-        'terminal-a': { kind: 'console', chunks: [3, 4], decks: [2, 1], f: [0.5, 0.3, 0.7], prompt: 'Restore archive power' },
-        'terminal-b': { kind: 'console', chunks: [4, 3], decks: [1, 2], f: [0.55, 0.35, 0.75], prompt: 'Restore archive power' },
-        archive: { kind: 'archive', chunks: [5], decks: [2], f: [0.4, 0.3, 0.5, 0.2], prompt: 'Insert the drive', zone: 150 }
+        'terminal-a': { kind: 'console', chunks: [3, 4], decks: [2, 1], f: [0.5, 0.3, 0.7], prompt: 'Restore archive power', clearOf: 'lower-tunnel', clearHint: 'Rangers hold the tunnel. Clear them before the terminal.' },
+        'terminal-b': { kind: 'console', chunks: [4, 3], decks: [1, 2], f: [0.55, 0.35, 0.75], prompt: 'Restore archive power', clearOf: 'pillared-gallery', clearHint: 'Rangers hold the gallery. Clear them before the terminal.' },
+        archive: { kind: 'archive', chunks: [5], decks: [2], f: [0.4, 0.3, 0.5, 0.2], prompt: 'Insert the drive', zone: 150, clearOf: 'archive', clearHint: 'Not with rangers in the archive. Clear it first.' }
       },
       doors: [
-        { id: 'threshold', chunk: 4, until: ['terminal-a', 'terminal-b'], label: 'Inner threshold' }
+        { id: 'threshold', chunk: 4, connector: 'inner-threshold', until: ['terminal-a', 'terminal-b'], label: 'Inner threshold' },
+        // Authored only: the extraction passage opens once the record has copied.
+        { id: 'extraction-seal', authored: true, connector: 'extraction-passage', until: ['archive'], untilStep: 'uplink', label: 'Extraction passage' }
       ],
       steps: [
         { id: 'power', type: 'interact', anchors: ['terminal-a', 'terminal-b'], text: 'Restore power at both archive terminals.',
@@ -334,15 +338,33 @@
         { id: 'extract', type: 'reach', text: 'Reach the courier for extraction.' }
       ],
       triggers: [
-        { id: 'arrival', at: { chunk: 0, f: 0.3 }, until: { chunk: 1, f: 0.3 }, lines: ['ruins-scorch', 'ruins-faster'] },
-        { id: 'threshold-elf', at: { chunk: 1, f: 0.3 }, until: { chunk: 3, f: 0.5 }, lines: ['ruins-elf', 'ruins-door', 'ruins-pass'], duck: true }
+        { id: 'arrival', at: { chunk: 0, f: 0.3 }, until: { chunk: 1, f: 0.3 }, zone: 'arrival', untilZone: 'terrace', lines: ['ruins-scorch', 'ruins-faster'] },
+        { id: 'threshold-elf', at: { chunk: 1, f: 0.3 }, until: { chunk: 3, f: 0.5 }, zone: 'threshold-elf', untilZone: 'antechamber', lines: ['ruins-elf', 'ruins-door', 'ruins-pass'], duck: true },
+        // Authored only: checkpoint marks at the hub of the twin power routes and inside the threshold.
+        { id: 'antechamber', authored: true, zone: 'antechamber', lines: [], checkpoint: 'antechamber' },
+        { id: 'sanctum', authored: true, zone: 'sanctum', lines: [], checkpoint: 'sanctum-door' }
       ],
       exitLocked: 'Extraction can wait. The archive record comes first.',
+      mission: 'desert',
+      layoutChanged: 'The ruins changed since this save. Resuming from the dunes.',
       clear: 'Fleet received the record. Nobody has announced it.',
       endCard: 'Far across the dunes, a dinosaur calls: “RAWR :3”',
       endMusic: 'credits'
     }
   };
 
-  root.SpaceStory = { SPEAKERS, LINES, SCENES, STAGES, SFX, DOOR_SFX, FILMS };
+  // The one registry of which enemies each stage may field, for every spawn
+  // path: the opening walk-in, authored encounters and Quickplay's
+  // supplemental spawner. Expansion families need their sheet loaded too.
+  // Dinosaurs, police and thugs are stage-exclusive; the Dark Elf rangers
+  // return in the ruins, with Sentries as the archive's guardians. A stage
+  // missing here fields nobody (Station keeps the original four).
+  const ENEMIES = {
+    station: ['zombie', 'ghost', 'robot', 'alien'],
+    jungle: ['jungle-dinosaur', 'jungle-dark-elf'],
+    cyber: ['cybercity-thug', 'cybercity-police'],
+    desert: ['jungle-dark-elf', 'robot']
+  };
+
+  root.SpaceStory = { SPEAKERS, LINES, SCENES, STAGES, SFX, DOOR_SFX, FILMS, ENEMIES };
 })(typeof window !== 'undefined' ? window : globalThis);

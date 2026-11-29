@@ -21,6 +21,9 @@
   const APPROACH = 20;      // clear floor beside a ladder foot
   const DISMOUNT = 36;      // landing beside a ladder top, each side
   const JUMP_TOLERANCE = 6; // take-off timing slack required for route jumps
+  // A jump a required route depends on must keep a margin from the physics
+  // limits: twice the take-off slack, and this much below the full rise.
+  const JUMP_MARGIN = 14;
 
   // ---------------------------------------------------------------------------
   // Shared body physics (mirrors the original updatePlayer code path).
@@ -418,6 +421,7 @@
     const edges = surfaces.map(() => []);
     const add = (from, to, info) => { if (from && to && from !== to) edges[from.id].push({ to: to.id, ...info }); };
     const m = c.movement;
+    const maxRise = jumpHeight(m);
     const near = (x0, x1) => solids.filter(s => s.x + s.width > x0 - 260 && s.x < x1 + 260);
     for (const s of surfaces) {
       if (s.x1 < window.x0 || s.x0 > window.x1) continue;
@@ -444,17 +448,19 @@
           if (!landing) continue;
           const to = surfaceUnder(surfaces, landing.x, w, landing.feet);
           if (!to || to === s) continue;
-          let robust;
+          let robust, safe = null;
           if (jump) {
             // Route jumps must tolerate imperfect timing: taking off a little
             // early (or either side, for standing jumps) reaches the same place.
-            const offsets = vx ? [-dir * JUMP_TOLERANCE] : [-JUMP_TOLERANCE / 2, JUMP_TOLERANCE / 2];
-            robust = offsets.every(offset => {
+            const lands = offsets => offsets.every(offset => {
               const early = { x: x + offset, y: s.y - c.body.height, width: w, height: c.body.height };
               if (early.x + w <= s.x0 || early.x >= s.x1 || local.some(o => overlaps(early, o))) return false;
               const again = simulate(c, local, x + offset, dir, vx, jump);
               return again && surfaceUnder(surfaces, again.x, w, again.feet) === to;
             });
+            robust = lands(vx ? [-dir * JUMP_TOLERANCE] : [-JUMP_TOLERANCE / 2, JUMP_TOLERANCE / 2]);
+            // Safe: well inside the limits (double slack, rise margin).
+            safe = robust && s.y - landing.feet <= maxRise - JUMP_MARGIN && lands(vx ? [-dir * JUMP_TOLERANCE * 2] : [-JUMP_TOLERANCE, JUMP_TOLERANCE]);
           } else {
             // Walking off must land in the same place at any walking speed,
             // and whether or not the direction is held after the edge.
@@ -462,12 +468,12 @@
             if (!outcomes.has(key)) outcomes.set(key, []);
             outcomes.get(key).push(to);
           }
-          add(s, to, { kind: jump ? 'jump' : 'drop', x, dir, vx, ticks: landing.ticks, robust: jump ? robust : null });
+          add(s, to, { kind: jump ? 'jump' : 'drop', x, dir, vx, ticks: landing.ticks, robust: jump ? robust : null, safe });
         }
         for (const [key, targets] of outcomes) {
           const dir = Number(key.slice(4));
           const same = targets.every(t => t === targets[0]);
-          for (const e of edges[s.id]) if (e.kind === 'drop' && e.x === x && e.dir === dir) e.robust = same;
+          for (const e of edges[s.id]) if (e.kind === 'drop' && e.x === x && e.dir === dir) e.robust = e.safe = same;
         }
       }
     }
@@ -477,8 +483,8 @@
       const check = checkLadder(c, l, solids, surfaces);
       ladderChecks.push(check);
       if (check.ok) {
-        add(check.bottomSurface, check.topSurface, { kind: 'ladder', x: l.x, ladder: l, dir: -1, ticks: check.climbTicks, robust: true });
-        add(check.topSurface, check.bottomSurface, { kind: 'ladder', x: l.x, ladder: l, dir: 1, ticks: check.climbTicks, robust: true });
+        add(check.bottomSurface, check.topSurface, { kind: 'ladder', x: l.x, ladder: l, dir: -1, ticks: check.climbTicks, robust: true, safe: true });
+        add(check.topSurface, check.bottomSurface, { kind: 'ladder', x: l.x, ladder: l, dir: 1, ticks: check.climbTicks, robust: true, safe: true });
       }
     }
     return { edges, ladderChecks };
@@ -1036,7 +1042,7 @@
       const conn = layout.connectors.find(k => k.id === d.connector);
       if (!conn) throw new Error(`door ${d.id}: no connector ${d.connector}`);
       const [x, top, bottom] = conn.at;
-      return { id: d.id, until: d.until, label: d.label, connector: conn.id, solid: { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: d.id } };
+      return { id: d.id, until: d.until, untilStep: d.untilStep, label: d.label, connector: conn.id, solid: { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: d.id } };
     });
     const anchors = {};
     const checks = [];
@@ -1047,6 +1053,7 @@
     }
     let ok = checks.every(ch => ch.ok || spec.anchors[ch.id].optional);
     const gates = [];
+    const validation = {};
     if (options.validate && ok) {
       const c = { ...config, worldWidth: layout.world.width, world: { width: layout.world.width, groundY: config.deckY[0] }, _ladders: layout.ladders };
       const phases = spec.phases || [];
@@ -1092,7 +1099,8 @@
         }
         const shutSet = doors.filter(o => o.until.some(id => phaseOf(id) >= phase));
         const openSet = doors.filter(o => o !== d && o.until.some(id => phaseOf(id) > phase));
-        const inRoom = (g) => g.surfaces.some(su => g.forward.has(su.id) && su.y >= room.y0 && su.y <= room.y1 && su.x0 >= room.x0 - 0.5 && su.x1 <= room.x1 + 0.5);
+        // A reachable surface standing in the room (a floor that runs on through open doorways counts).
+        const inRoom = (g) => g.surfaces.some(su => g.forward.has(su.id) && su.y >= room.y0 && su.y <= room.y1 && Math.min(su.x1, room.x1) - Math.max(su.x0, room.x0) >= 32);
         const shut = graphFor(shutSet), open = graphFor(openSet);
         gates.push({ door: d.id, connector: conn.id, beyond: room.id, blockedWhenShut: !inRoom(shut), reachableWhenOpen: inRoom(open) });
       }
@@ -1113,9 +1121,68 @@
         const leaks = beyond.filter(r => surfaces.some(su => seen.has(su.id) && su.y >= r.y0 && su.y <= r.y1 && su.x0 >= r.x0 - 0.5 && su.x1 <= r.x1 + 0.5)).map(r => r.id);
         gates.push({ lock: roomId, sealed: Boolean(inside) && !leaks.length, leaks, blockedWhenShut: Boolean(inside) && !leaks.length, reachableWhenOpen: true });
       }
-      ok = checks.every(ch => ch.ok || spec.anchors[ch.id].optional) && gates.every(gt => gt.blockedWhenShut && gt.reachableWhenOpen);
+      // The directed movement graph at every gate phase, over safe moves only
+      // (no route that needs a near-limit jump): each required anchor of the
+      // phase is reachable from everywhere the player can be standing then
+      // (the start, every earlier or same-phase anchor, so either order of a
+      // phase's objectives works and a required backtrack exists, and every
+      // checkpoint mark reachable in that phase); after the last phase, the
+      // exit is reachable from all of them.
+      const reasons = [];
+      const safeReach = (edges, from) => {
+        const seen = new Set([from]), queue = [from];
+        while (queue.length) for (const e of edges[queue.shift()]) if (e.safe && !seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
+        return seen;
+      };
+      const required = id => !spec.anchors[id]?.optional;
+      const marks = (spec.triggers || []).filter(t => t.checkpoint).map(t => {
+        const a = layout.anchors[t.checkpoint];
+        if (!a) reasons.push(`checkpoint mark ${t.checkpoint} (trigger ${t.id}) has no anchor`);
+        return a && { id: t.checkpoint, x: a.x, y: a.y, mark: true };
+      }).filter(Boolean);
+      const startPoint = { id: 'start', x: layout.start.x - 16, y: layout.start.y };
+      const exitPoint = { id: 'exit', x: layout.goal.x - 16, y: layout.goal.y };
+      for (let phase = 0; phase <= phases.length; phase++) {
+        const g = graphFor(doors.filter(d => d.until.some(id => phaseOf(id) >= phase)));
+        const at = p => surfaceUnder(g.surfaces, p.x, 32, p.y);
+        const startS = at(startPoint);
+        const fromStart = startS ? safeReach(g.edges, startS.id) : new Set();
+        const sources = [startPoint, ...phases.slice(0, phase + 1).flat().filter(required).map(id => anchors[id] && { id, ...anchors[id] }).filter(Boolean),
+          ...marks.filter(m => { const su = at(m); return su && fromStart.has(su.id); })];
+        const targets = phase < phases.length ? phases[phase].filter(required).map(id => anchors[id] && { id, ...anchors[id] }).filter(Boolean) : [exitPoint];
+        for (const src of sources) {
+          const from = at(src);
+          if (!from) { reasons.push(`phase ${phase}: ${src.id} is not on a surface`); continue; }
+          const seen = safeReach(g.edges, from.id);
+          for (const t of targets) {
+            const to = at(t);
+            if (!to || !seen.has(to.id)) reasons.push(`phase ${phase}: ${t.id} unreachable from ${src.id} by safe moves`);
+          }
+        }
+      }
+      // Safe checkpoint spawns: on a surface, clear of solids, of the doors
+      // still shut there and of every encounter lock, and not on an entry.
+      const lockSolids = layout.connectors.filter(k => k.lock).map(k => ({ x: k.at[0], y: k.at[1], width: 16, height: k.at[2] - k.at[1] }));
+      const spawns = [...(spec.steps || []).filter(st => st.checkpoint).flatMap(st => st.anchors || [st.anchor]).map(id => anchors[id] && { id, ...anchors[id] }).filter(Boolean), ...marks];
+      for (const cp of spawns) {
+        const phase = cp.mark ? 0 : phaseOf(cp.id) + 1;
+        const shutThere = doors.filter(d => d.until.some(id => phaseOf(id) >= phase)).map(d => d.solid);
+        const body = { x: cp.x, y: cp.y - 32, width: 32, height: 32 };
+        if (!surfaceUnder(layout.surfaces, cp.x, 32, cp.y)) reasons.push(`checkpoint ${cp.id}: not on a surface`);
+        if ([...layout.solids, ...shutThere, ...lockSolids].some(o => overlaps(body, o))) reasons.push(`checkpoint ${cp.id}: overlaps a solid, door or lock`);
+        if ((layout.encounters || []).some(e => Math.abs(e.x - cp.x) < 64 && Math.abs(e.y - cp.y) < 1)) reasons.push(`checkpoint ${cp.id}: on an encounter entry`);
+      }
+      validation.reasons = reasons;
+      ok = checks.every(ch => ch.ok || spec.anchors[ch.id].optional) && gates.every(gt => gt.blockedWhenShut && gt.reachableWhenOpen) && !reasons.length;
     }
-    return { ok, fallback: false, named: true, anchors, doors: doors.map(d => ({ id: d.id, until: d.until, label: d.label, connector: d.connector, solid: d.solid })), checks, gates };
+    // A mission that doesn't hold fails loudly in development (strict), never
+    // by quietly moving the narrative somewhere else.
+    if (options.strict && !ok) {
+      const why = [...checks.filter(ch => !ch.ok && !spec.anchors[ch.id].optional).map(ch => `anchor ${ch.id} ${ch.placed ? 'unreachable' : 'missing'}`),
+        ...gates.filter(gt => !(gt.blockedWhenShut && gt.reachableWhenOpen)).map(gt => `gate ${gt.door || gt.lock} fails`), ...(validation.reasons || [])];
+      throw new Error(`mission ${layout.mission}: ${why.join('; ')}`);
+    }
+    return { ok, fallback: false, named: true, anchors, doors: doors.map(d => ({ id: d.id, until: d.until, untilStep: d.untilStep, label: d.label, connector: d.connector, solid: d.solid })), checks, gates, validation };
   }
 
   const api = { build, placeStory, buildAuthored, placeNamed, authoredNavigation, compileMission, STAGE_PLANS, moveBody, steer, overlaps, jumpHeight, extractSurfaces, surfaceUnder, shortestPath, reach, buildGraph, mulberry32, SLAB, CATWALK, WALL, LADDER_WIDTH, HEADROOM };

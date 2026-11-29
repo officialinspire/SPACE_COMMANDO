@@ -50,18 +50,21 @@ node tests/playthrough.mjs --stage=cyber --difficulty=hard
 ```
 
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
-- `smoke.mjs` takes about 65 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
+- `smoke.mjs` takes about 70 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
 
 Both scripts exit non-zero on any failure. `smoke.mjs` starts its own server on a free port.
 
 The browser suite changes nothing on disk. It adds one test hook to the copy of `index.js` it serves to the browser, exposing the game's scope as `window.__ev` so it can set up states and read results.
 
-- `playthrough.mjs` plays every branch of the stage's mission unless `--route=` names one (a `branches` id in missions.js); each run takes 1–3 minutes. It fails if a run doesn't clear, logs a script error, or meets an enemy off the stage's allowlist. Add `--debug` for the bot's room trail and the final encounter state.
+- `playthrough.mjs` plays every branch of the stage's mission unless `--route=` names one (a `branches` id in missions.js). Each run takes 2–6 minutes. `--profile=first-clear` gives the handicapped bot (see the file header), `--portrait` or `--phone` emulate a Pixel 5 in portrait or landscape, and `--save=old` resumes a pre-authored checkpoint. A run fails if it doesn't clear, logs a script error, meets an enemy off the stage's registry entry, or meets a spawn outside an authored encounter. Add `--debug` for the bot's room trail and the final encounter state.
 
 ## Authored missions (node checks)
 
-Station, Jungle Planet and CyberCity each name a `mission` in story.js. For each one, the node checks build the mission from missions.js with full validation and check:
+All four campaign stages (Station, Jungle Planet, CyberCity, Ancient Planet Ruins) name a `mission` in story.js. For each one, the node checks build the mission from missions.js with full validation and check:
+
+- at every gate phase, over the directed movement graph with that phase's doors shut and only safe moves (no jump that needs more than 77 of the 91 units of rise, or less than twice the take-off slack), each required anchor is reachable from everywhere the player can stand. That means the start, every earlier anchor and every same-phase anchor (so either order works, and a required backtrack exists, as between the two Ruins terminals), plus each checkpoint mark reachable then. After the last phase, the exit is reachable from all of them;
+- checkpoint spawns (the anchors of checkpoint steps and the marks) stand on a surface, clear of solids, of the doors still shut there and of every lock, and not on an encounter entry;
 
 - start → exit route, ladders, headroom, no softlocks, and every room, anchor and encounter entry reachable;
 - every story anchor placed by name and reachable in its phase;
@@ -73,38 +76,69 @@ Station, Jungle Planet and CyberCity each name a `mission` in story.js. For each
 - enemy eligibility: every roster family is on the stage's allowlist, each encounter draws only from its room's list, and the dinosaurs get a run of their minimum length at an entry of every set they're in;
 - story wiring: trigger zones, checkpoint marks and the four pacing segments resolve.
 
+Also:
+
+- **Strict mode fails loudly.** Two probe missions confirm it: a required step 6 units short of the full jump rise, and an anchor in mid-air, each throw; an easy step passes. The game does the same at runtime: a mission missing a required anchor throws, and the stage falls back to the generated path from its entry instead of moving the objective.
+- **One enemy registry.** `SpaceStory.ENEMIES` in story.js lists each stage's families for every spawn path. The node checks confirm all four stages have one, and that dinosaurs, police and thugs stay on their own stage.
+
 ## Campaign playthrough times
 
-Each mission has a design budget of about 15 active minutes for a first clear on Normal (12–18 is the playtest target), in four segments of 3/4/5/3 minutes:
+**Design estimates.** These are for an active first clear on Normal: about 15 minutes per mission, with 12–18 as the playtest target band. They are budgets, not measurements:
 
-| Mission | Segments |
+| Mission | Segments (minutes) |
 | --- | --- |
-| Station | ingress (collar, quarantine, a branch) · investigation (the bay, analyst, lockdown) · engineering (gantry to the console) · extraction (the 75 s countdown) |
-| Jungle Planet | landing (crash basin) · traversal (ravine floor or canopy) · facility and relay (annex, perimeter, upload) · extraction (freight gantry to the hauler) |
-| CyberCity | entry (scan lane, toll alley) · bypass (utility tunnel or neon roof) · impound (lockdown, climb, terminal, response team) · launch (the courier berth) |
+| Station | ingress 3 · investigation 4 · engineering 5 · extraction 3 (the 75 s countdown) |
+| Jungle Planet | landing 3 · traversal 4 · facility and relay 5 · extraction 3 |
+| CyberCity | entry 3 · bypass 4 · impound 5 · launch 3 |
+| Ancient Planet Ruins | entry 3 · twin power routes 5 · archive and uplink 4 · extraction 3 |
 
-A segment starts when the player first enters one of its rooms, or when its story step begins. Measured with `playthrough.mjs` on Normal:
+**Measured runs.** These come from `playthrough.mjs` on Normal, counting active play only (films, scenes, menus and pauses excluded). Segments are listed in the order of the table above.
 
-| Mission · route | Entry | Segments (budget 3/4/5/3) | Total |
+First-clear profile:
+
+| Mission · route | Desktop 1280×720 | Phone landscape 844×390 | Phone portrait 390×844 |
 | --- | --- | --- | --- |
-| Station · crawlway | desktop | 1:07 · 0:33 · 1:52 · 0:35 | 4:06 |
-| Station · catwalk | desktop | 2:25 · 0:32 · 0:28 · 0:34 | 4:00 |
-| Jungle · ravine floor | desktop | 1:46 · 1:50 · 2:20 · 1:44 | 7:40 |
-| Jungle · ravine floor | phone 844×390 | 1:24 · 1:49 · 2:20 · 1:44 | 7:18 |
-| Jungle · canopy | desktop | 1:48 · 0:16 · 1:04 · 1:44 | 4:51 |
-| Jungle · canopy | phone 844×390 | 1:46 · 0:16 · 1:05 · 1:44 | 4:50 |
-| CyberCity · utility tunnel | desktop | 0:26 · 1:49 · 1:41 · 0:20 | 4:16 |
-| CyberCity · utility tunnel | phone 844×390 | 0:26 · 1:49 · 1:41 · 0:20 | 4:16 |
-| CyberCity · neon roof | desktop | 0:28 · 0:33 · 1:41 · 1:48 | 4:30 |
-| CyberCity · neon roof | phone 844×390 | 0:28 · 0:32 · 1:41 · 1:48 | 4:29 |
+| Station · crawlway | 8:09 (2:25 · 2:53 · 2:09 · 0:42) | 8:03 | 8:26 |
+| Station · catwalk | 8:13 (3:36 · 1:40 · 2:13 · 0:43) | — | — |
+| Jungle · ravine floor | 8:46 (0:58 · 3:33 · 2:32 · 1:44), 1 death | — | — |
+| Jungle · canopy | 7:29 (0:58 · 2:08 · 2:40 · 1:44), 1 death | 7:28, 1 death | 6:27, 1 death |
+| CyberCity · utility tunnel | 6:32 (1:52 · 1:15 · 1:56 · 1:29) | — | — |
+| CyberCity · neon roof | 6:30 (1:54 · 1:11 · 1:56 · 1:29) | 6:31 | 6:24 |
+| Ruins · lower tunnel first | 8:22 (2:11 · 3:31 · 1:48 · 0:51) | 8:10 | 8:06 |
+| Ruins · pillared gallery first | 8:05 (2:10 · 3:25 · 1:41 · 0:49) | — | — |
 
-The Station escape left 0:40–0:41 of the 75 s countdown; the idealized run in the node checks uses 33 s.
+Expert profile, desktop:
 
-These are bot times, not a forecast of human play:
+| Mission | Route | Time |
+| --- | --- | --- |
+| Station | crawlway | 4:20 |
+| Station | catwalk | 4:16 |
+| Jungle | ravine floor | 6:54 |
+| Jungle | canopy | 4:32 |
+| CyberCity | tunnel | 6:24 |
+| CyberCity | roof | 6:23 |
+| Ruins | tunnel first | 7:26 |
+| Ruins | gallery first | 7:38 |
 
-- The bot knows the route, aims instantly, takes almost no damage, skips optional rooms (the Station crew quarters, the Jungle recorder) and ignores captions.
-- It also fights badly where humans fight well: dinosaurs, and rangers on ledges. Several Jungle rooms only opened on the lock's 100 s safety timeout (the `locks` line of each run), so Jungle times there measure that timeout, not a clear.
-- Human first-clear times still need a playtest.
+The expert Station times are a bot artifact, not a lower bound. That bot ran short of reserve ammo on the quarantine deck, so later locks opened on their "no ammo" release (see each run's `locks` line). The first-clear profile, which takes drops while it pauses, fully clears every Station room.
+
+From old saves (first-clear, a pre-authored checkpoint at the first checkpoint step, played to the clear):
+
+| Mission | Resumed at | Time |
+| --- | --- | --- |
+| Station | analyst | 4:57 |
+| Jungle | relay | 2:17 |
+| CyberCity | terminal | 3:07 |
+| Ruins | terminal B | 2:30 |
+
+The Station escape left 0:31–0:38 of the 75 s countdown in these runs. The idealized run in the node checks uses 33 s.
+
+**Reading the numbers:**
+
+- The first-clear profile is a bot with handicaps; it does not stand in for people. It doesn't learn a level, read captions, get lost or panic. It rarely dies (0–1 deaths per run), and it took almost no damage in CyberCity and the Ruins.
+- Its runs land at about 6.5–9 minutes, short of the 12–18 band. Getting there took raising every untimed room's encounter budget (the escape countdown, upload and uplink keep their timing), plus objective lockouts in Station, CyberCity and the Ruins and holds on the Jungle and CyberCity exits.
+- Pushing further with enemy counts alone would mean 200–300 kills per mission. Whether real first clears already reach the band, or the missions need more rooms, needs a human playtest on Normal.
+- Locks and lockouts release after 1.5× the room's budgeted fight time plus 30 s (at least 100 s). A Jungle extraction of exactly 1:44 means the hauler's hold timed out because the bot couldn't clear the gantry's rangers. A person can climb and jump-shoot them.
 
 ## What the browser suite covers
 
@@ -142,6 +176,17 @@ These are bot times, not a forecast of human play:
   - Art failure, with one family's sheet missing (dinosaurs, or thugs):
     - a room of only that family stays quiet and never locks;
     - mixed rooms field the other family instead.
+- **Ancient Planet Ruins (authored temple), desktop and phone 844×390:**
+  - The inner threshold and the extraction passage start shut and solid. The antechamber, the hub of the twin routes, saves a checkpoint.
+  - Gallery then tunnel, and tunnel then gallery: one terminal keeps the threshold shut, both open it. A death after the terminals retries at the last terminal.
+  - The archive is locked out while rangers hold it. The drive opens the reveal in order: host, FLYZRDS, the seeded human record.
+  - The uplink keeps its 22 s and its cue timing (cut ≈0.4, lying ≈0.6, done ≈0.9). Only then does the extraction passage open.
+  - The courier holds while the passage is under fire, then extraction completes the campaign.
+- **Campaign-wide:**
+  - Every spawn on all four missions belongs to an authored room encounter. With the budgets spent, nothing more arrives: no endless spawner stacks with the authored waves.
+  - Ruins eligibility: rangers in the tunnel and gallery, Sentries only as the crypt's guardians.
+  - Old saves: a checkpoint from before the authored missions (no layout tag) resumes at its anchor with its loadout on all four missions, and each stage plays to its clear (Ruins to the ending).
+  - Mission data failures: a mission missing a required anchor falls back to the generated stage. With missions.js itself missing, the campaign plays the generated stages, story intact.
 - **Story:** each stage played to its end.
   - Station: countdown, then extraction.
   - CyberCity: gate terminal, launch scene, cleared.
@@ -193,3 +238,9 @@ The automated runs use headless Chromium only, with Playwright's device emulatio
 | Low-end Android (2–3 GB RAM) | **untested** | Startup on mobile data, frame pacing during automatic fire and grenade blasts, stage entry (layout generation runs on the main thread) |
 | Desktop Firefox / Safari | **untested** | Fonts, HUD text, keyboard, audio unlock |
 | Desktop Chrome | automated (headless) | — |
+
+What the automation does and doesn't touch:
+
+- **Keyboard:** the smoke suite sends real key events (move, Jump, fire, aim, reload, grenade, shop, pause). The playthrough bot writes the game's keyboard state directly, so it exercises the controls' effects, not key-event delivery.
+- **Touch:** the smoke suite drives real multi-touch through CDP in portrait 390×844, landscape 844×390 and short landscape 568×320. The playthroughs on `--phone` and `--portrait` use the same emulated device and layout, with the bot's keyboard state as input, not touches.
+- **Not played on real hardware:** none of the four authored missions has been played end to end on a real phone, tablet, Firefox or Safari, and no human has played any of them. Their timings above are bot runs only.

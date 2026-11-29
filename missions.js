@@ -78,10 +78,12 @@
         solids: [['slab', 804, 234, 1096], ['wall', 1876, 0, 234], ['wall', 1876, 402, 482], ['slab', 1240, L1, 660], ['barricade', 980, L0, 70, 26], ['crate', 1150, L0, 42, 22], ['crate', 1600, L0, 42, 22], ['shield', 1700, L1, 36, 34]],
         ladders: [[1300, L1, L0]],
         zones: { breach: [880, 248, 1000, L0] },
+        // The deck's long fight needs rounds on hand for a fresh pistol.
+        supplies: [['ammo', 'pistol', 1180, L0], ['ammo', 'pistol', 1700, L1]],
         shade: [[804, 402, 436, 126, 0.25]],
         foreground: [[1120, 248, 16, 140], [1480, 402, 14, 126]],
         encounters: [
-          { steps: ['recover'], budget: 12, cap: 3, every: 2400, roster: { 'breach-infantry': 1 }, entries: [[870, L0], [1450, L0], [1760, L0], [1520, L1], [1820, L1]] },
+          { steps: ['recover'], budget: 24, cap: 3, every: 2400, roster: { 'breach-infantry': 1 }, entries: [[870, L0], [1450, L0], [1760, L0], [1520, L1], [1820, L1]] },
           { steps: ['escape'], budget: 4, cap: 3, every: 1500, roster: { 'breach-infantry': 2, 'ravel-scout': 1 }, entries: [[870, L0], [1450, L0], [1760, L0]] }
         ]
       },
@@ -91,7 +93,7 @@
         solids: [['slab', 1900, 468, 1220]],
         shade: [[1900, 482, 1220, 46, 0.45]],
         encounters: [
-          { steps: ['recover'], budget: 10, cap: 3, every: 2600, roster: { 'breach-infantry': 2, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] },
+          { steps: ['recover'], budget: 27, cap: 3, every: 2600, roster: { 'breach-infantry': 2, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] },
           { steps: ['escape'], budget: 3, cap: 2, every: 1600, roster: { 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] }
         ]
       },
@@ -107,7 +109,7 @@
         glass: [[1960, 120, 1100, 110]],
         foreground: [[2240, L2, 10, 150], [2880, 260, 12, 128]],
         encounters: [
-          { steps: ['recover'], budget: 10, cap: 3, every: 2500, roster: { sentry: 1, 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2000, 468], [2700, 468], [2320, L1], [2700, L1], [2450, L2]] }
+          { steps: ['recover'], budget: 27, cap: 3, every: 2500, roster: { sentry: 1, 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2000, 468], [2700, 468], [2320, L1], [2700, L1], [2450, L2]] }
         ]
       },
       {
@@ -125,7 +127,7 @@
         glass: [[3150, 262, 700, 112]],
         // The lockdown breaks once the drive is out: the bay fills after the discovery, not before.
         encounters: [
-          { steps: ['scuttle'], budget: 10, cap: 3, every: 2600, roster: { 'phase-echo': 2, sentry: 1 }, entries: [[3300, L1], [3720, L1]] }
+          { steps: ['scuttle'], budget: 31, cap: 3, every: 2600, roster: { 'phase-echo': 2, sentry: 1 }, entries: [[3300, L1], [3720, L1]] }
         ]
       },
       {
@@ -143,7 +145,7 @@
         ladders: [[4200, L1, L0]],
         foreground: [[4300, 262, 14, 126]],
         encounters: [
-          { steps: ['scuttle'], budget: 7, cap: 3, every: 2300, roster: { 'ravel-scout': 2, 'breach-infantry': 1 }, entries: [[4100, L1], [4440, L1]] }
+          { steps: ['scuttle'], budget: 17, cap: 3, every: 2300, roster: { 'ravel-scout': 2, 'breach-infantry': 1 }, entries: [[4100, L1], [4440, L1]] }
         ]
       },
       {
@@ -151,7 +153,7 @@
         solids: [['crate', 4600, L0, 42, 22], ['shield', 5000, L0, 36, 34], ['barricade', 5500, L0, 70, 26]],
         shade: [[3904, 402, 2296, 126, 0.18]],
         encounters: [
-          { steps: ['scuttle'], budget: 6, cap: 2, every: 2800, roster: { sentry: 1, 'ravel-scout': 1 }, entries: [[4500, L0], [5200, L0], [5800, L0]] },
+          { steps: ['scuttle'], budget: 14, cap: 2, every: 2800, roster: { sentry: 1, 'ravel-scout': 1 }, entries: [[4500, L0], [5200, L0], [5800, L0]] },
           { steps: ['escape'], budget: 4, cap: 3, every: 1400, roster: { 'breach-infantry': 2, 'ravel-scout': 1 }, entries: [[4500, L0], [5200, L0], [5800, L0]] }
         ]
       },
@@ -168,7 +170,7 @@
         solids: [['slab', 4800, L3, 1250]],
         ladders: [[4900, L3, L2]],
         encounters: [
-          { steps: ['scuttle'], budget: 8, cap: 3, every: 2400, roster: { 'ravel-scout': 2, 'phase-echo': 1 }, entries: [[5060, L3], [5240, L3]] }
+          { steps: ['scuttle'], budget: 24, cap: 3, every: 2400, roster: { 'ravel-scout': 2, 'phase-echo': 1 }, entries: [[5060, L3], [5240, L3]] }
         ]
       },
       {
@@ -177,12 +179,15 @@
         anchors: { scuttle: [5700, L3] },
         glass: [[5340, 10, 660, 80]],
         encounters: [
-          { steps: ['scuttle'], budget: 5, cap: 2, every: 2600, roster: { 'phase-echo': 1, 'ravel-scout': 1 }, entries: [[5450, L3], [5950, L3]] }
+          { steps: ['scuttle'], budget: 17, cap: 2, every: 2600, roster: { 'phase-echo': 1, 'ravel-scout': 1 }, entries: [[5450, L3], [5950, L3]] }
         ]
       }
     ],
     // The split: each route alone must reach the observation bay floor.
     // `via`: points along the route (the playthrough bot follows them).
+    // `explore`: optional rooms and rewards a first-time player looks into
+    // ([x, floorY, note, branch?]); the first-clear playthrough visits them.
+    explore: [[3500, L2, 'crew quarters']],
     branches: [
       { id: 'service-crawlway', closes: ['quarantine-catwalk'], reach: [3560, L1], rejoin: 'observation-bay', via: [[2500, L0]] },
       { id: 'cargo-catwalk', closes: ['quarantine-crawlway'], reach: [3560, L1], rejoin: 'observation-bay', via: [[2100, L1], [2700, L1]] }
@@ -252,7 +257,7 @@
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
-          { steps: ['relay'], budget: 5, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+          { steps: ['relay'], budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
         ]
       },
       {
@@ -261,9 +266,11 @@
         enemies: ['dinosaur'],
         solids: [['shield', 1700, L0, 84, 34], ['barricade', 2010, L0, 52, 26], ['shield', 2350, L0, 84, 34]],
         shade: [[1300, 402, 1700, 126, 0.16]],
+        anchors: { 'ravine-mouth': [1420, L0] },
+        zones: { ravine: [1310, 0, 1500, L0] },
         foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
         encounters: [
-          { steps: ['relay'], budget: 8, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
+          { steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
         ]
       },
       {
@@ -297,9 +304,10 @@
           ['catwalk', 4560, L1, 480], ['catwalk', 4900, L2, 200]],
         ladders: [[4660, L1, L0], [4980, L2, L1]],
         zones: { elves: [4110, 0, 4330, L0], 'relay-gate': [5060, 0, 5120, L0] },
+        supplies: [['health', 4150, L0, 20]],
         foreground: [[4300, 300, 70, 120, 'hanging-vines']],
         encounters: [
-          { steps: ['relay'], after: 'elves', budget: 8, cap: 2, every: 2800, roster: { ranger: 1 }, entries: [[4500, 480], [4860, 480], [4760, L1], [5020, L0]] }
+          { steps: ['relay'], after: 'elves', budget: 17, cap: 2, every: 2800, roster: { ranger: 1 }, entries: [[4500, 480], [4860, 480], [5020, L0]] }
         ]
       },
       {
@@ -319,14 +327,15 @@
         // The freight gantry: a climb to the hauler under ranger fire.
         id: 'freight-gantry', label: 'Freight gantry', style: 'open', bounds: [5920, 0, 6600, L0], floor: L0, ceiling: null,
         enemies: ['dinosaur', 'ranger'],
-        solids: [['catwalk', 5920, L2, 200], ['catwalk', 6000, L1, 380], ['slab', 6250, L2, 350], ['crate', 6150, L1, 45, 22], ['barricade', 6400, L0, 52, 26]],
+        solids: [['catwalk', 5920, L2, 200], ['catwalk', 6000, L1, 380], ['slab', 6250, L2, 350], ['crate', 6150, L1, 45, 22], ['barricade', 6400, L0, 52, 26], ['crate', 6370, L2, 45, 22]],
         ladders: [[6040, L1, L0], [6300, L2, L1]],
         supplies: [['health', 6100, L0, 15]],
         encounters: [
-          { steps: ['hauler'], budget: 9, cap: 3, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
+          { steps: ['hauler'], budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
         ]
       }
     ],
+    explore: [[3950, L1, 'field recorder'], [2550, L2, 'canopy supplies', 'canopy']],
     branches: [
       { id: 'ravine-floor', closes: ['canopy-roof'], reach: [3600, L0], rejoin: 'research-annex', via: [[1500, L0], [2150, L0], [2650, L0]] },
       { id: 'canopy', closes: ['ravine-annex'], reach: [3600, L0], rejoin: 'research-annex', via: [[1500, L1], [2550, L2]] }
@@ -360,7 +369,7 @@
       police: { base: 'cybercity-police', label: 'Police' }
     },
     start: { x: 150, y: L0 },
-    exit: { x0: 6440, x1: 6600, y: L0, label: 'COURIER' },
+    exit: { x0: 6440, x1: 6600, y: L0, label: 'COURIER', clearOf: 'courier-berth', clearHint: 'The courier won’t launch with police on the berth. Clear it.' },
     pacing: [
       { id: 'entry', minutes: 3, from: { room: ['scan-lane'] } },
       { id: 'bypass', minutes: 4, from: { room: ['utility-tunnel', 'neon-roof'] } },
@@ -378,7 +387,7 @@
         zones: { scan: [280, 0, 620, L0] },
         foreground: [[560, 300, 70, 34, 'neon-fixture']],
         encounters: [
-          { steps: ['terminal'], budget: 4, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+          { steps: ['terminal'], budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
         ]
       },
       {
@@ -392,7 +401,7 @@
         anchors: { fork: [2340, L0] },
         shade: [[1274, 262, 1026, 266, 0.12]],
         encounters: [
-          { steps: ['terminal'], budget: 6, cap: 2, every: 2800, roster: { thug: 1 }, entries: [[1750, L0], [1950, L0], [1550, L0]] }
+          { steps: ['terminal'], budget: 20, cap: 2, every: 2800, roster: { thug: 1 }, entries: [[1750, L0], [1950, L0], [1550, L0]] }
         ]
       },
       {
@@ -404,7 +413,7 @@
         supplies: [['ammo', 'pistol', 2800, L0]],
         shade: [[2324, 454, 1476, 74, 0.32]],
         encounters: [
-          { steps: ['terminal'], budget: 8, cap: 2, every: 2700, roster: { thug: 2, police: 1 }, entries: [[2900, L0], [3250, L0], [3650, L0]] }
+          { steps: ['terminal'], budget: 24, cap: 2, every: 2700, roster: { thug: 2, police: 1 }, entries: [[2900, L0], [3250, L0], [3650, L0]] }
         ]
       },
       {
@@ -417,7 +426,7 @@
         supplies: [['ammo', 'rifle', 3400, L2], ['health', 3480, L2, 20]],
         foreground: [[2700, 340, 80, 38, 'neon-fixture'], [3500, 330, 80, 40, 'cables-and-pipes']],
         encounters: [
-          { steps: ['terminal'], budget: 7, cap: 2, every: 3000, roster: { police: 1 }, entries: [[2700, L1], [3060, L2], [3600, L1]] }
+          { steps: ['terminal'], budget: 20, cap: 2, every: 3000, roster: { police: 1 }, entries: [[2700, L1], [3060, L2], [3600, L1]] }
         ]
       },
       {
@@ -434,9 +443,9 @@
         supplies: [['health', 4100, L1, 20], ['ammo', 'pistol', 4500, L0]],
         glass: [[4520, 40, 600, 120]],
         encounters: [
-          { steps: ['terminal'], budget: 9, cap: 3, every: 2400, roster: { police: 2, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] },
+          { steps: ['terminal'], budget: 24, cap: 3, every: 2400, roster: { police: 2, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] },
           // The response team, once the gate is open.
-          { steps: ['courier'], budget: 7, cap: 3, every: 2000, roster: { police: 1, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] }
+          { steps: ['courier'], budget: 20, cap: 3, every: 2000, roster: { police: 1, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] }
         ]
       },
       {
@@ -446,16 +455,17 @@
         solids: [['catwalk', 5300, L2, 260], ['crate', 5800, L0, 41, 30], ['barricade', 6150, L0, 64, 26]],
         foreground: [[6000, 300, 80, 38, 'neon-fixture']],
         encounters: [
-          { steps: ['courier'], budget: 8, cap: 3, every: 2200, roster: { police: 1, thug: 1 }, entries: [[5700, L0], [6050, L0], [6350, L0], [5450, L2]] }
+          { steps: ['courier'], budget: 20, cap: 3, every: 2200, roster: { police: 1, thug: 1 }, entries: [[5700, L0], [6050, L0], [6350, L0], [5450, L2]] }
         ]
       }
     ],
+    explore: [[3440, L2, 'roof supplies', 'neon-roof']],
     branches: [
       { id: 'utility-tunnel', closes: ['alley-stair'], reach: [4150, L0], rejoin: 'impound', via: [[3100, L0]] },
       { id: 'neon-roof', closes: ['alley-tunnel'], reach: [4150, L0], rejoin: 'impound', via: [[2600, L1], [3400, L2]] }
     ],
     connectors: [
-      { id: 'lane-alley', from: 'scan-lane', to: 'toll-alley', kind: 'doorway', at: [1250, 438, L0] },
+      { id: 'lane-alley', from: 'scan-lane', to: 'toll-alley', kind: 'doorway', at: [1250, 438, L0], lock: { room: 'scan-lane', steps: ['terminal'], label: 'Scan gate' } },
       { id: 'alley-tunnel', from: 'toll-alley', to: 'utility-tunnel', kind: 'doorway', at: [2300, 438, L0], lock: { room: 'toll-alley', steps: ['terminal'] } },
       { id: 'alley-stair', from: 'toll-alley', to: 'neon-roof', kind: 'doorway', at: [2300, 298, L1], lock: { room: 'toll-alley', steps: ['terminal'] } },
       { id: 'tunnel-impound', from: 'utility-tunnel', to: 'impound', kind: 'doorway', at: [3800, 454, L0], lock: { room: 'utility-tunnel', steps: ['terminal'], label: 'Tunnel shutter' } },
@@ -467,6 +477,156 @@
     ]
   };
 
-  root.SpaceMissions = { station, jungle, cyber };
+  // ------------------------------------------------------ Ancient Planet Ruins
+  // Route shape: a climb up to a temple, a hub with two routes that branch
+  // and come back (either order), then deeper in and out the far side. The
+  // dunes and the stepped sandstone terrace rise to the temple doors; the
+  // antechamber is the hub: down a rope ladder to the collapsed lower tunnel
+  // (terminal A), up one to the pillared gallery (terminal B). Both power
+  // the inner threshold, which leads through the sanctum to the archive
+  // (the drive, the reveal, the uplink defense). Once the record has copied
+  // the extraction passage opens and descends to the courier. Dark Elf
+  // rangers are the pressure throughout; Sentries guard the optional crypt
+  // under the archive, with its supplies.
+  const desert = {
+    id: 'desert',
+    version: 1,
+    world: { width: 7000 },
+    roster: {
+      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' },
+      guardian: { base: 'robot', label: 'Archive Sentries' }
+    },
+    start: { x: 150, y: L0 },
+    exit: { x0: 6840, x1: 7000, y: L0, label: 'COURIER', clearOf: 'extraction-passage', clearHint: 'The courier can’t lift off under fire. Clear the passage.' },
+    pacing: [
+      { id: 'entry', minutes: 3, from: { room: ['dunes'] } },
+      { id: 'power', minutes: 5, from: { room: ['antechamber'] } },
+      { id: 'archive', minutes: 4, from: { step: 'activate' } },
+      { id: 'extraction', minutes: 3, from: { step: 'extract' } }
+    ],
+    rooms: [
+      {
+        // The dunes: sand mounds the rangers hold, a toppled wall for cover.
+        id: 'dunes', label: 'Dunes', style: 'open', bounds: [0, L2, 1500, L0], floor: L0, ceiling: null,
+        enemies: ['ranger'],
+        solids: [['barricade', 380, L0, 68, 26], ['block', 600, L0, 160, 40], ['crate', 900, L0, 34, 31], ['block', 1100, L0, 180, 46]],
+        supplies: [['ammo', 'pistol', 250, L0]],
+        zones: { arrival: [240, 0, 640, L0] },
+        encounters: [
+          { steps: ['power'], budget: 17, cap: 2, every: 3200, roster: { ranger: 1 }, entries: [[640, 488], [1150, 482], [1430, L0]] }
+        ]
+      },
+      {
+        // The sandstone terrace: three steps up to the temple doors, rangers on top.
+        id: 'terrace', label: 'Sandstone terrace', style: 'open', bounds: [1500, L2, 2600, L0], floor: L1, ceiling: null,
+        enemies: ['ranger'],
+        solids: [['block', 1560, L0, 200, 46], ['block', 1760, L0, 200, 92], ['block', 1960, L0, 640, 140], ['crate', 2180, L1, 37, 34], ['barricade', 2420, L1, 68, 26],
+          ['wall', 2600, 122, 298]],
+        supplies: [['health', 1640, 482, 15]],
+        zones: { terrace: [1500, 0, 1560, L0], 'threshold-elf': [2350, 0, 2590, L1] },
+        encounters: [
+          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[1820, 436], [2300, L1], [2540, L1]] }
+        ]
+      },
+      {
+        // The antechamber: the hub. Down to the tunnel, up to the gallery,
+        // and east the inner threshold. A quiet room with supplies.
+        id: 'antechamber', label: 'Antechamber', style: 'temple', bounds: [2600, 262, 3392, L1], floor: L1, ceiling: L2,
+        recovery: true,
+        solids: [['slab', 2600, L3, 3200], ['slab', 2600, L1, 800], ['slab', 2600, L2, 2100]],
+        ladders: [[2760, L1, L0], [3300, L2, L1]],
+        anchors: { antechamber: [2900, L1] },
+        zones: { antechamber: [2630, 262, 3000, L1] },
+        supplies: [['health', 3050, L1, 20], ['ammo', 'pistol', 3120, L1], ['ammo', 'rifle', 3180, L1]],
+        glass: [[2980, 280, 160, 60]],
+        foreground: [[2700, 262, 20, 126], [3240, 262, 20, 126]]
+      },
+      {
+        // The collapsed lower tunnel: rubble underfoot, fallen slabs overhead,
+        // rangers in the dark; terminal A at its far end.
+        id: 'lower-tunnel', label: 'Collapsed lower tunnel', style: 'dig', bounds: [2600, 402, 4700, L0], floor: L0, ceiling: 402,
+        enemies: ['ranger'],
+        solids: [['barricade', 3000, L0, 68, 26], ['block', 3300, 460, 160, 58], ['barricade', 3720, L0, 68, 26], ['block', 4100, 460, 140, 58], ['wall', 4676, 402, L0]],
+        anchors: { 'terminal-a': [4560, L0] },
+        shade: [[2600, 402, 2100, 126, 0.3]],
+        encounters: [
+          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3200, L0], [3900, L0], [4380, L0]] }
+        ]
+      },
+      {
+        // The pillared gallery: long sight lines broken by pillar bases;
+        // terminal B at its far end.
+        id: 'pillared-gallery', label: 'Pillared gallery', style: 'gallery', bounds: [2600, 122, 4700, L2], floor: L2, ceiling: 122,
+        enemies: ['ranger'],
+        // Pillar bases: cover (low enough to jump, tall enough to break a ranger's line).
+        solids: [['shield', 3520, L2, 37, 34], ['shield', 3920, L2, 37, 34], ['shield', 4270, L2, 37, 34], ['wall', 4676, 122, L2]],
+        anchors: { 'terminal-b': [4560, L2] },
+        foreground: [[3440, 122, 26, 126], [3840, 122, 26, 126], [4200, 122, 26, 126]],
+        encounters: [
+          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3720, L2], [4100, L2], [4440, L2]] }
+        ]
+      },
+      {
+        // The sanctum: past the threshold, a corridor to the archive.
+        id: 'sanctum', label: 'Sanctum', style: 'temple', bounds: [3392, 262, 4700, L1], floor: L1, ceiling: L2,
+        solids: [['slab', 3400, L1, 1300]],
+        anchors: { 'sanctum-door': [3460, L1] },
+        zones: { sanctum: [3410, 262, 3700, L1] },
+        foreground: [[3900, 262, 20, 126], [4400, 262, 20, 126]]
+      },
+      {
+        // The archive: the drive, the reveal, then the uplink defense with
+        // rangers on the lintels.
+        id: 'archive', label: 'Archive', style: 'archive', bounds: [4700, 122, 5800, L1], floor: L1, ceiling: 122,
+        enemies: ['ranger'],
+        solids: [['slab', 4700, L1, 1100], ['catwalk', 4800, L2, 240], ['catwalk', 5460, L2, 240], ['crate', 5000, L1, 37, 34], ['crate', 5500, L1, 37, 34], ['wall', 5800, 122, 262]],
+        ladders: [[4840, L2, L1], [5620, L2, L1], [5100, L1, L0]],
+        anchors: { archive: [5250, L1] },
+        glass: [[4900, 150, 800, 70]],
+        encounters: [
+          { steps: ['activate'], budget: 14, cap: 3, every: 2600, roster: { ranger: 1 }, entries: [[4760, L1], [5740, L1], [4860, L2], [5520, L2]] },
+          { steps: ['uplink'], budget: 12, cap: 3, every: 1900, roster: { ranger: 1 }, entries: [[4860, L2], [5520, L2], [4760, L1], [5740, L1]] }
+        ]
+      },
+      {
+        // Optional: the crypt under the archive, guarded by Sentries, with supplies.
+        id: 'crypt', label: 'Guardian crypt', style: 'crypt', bounds: [4700, 402, 5800, L0], floor: L0, ceiling: 402,
+        optional: true,
+        enemies: ['guardian'],
+        solids: [['wall', 5776, 402, L0], ['crate', 5300, L0, 34, 31]],
+        supplies: [['health', 5500, L0, 30], ['ammo', 'rifle', 5560, L0], ['ammo', 'pistol', 5620, L0]],
+        shade: [[4700, 402, 1100, 126, 0.3]],
+        encounters: [
+          { steps: ['activate', 'uplink', 'extract'], budget: 7, cap: 2, every: 3000, roster: { guardian: 1 }, entries: [[4800, L0], [5650, L0]] }
+        ]
+      },
+      {
+        // The extraction passage: down the steps and out to the courier.
+        id: 'extraction-passage', label: 'Extraction passage', style: 'open', bounds: [5800, L2, 7000, L0], floor: L0, ceiling: null,
+        enemies: ['ranger'],
+        solids: [['block', 5800, L0, 256, 140], ['block', 6056, L0, 200, 92], ['block', 6256, L0, 200, 46], ['barricade', 6620, L0, 68, 26]],
+        encounters: [
+          { steps: ['extract'], budget: 20, cap: 3, every: 2000, roster: { ranger: 1 }, entries: [[6100, 436], [6300, 482], [6560, L0], [6760, L0]] }
+        ]
+      }
+    ],
+    explore: [[5540, L0, 'guardian crypt']],
+    branches: [
+      { id: 'lower-tunnel', closes: ['hub-gallery'], reach: [4560, L0], rejoin: 'lower-tunnel', via: [[3600, L0]], anchor: 'terminal-a' },
+      { id: 'pillared-gallery', closes: ['hub-tunnel'], reach: [4560, L2], rejoin: 'pillared-gallery', via: [[3700, L2]], anchor: 'terminal-b' }
+    ],
+    connectors: [
+      { id: 'dunes-terrace', from: 'dunes', to: 'terrace', kind: 'trail', at: [1500, 402, L0], lock: { room: 'dunes', steps: ['power'], label: 'Ward line' } },
+      { id: 'temple-doors', from: 'terrace', to: 'antechamber', kind: 'doorway', at: [2600, 298, L1], lock: { room: 'terrace', steps: ['power'], label: 'Temple doors' } },
+      { id: 'hub-tunnel', from: 'antechamber', to: 'lower-tunnel', kind: 'ladder', at: [2752, 402, L0] },
+      { id: 'hub-gallery', from: 'antechamber', to: 'pillared-gallery', kind: 'ladder', at: [3292, 122, 248] },
+      { id: 'inner-threshold', from: 'antechamber', to: 'sanctum', kind: 'doorway', at: [3376, 262, L1] },
+      { id: 'sanctum-archive', from: 'sanctum', to: 'archive', kind: 'doorway', at: [4700, 262, L1] },
+      { id: 'archive-crypt', from: 'archive', to: 'crypt', kind: 'ladder', at: [5100, L1, L0] },
+      { id: 'extraction-passage', from: 'archive', to: 'extraction-passage', kind: 'doorway', at: [5800, 262, L1] }
+    ]
+  };
+
+  root.SpaceMissions = { station, jungle, cyber, desert };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceMissions;
 })(typeof window !== 'undefined' ? window : globalThis);

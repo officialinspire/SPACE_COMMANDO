@@ -417,38 +417,30 @@
   //   cues      per-event cue names: field-sfx clips where a recording fits the
   //             attack (carbine, laser, armour damage), bank cues otherwise
   const EXPANSION = {
-    'cybercity-police': { stages: ['cyber'], kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 4, speed: 0.9,
+    'cybercity-police': { kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 4, speed: 0.9,
       preferredRange: 230, reach: 520, damage: 7, shotSpeed: 4.6, firstDelay: [1200, 700], cooldown: [1900, 900],
       economy: 'robot', audio: 'robot', climbs: true,
       cues: { Warn: 'robotWarn', Attack: 'rifleFire', Hurt: 'robotHurt', Down: 'robotDown' } },
-    'cybercity-thug': { stages: ['cyber'], kind: 'dash', body: [32, 32], hurt: [30, 52], health: 4, speed: 1.15,
+    'cybercity-thug': { kind: 'dash', body: [32, 32], hurt: [30, 52], health: 4, speed: 1.15,
       preferredRange: 36, reach: 70, damage: 7, dashSpeed: 8.5, firstDelay: [600, 600], cooldown: [1400, 600],
       economy: 'zombie', audio: 'zombie', climbs: true, hops: true,
       cues: { Warn: 'zombieWarn', Attack: 'robotAttack', Impact: 'robotDown', Hurt: 'zombieHurt', Down: 'zombieDown' } },
-    'jungle-dinosaur': { stages: ['jungle'], kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260,
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260,
       preferredRange: 40, reach: 190, damage: 9, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
       vulnerable: 2, economy: 'alien', audio: 'alien', climbs: false, hops: true,
       cues: { Warn: 'alienWarn', Attack: 'alienAttack', Land: 'robotMove', Impact: 'robotMove', Hurt: 'alienHurt', Down: 'alienDown' } },
     // Laser rangers lead the jungle roster and return as guests at the ruins.
-    'jungle-dark-elf': { stages: ['jungle'], guestStages: ['desert'], guestWeight: [0.2, 0.12], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05,
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
       economy: 'robot', audio: 'alien', climbs: true,
       cues: { Warn: 'ghostWarn', Attack: 'laserFire', Hurt: 'ghostHurt', Down: 'ghostDown' } }
   };
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
-  // Which enemies each stage may field, for every spawn path. Station and
-  // the ruins use the original four (the ruins with the returning elf
-  // rangers as guests); the jungle and CyberCity only their own pair, so a
-  // sheet still loading or failed never brings Station enemies there.
+  // Which enemies each stage may field: the registry in story.js.
   const ORIGINAL_ENEMIES = ['zombie', 'ghost', 'robot', 'alien'];
-  const STAGE_ENEMIES = {
-    station: ORIGINAL_ENEMIES,
-    jungle: ['jungle-dinosaur', 'jungle-dark-elf'],
-    cyber: ['cybercity-thug', 'cybercity-police'],
-    desert: [...ORIGINAL_ENEMIES, 'jungle-dark-elf']
-  };
+  const stageEnemies = stageId => STORY.ENEMIES?.[stageId] || (stageId === 'station' ? ORIGINAL_ENEMIES : []);
   function enemyEligible(stageId, type) {
-    return (STAGE_ENEMIES[stageId] || ORIGINAL_ENEMIES).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
+    return stageEnemies(stageId).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
   }
   const expansionArt = {};
   const expansionManifestURL = new URL('assets/sprites/expansion-enemies/manifest.json', document.baseURI);
@@ -463,13 +455,11 @@
   const expansionFailed = {};
   function warmExpansionArt(stageId) {
     return expansionEntries.then(list => {
-      for (const type of Object.keys(EXPANSION)) {
-        const here = EXPANSION[type].stages.includes(stageId) || EXPANSION[type].guestStages?.includes(stageId);
-        if (here && !list.some(([t]) => t === type)) expansionFailed[type] = true;
+      for (const type of stageEnemies(stageId)) {
+        if (EXPANSION[type] && !list.some(([t]) => t === type)) expansionFailed[type] = true;
       }
       return list;
-    }).then(list => Promise.allSettled(list.filter(([type]) =>
-      EXPANSION[type].stages.includes(stageId) || EXPANSION[type].guestStages?.includes(stageId)).map(([type, entry]) => {
+    }).then(list => Promise.allSettled(list.filter(([type]) => stageEnemies(stageId).includes(type)).map(([type, entry]) => {
       if (expansionRequested[type]) return expansionRequested[type];
       const sheet = loadSpriteImage(new URL(entry.sheet, expansionManifestURL));
       return (expansionRequested[type] = sheet.ready.then(() => {
@@ -2030,7 +2020,8 @@
 
     let checkpointReset = false;
     function checkpointFits(cp) {
-      if (!layout.authored || !storyPlan) return true;
+      // On the generated fallback a checkpoint holds only at an anchor it places (not a mission mark).
+      if (!layout.authored || !storyPlan) return !storyPlan || Boolean(storyPlan.anchors[cp.at]);
       if (cp.layout === `${layout.mission}@${layout.version}`) return true;
       const data = STORY.STAGES[STAGES[stageIndex].id];
       const anchor = storyPlan.anchors[cp.at] || layout.anchors?.[cp.at];
@@ -2146,8 +2137,22 @@
       const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
       const mission = data?.mission && window.SpaceMissions?.[data.mission];
       if (mission) {
-        // The campaign plays the hand-authored mission; Quickplay keeps the
-        // procedural builder below.
+        try { buildMission(stage, data, mission); return; } catch (error) {
+          // Bad mission data at runtime: the stage still plays, on the
+          // established procedural path, from its entry.
+          console.warn(`SPACE COMMANDO: mission ${data.mission} could not be built (${error.message}); using the generated stage.`);
+          layoutFallback = data.mission;
+        }
+      }
+      buildGenerated(stage, data);
+    }
+
+    // The hand-authored campaign mission (Quickplay keeps the generated
+    // path). Every required story anchor must be placed by name, or this
+    // throws rather than moving the story anywhere else.
+    let layoutFallback = null;
+    function buildMission(stage, data, mission) {
+      {
         const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
         layout = window.SpaceStation.buildAuthored(mission, config);
         worldWidth = layout.world.width;
@@ -2160,10 +2165,15 @@
           const room = roomAt(d.x + d.w / 2, d.y + d.h);
           return room?.style === 'open' && !layout.solids.some(o => (o.role === 'cover' || o.role === 'block') && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60);
         }).map(d => ({ ...d, dim: true })) : [];
-        storyPlan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
+        const plan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
+        const missing = Object.keys(data.anchors).filter(id => !data.anchors[id].optional && !plan.anchors[id]);
+        if (missing.length) throw new Error(`required anchors not in the mission: ${missing.join(', ')}`);
+        storyPlan = plan;
         obstacles = [...layout.solids, ...storyPlan.doors.map(door => door.solid)];
-        return;
       }
+    }
+
+    function buildGenerated(stage, data) {
       worldWidth = DEFAULT_WORLD_WIDTH;
       physicsWorld.width = worldWidth;
       layout = window.SpaceStation.build({
@@ -2512,7 +2522,10 @@
     // attempt (including a checkpoint reload) only records what is open.
     function syncDoors(initial = false) {
       const wasClosed = new Set((story.closedDoors || []).map(door => door.id));
-      story.closedDoors = storyPlan.doors.filter(door => !door.until.every(id => story.done.has(id)));
+      // `untilStep`: also shut until that step is complete (the extraction
+      // passage after the uplink, not just the archive's activation).
+      const stepDone = id => { const i = story.data.steps.findIndex(st => st.id === id); return i >= 0 && story.step > i; };
+      story.closedDoors = storyPlan.doors.filter(door => !door.until.every(id => story.done.has(id)) || (door.untilStep && !stepDone(door.untilStep)));
       // Encounter locks (authored) are doors too while they hold.
       const shut = [...story.closedDoors, ...(story.locks || [])];
       obstacles = [...layout.solids, ...shut.map(door => door.solid)];
@@ -2555,12 +2568,12 @@
     function roomSecured(room, step = story?.data.steps[story.step]) {
       if (!room || !layout.authored || !step) return false;
       const def = layout.rooms.find(r => r.id === room);
-      // As with room locks, the lockout lifts after LOCK_MAX_MS from the
+      // As with room locks, the lockout lifts after the room's lock limit from the
       // first spawn, or when the player has nothing left to fight with.
       if (playerOutOfAmmo()) return false;
       return (def?.encounters || []).some((set, i) => {
         const st = set.steps.includes(step.id) && encounterState[`${room}#${i}`];
-        if (st?.startedAt != null && elapsedTime - st.startedAt > LOCK_MAX_MS) return false;
+        if (st?.startedAt != null && elapsedTime - st.startedAt > lockLimit(def, step.id)) return false;
         return st && (st.left > 0 || enemies.some(e => e.encounter === `${room}#${i}`));
       });
     }
@@ -3273,7 +3286,7 @@
       // supplemental spawner) draws from the stage's allowlist, and an
       // expansion enemy only once its sheet has loaded.
       const stageId = STAGES[stageIndex].id;
-      const allowed = STAGE_ENEMIES[stageId] || ORIGINAL_ENEMIES;
+      const allowed = stageEnemies(stageId);
       if (opts?.type && !enemyEligible(stageId, opts.type)) return false;
       const ready = allowed.filter(t => enemyEligible(stageId, t));
       if (!ready.length) return false;
@@ -3283,13 +3296,16 @@
       // from the melee to the ranged member like the original roster. If one
       // sheet failed, the other member fields alone. Station and Desert
       // Temple Ruins keep the original four.
-      const local = ready.filter(t => EXPANSION[t]?.stages.includes(stageId));
+      // With original families on the list, expansion families join them as
+      // guests (the rangers at the ruins); otherwise they are the local pair.
+      const originalsListed = allowed.some(t => !EXPANSION[t]);
+      const local = originalsListed ? [] : ready.filter(t => EXPANSION[t]);
       const melee = local.find(t => ['dash', 'pounce'].includes(EXPANSION[t].kind));
       const shooter = local.find(t => ['projectile', 'laser'].includes(EXPANSION[t].kind));
       // Guests (the returning elf rangers at the ruins) join that stage's
       // original roster with a small weight that grows with the ramp.
-      const guests = ready.filter(t => EXPANSION[t]?.guestStages?.includes(stageId))
-        .map(t => ({ item: t, weight: EXPANSION[t].guestWeight[0] + progress * EXPANSION[t].guestWeight[1] }));
+      const guests = originalsListed ? ready.filter(t => EXPANSION[t])
+        .map(t => ({ item: t, weight: (EXPANSION[t].guestWeight || [0.2, 0.12])[0] + progress * (EXPANSION[t].guestWeight || [0.2, 0.12])[1] })) : [];
       const originals = ORIGINAL_ENEMIES.filter(t => ready.includes(t)).map(t => ({ item: t, weight: typeWeights[t] }));
       const type = opts?.type || (teach ? openingType : (originals.length ? weightedChoice([...originals, ...guests])
         : (melee && shooter ? weightedChoice([
@@ -3502,7 +3518,7 @@
         // appearance waits for their confrontation).
         if (set.after && !story.fired.has(set.after)) return;
         const key = `${room.id}#${i}`;
-        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0 };
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime };
         st.next -= dt * rate;
         if (st.left <= 0 || st.next > 0) return;
         // A budget that can't find a fair entry for 6 s gives up one spawn,
@@ -3536,7 +3552,6 @@
           playEnemyCue(e, 'Warn');
           st.left--;
           st.spawned++;
-          st.startedAt ??= elapsedTime;
           st.next = set.every * (0.85 + Math.random() * 0.3);
           st.stalled = 0;
         } else { st.next = 350; st.stalled += 350; }
@@ -3552,6 +3567,14 @@
     // safety it also opens after LOCK_MAX_MS, or when the player has nothing
     // left to fight with (no rounds in any weapon, no grenades).
     const LOCK_MAX_MS = 100000;
+    // The safety limit grows with the room's own fight: 1.5× its budgets at
+    // their cadence, plus 30 s, and never under LOCK_MAX_MS.
+    function lockLimit(room, stepId) {
+      const step = story.data.steps.find(st => st.id === stepId);
+      const scale = ENCOUNTER_SCALE[SETTINGS.difficulty] || 1;
+      const work = (room?.encounters || []).filter(set => set.steps.includes(stepId)).reduce((sum, set) => sum + set.budget * scale * set.every / (step?.spawnRate || 1), 0);
+      return Math.max(LOCK_MAX_MS, work * 1.5 + 30000);
+    }
     function playerOutOfAmmo() {
       return player.grenades === 0 && WEAPON_KEYS.every(k => !player.ownedWeapons[k] || (player.ammoInClip[k] === 0 && player.reserveAmmo[k] === 0));
     }
@@ -3574,7 +3597,7 @@
         // run where the player is, so a lock behind them would never clear.
         if (ls.state === 'held') ls.outside = inside ? 0 : (ls.outside || 0) + STEP_MS;
         const gone = ls.state === 'held' && ls.outside > 10000;
-        if (ls.state === 'held' && (!busy || gone || elapsedTime - ls.since > LOCK_MAX_MS || playerOutOfAmmo())) {
+        if (ls.state === 'held' && (!busy || gone || elapsedTime - ls.since > lockLimit(lockRoom, stepId) || playerOutOfAmmo())) {
           ls.state = 'done';
           ls.why = !busy ? 'cleared' : gone ? 'left' : (playerOutOfAmmo() ? 'no ammo' : 'timeout');
           ls.at = elapsedTime;
@@ -5481,8 +5504,11 @@
     // keep the parallax behind them and draw only their shade.
     const ROOM_WALL = {
       hangar: '#0c1522', deck: '#101925', duct: '#080d14', hold: '#0d1520', bay: '#0b1420', quarters: '#111924', gantry: '#0e1520', console: '#0d131d',
-      annex: '#0b1610', relay: '#0a1513', alley: '#0c0b18', tunnel: '#07070e', impound: '#0d0f1d', berth: '#0b0e19'
+      annex: '#0b1610', relay: '#0a1513', alley: '#0c0b18', tunnel: '#07070e', impound: '#0d0f1d', berth: '#0b0e19',
+      temple: '#1a1209', gallery: '#1c140a', archive: '#140e07', crypt: '#0e0a05', dig: '#0f0b06'
     };
+    // Foreground struts take the room's material: sandstone in the temple.
+    const ROOM_FG = { temple: '#3a2914', gallery: '#3d2b15', archive: '#33240f', crypt: '#2a1d0e', dig: '#2a1d0e' };
     function drawInteriors(view) {
       for (const room of layout.rooms) {
         const w = room.x1 - room.x0, h = room.y1 - room.y0;
@@ -5547,7 +5573,7 @@
             continue;
           }
           ctx.globalAlpha = covers ? 0.28 : 0.92;
-          ctx.fillStyle = '#16202c';
+          ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
           ctx.fillRect(fx, fy, fw, fh);
           ctx.fillStyle = 'rgba(150,180,205,0.22)';
           ctx.fillRect(fx, fy, 1.2, fh);
