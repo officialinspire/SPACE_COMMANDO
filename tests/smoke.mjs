@@ -232,7 +232,7 @@ const GROUPS = {
     const resume = cp => g.ev(`(() => { const lo = { ...defaultLoadout(), gold: 777 };
       campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'station', seed: 2024, loadout: lo, elapsed: 0, checkpoint: ${cp} } }; saveCampaign(campaign);
       continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
-      return { step: story.step, gold: player.gold, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, saved: loadCampaign().entry.checkpoint, cleared: loadCampaign().cleared, note: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /layout changed/.test(l.text)) }; })()`);
+      return { step: story.step, gold: player.gold, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, saved: loadCampaign().entry.checkpoint, cleared: loadCampaign().cleared, note: statusLog.some(n => n.key === 'resume' && /changed/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /changed/.test(l.text)) }; })()`);
     const lo = `{ ...defaultLoadout(), gold: 555 }`;
     let s = await resume(`{ step: 1, at: 'analyst', done: ['analyst'], fired: ['corridor', 'breach', 'packet'], loadout: ${lo}, elapsed: 0, layout: 'station@1' }`);
     check('station checkpoint: a current-version checkpoint resumes at the analyst', s.step === 1 && s.cp === 'analyst' && s.gold === 555 && !s.note, JSON.stringify(s));
@@ -275,7 +275,7 @@ const GROUPS = {
       const at = id => s.heard.indexOf(id);
       check(`jungle ${label}: order — mast, recorder, the elves, relay power, the reply during the upload, then the hauler`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-heard') && at('relay-heard') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler', JSON.stringify({ replyAt: s.replyAt, step: s.step, heard: s.heard }));
       // The hauler holds its ramp while the gantry's wave is under way.
-      s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
+      s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: statusLog.some(n => n.key === 'exit' && n.critical && /ramp/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
       check(`jungle ${label}: the hauler won't take the player while the gantry is under fire (and says why)`, s.gs === 'play' && s.x < 6440 && s.hint, JSON.stringify(s));
       s = await g.ev(`(() => { quiet(); toExit(); tick(30); return { gs: gameState, end: endKind }; })()`);
       check(`jungle ${label}: boarding the hauler clears the stage`, s.gs === 'gameover' && s.end === 'cleared', JSON.stringify(s));
@@ -721,6 +721,139 @@ const GROUPS = {
       await g.ev(`handleMenuInput({ key: 'Escape' }); leaveStage(); 1`); await wait(150);
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- comms panel, objective and status lanes
+  async comms() {
+    const CH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Every announcement, by region (the game's own log of what it spoke).
+      const REG = { 'story-live': 'story', 'status-live': 'status', 'alert-live': 'alert' };
+      window.__said = { story: [], status: [], alert: [] };
+      const push = announceLog.push.bind(announceLog);
+      announceLog.push = e => { __said[REG[e.region]].push(e.text); return push(e); };
+      window.hudNow = () => (syncStoryHud(), { caption: captionBox.hidden ? null : { kind: captionBox.dataset.kind, channel: captionBox.dataset.channel, mode: captionBox.querySelector('.comms-mode').textContent, speaker: captionBox.querySelector('.caption-speaker').textContent, text: captionBox.querySelector('.caption-text').textContent, art: captionBox.querySelector('.comms-frame').dataset.art, mono: captionBox.querySelector('.comms-monogram').textContent, id: story && story.caption && story.caption.line.id },
+        status: statusBox.hidden ? null : { priority: statusBox.dataset.priority, tag: statusBox.querySelector('.status-tag').textContent, text: statusBox.querySelector('.status-text').textContent },
+        objective: objectiveText.textContent, meta: objectiveMeta.textContent,
+        queue: story ? story.queue.map(l => l.text) : [] });
+      1`;
+    // Real events at once: a spoken line, a locked console's hint and objective progress.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(async () => { campaignAt('desert'); quiet(); use('terminal-a');
+        // The gallery is still held: the other terminal is locked out.
+        encounterState['pillared-gallery#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 };
+        tp('terminal-b'); tick(8);
+        const both = hudNow(); const line0 = story.caption && story.caption.line.id, left0 = story.caption && story.caption.left;
+        // Then the exit: still locked. Its notice replaces the console hint in the status lane, not the line.
+        toExitLocked(); const exit = hudNow(); const line1 = story.caption && story.caption.line.id, left1 = story.caption && story.caption.left;
+        await new Promise(res => setTimeout(res, 0));
+        return { both, exit, line0, line1, left0, left1, said: JSON.parse(JSON.stringify(__said)) }; })()`.replace('toExitLocked();', `{ const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(6); }`));
+      const b = r.both;
+      check('comms + lanes together: the Commando\'s line in the comms panel (Voice, name), the locked terminal as an Alert in the status lane, and "1 of 2" in the objective lane, all visible at once', b.caption && b.caption.id === 'ruins-power' && b.caption.speaker === 'Commando' && b.caption.mode === 'Voice' && b.caption.kind === 'comms' && b.status && b.status.priority === 'critical' && b.status.tag === 'Alert' && /gallery/.test(b.status.text) && /1 of 2/.test(b.meta), JSON.stringify(b));
+      check('exit lockout: the notice goes to the status lane (critical), never into the dialogue queue, and the spoken line keeps playing uninterrupted', r.exit.status && r.exit.status.priority === 'critical' && /archive record/.test(r.exit.status.text) && !r.exit.queue.some(t => /archive record|Rangers/.test(t)) && r.line1 === r.line0 && r.left1 < r.left0 && r.left1 > 0, JSON.stringify({ exit: r.exit, line0: r.line0, line1: r.line1, left0: r.left0, left1: r.left1 }));
+      check('announcements: the line on the dialogue region (with its speaker), the hint and the exit on the alert region, the Use prompt and objective on the status region; no system text in dialogue', r.said.story.some(t => t === 'Commando: One terminal live. One to go.') && r.said.alert.some(t => /gallery/.test(t)) && r.said.alert.some(t => /archive record/.test(t)) && !r.said.story.some(t => /gallery|archive record|Objective|Press E/.test(t)), JSON.stringify(r.said));
+      // Held at the console and bumping the exit for 30 s: each notice is announced once, not every refresh.
+      const rep = await g.ev(`(async () => { await new Promise(res => setTimeout(res, 0)); __said.alert.length = 0; const e = layout.exit;
+        for (let i = 0; i < 30 * 60; i++) { feet((e.x0 + e.x1) / 2 - 16 + (i % 120 < 60 ? 0 : -40), e.y); updateGame(STEP_MS); }
+        tp('terminal-b'); for (let i = 0; i < 30 * 60; i++) { player.vx = 0; updateGame(STEP_MS); }
+        await new Promise(res => setTimeout(res, 0));
+        return { alert: __said.alert.slice(), log: statusLog.filter(n => n.t > 0).slice(-40).map(n => n.key + (n.announced ? '!' : '')) }; })()`);
+      const counts = rep.alert.reduce((m, t) => (m[t] = (m[t] || 0) + 1, m), {});
+      check('no repeated chatter: 30 s against the locked exit and 30 s at the locked console announce each notice at most three times (12 s quiet window), while the lane stays up', Object.values(counts).every(n => n <= 3) && Object.keys(counts).length >= 2, JSON.stringify({ counts, log: rep.log.slice(-8) }));
+      // Countdown: the 30 and 10 marks only, as alerts; the ticking clock stays silent in the objective lane.
+      const t = await g.ev(`(async () => { campaignAt('station'); quiet(); const i = story.data.steps.findIndex(st => st.timer); story.step = i; beginStep(); __said.alert.length = 0; __said.status.length = 0;
+        story.timer = 32000; for (let k = 0; k < 26 * 60; k++) { calm(); updateGame(STEP_MS); }
+        syncStoryHud(); await new Promise(res => setTimeout(res, 0));
+        return { alert: __said.alert.slice(), status: __said.status.filter(x => /second|0:/.test(x)), meta: objectiveMeta.textContent, live: objectiveMeta.getAttribute('aria-live') || objectiveText.getAttribute('aria-live') }; })()`);
+      check('countdown: exactly two alerts (30 and 10 seconds), no per-second announcements; the clock shows in the objective lane', t.alert.join('|') === '30 seconds left.|10 seconds left.' && !t.status.length && /\d:\d\d/.test(t.meta) && !t.live, JSON.stringify(t));
+      // Sector lock: engaging and releasing it are status notices.
+      check('comms lanes: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Old-layout resume: a status notice, never a line; the opening dialogue is not delayed by it.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(async () => { const lo = defaultLoadout();
+        campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: { stage: 'desert', seed: 2024, loadout: lo, elapsed: 0, checkpoint: { step: 2, at: 'no-such-anchor', done: ['terminal-a', 'terminal-b', 'archive'], fired: [], loadout: lo, elapsed: 0, layout: 'desert@0' } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+        const now = hudNow(); tick(2); const after = hudNow();
+        await new Promise(res => setTimeout(res, 0));
+        return { now, after, step: story.step, said: JSON.parse(JSON.stringify(__said)) }; })()`);
+      check('old-layout resume: the notice is in the status lane (Status, info), not the dialogue queue or panel; resumed from the entry', r.step === 0 && r.now.status && r.now.status.priority === 'info' && r.now.status.tag === 'Status' && /ruins changed/.test(r.now.status.text) && !r.now.queue.some(t => /changed/.test(t)) && !(r.after.caption && /changed/.test(r.after.caption.text)) && r.said.status.some(t => /ruins changed/.test(t)) && !r.said.story.some(t => /changed/.test(t)), JSON.stringify(r));
+      await g.close();
+    }
+    // Missing portrait art: the frame keeps its size and shows initials; the name, channel and line stay.
+    {
+      const sizes = {};
+      for (const blocked of [false, true]) {
+        const g = await page({ films: false, block: blocked ? ['**/assets/story/portrait-*'] : [] });
+        await g.ev(HELPERS); await g.ev(CH);
+        await g.ev(`campaignAt('jungle'); quiet(); story.queue = []; say(['elf-kneel']); tick(2); 1`);
+        await wait(500);
+        const r = await g.ev(`(() => { tick(1); const f = captionBox.querySelector('.comms-frame').getBoundingClientRect(); const c = captionBox.getBoundingClientRect(); return { ...hudNow().caption, frame: [Math.round(f.width), Math.round(f.height)], box: Math.round(c.height), img: !captionBox.querySelector('.caption-portrait').hidden, said: __said.story.slice(-1)[0] }; })()`);
+        sizes[blocked ? 'missing' : 'loaded'] = r;
+        await g.close();
+      }
+      const { loaded: a, missing: m } = sizes;
+      check('missing portrait: speaker identity survives (name, Voice, initials "DE" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'DE' && m.speaker === 'Dark Elf Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Dark Elf Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
+    }
+    // Channels and the narrator: words, not only colour.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(() => { campaignAt('station'); const out = {};
+        for (const id of ['dock-orders', 'packet-heard', 'analyst-log', 'recorder-log', 'elf-kneel']) { fillCaption(captionBox, lineFor(id)); out[id] = captionBox.dataset.channel + ':' + captionBox.querySelector('.comms-mode').textContent; }
+        fillCaption(captionBox, lineFor('Somewhere above, the relay keeps blinking.')); captionBox.hidden = false;
+        const frame = getComputedStyle(captionBox.querySelector('.comms-frame')).display, head = getComputedStyle(captionBox.querySelector('.comms-head')).display, style = getComputedStyle(captionBox.querySelector('.caption-text')).fontStyle;
+        out.narration = { kind: captionBox.dataset.kind, frame, head, style }; return out; })()`);
+      const rm = await g.ev(`(() => { SETTINGS.effects = 'reduced'; syncStoryHud(); captionBox.hidden = false; story.queue = []; say(['dock-orders']); story.caption = null; updateCaptions(0); showStatus('rm', 'Reduced motion check.', { critical: true }); return { status: statusBox.getAnimations().length, caption: captionBox.getAnimations().length, reduced: storyHud.classList.contains('reduce-motion') }; })()`);
+      check('reduced motion: comms and status appear without animation', rm.reduced && rm.status === 0 && rm.caption === 0, JSON.stringify(rm));
+      check('channel words: Fleet Commander Radio, unknown signal Signal, the Analyst\'s log and the recorder Playback, the Priestess Voice; the narrator has no frame or name and reads italic', r['dock-orders'] === 'radio:Radio' && r['packet-heard'] === 'signal:Signal' && r['analyst-log'] === 'log:Playback' && r['recorder-log'] === 'log:Playback' && r['elf-kneel'] === 'voice:Voice' && r.narration.kind === 'narration' && r.narration.frame === 'none' && r.narration.head === 'none' && r.narration.style === 'italic', JSON.stringify(r));
+      // Skip replays the scene's essential lines once each, through the comms panel with their speakers.
+      const s = await g.ev(`(() => { campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); calm();
+        const id = scene ? scene.id : null; const ess = STORY.SCENES[id].essential || []; closeScene(true); closeScene(true);
+        const shown = []; for (let i = 0; i < 60 * 40 && (story.caption || story.queue.length); i++) { calm(); updateGame(STEP_MS); if (story.caption && shown[shown.length - 1] !== story.caption.line.id) shown.push(story.caption.line.id); }
+        return { id, ess, shown, speakers: ess.map(e => STORY.SPEAKERS[STORY.LINES[e].speaker].label) }; })()`);
+      check('scene Skip: each essential line plays once as a comms caption (with its speaker), even after a second Skip', s.ess.length > 0 && s.ess.every(e => s.shown.filter(x => x === e).length === 1) && s.speakers.every(Boolean), JSON.stringify(s));
+      await g.close();
+    }
+    // Layout: worst caption, longest speaker name, longest status and the objective with progress, all at once,
+    // at 320×568, 390×844, 568×320 and desktop: nothing clipped or off screen, no overlaps with each other,
+    // the touch controls or the player.
+    for (const [label, opts] of [['320×568', { device: 'iPhone SE', viewport: { width: 320, height: 568 } }], ['390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['568×320', { device: 'iPhone SE', viewport: { width: 568, height: 320 } }], ['desktop', {}]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS); await g.ev(CH);
+      await g.ev(`(() => { campaignAt('desert'); quiet(); use('terminal-a'); story.queue = []; story.caption = null; tp('terminal-b'); tick(2); story.queue = [];
+        const lines = Object.entries(STORY.LINES).sort((a, b) => b[1].text.length - a[1].text.length);
+        const longName = Object.entries(STORY.SPEAKERS).sort((a, b) => b[1].label.length - a[1].label.length)[0][0];
+        story.queue.push({ ...lineFor(lines[0][0]), speaker: longName, signature: 'PKT-06 · 1.4 kHz carrier', id: 'worst' });
+        const hints = [...Object.values(STORY.STAGES).flatMap(st => Object.values(st.anchors).map(a => a.clearHint || '')), ...Object.values(STORY.STAGES).map(st => st.exitLocked || ''), ...Object.values(STORY.STAGES).map(st => st.layoutChanged || '')].sort((a, b) => b.length - a.length);
+        showStatus('worst', hints[0], { critical: true, ms: 60000 });
+        tick(2); return 1; })()`);
+      await wait(400);
+      const r = await g.ev(`(() => { tick(1); const vw = innerWidth, vh = innerHeight; const rect = el => { const b = el.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; };
+        const els = { caption: captionBox, status: statusBox, objective: objectivePanel };
+        const boxes = {}, clip = [], off = [];
+        for (const [k, el] of Object.entries(els)) { if (el.hidden) { off.push(k + ' hidden'); continue; } boxes[k] = rect(el);
+          for (const c of [el, ...el.querySelectorAll('*')]) if (c.getClientRects().length && (c.scrollHeight > c.clientHeight + 1 && getComputedStyle(c).overflow !== 'visible' || c.scrollWidth > c.clientWidth + 1 && c.clientWidth)) { if (c.tagName !== 'IMG' && !c.classList.contains('comms-frame')) clip.push(k + ':' + c.className); }
+          const b = boxes[k]; if (b.l < -0.5 || b.t < -0.5 || b.r > vw + 0.5 || b.b > vh + 0.5) off.push(k); }
+        const hit = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+        const overlaps = [];
+        const ks = Object.keys(boxes); for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) if (hit(boxes[ks[i]], boxes[ks[j]])) overlaps.push(ks[i] + '/' + ks[j]);
+        const controls = document.getElementById('mobile-controls').hidden ? [] : [...document.querySelectorAll('#mobile-controls .control-btn, #mobile-controls .stick')].filter(el => el.getClientRects().length && !el.closest('[hidden]')).map(el => ({ name: el.id || el.className, ...rect(el) }));
+        for (const c of controls) for (const k of ks) if (hit(c, boxes[k])) overlaps.push(k + '/' + c.name);
+        const cb = canvas.getBoundingClientRect(), sx = cb.width / width, z = CAMERA.zoom;
+        const pl = { l: cb.left + (player.x - camera.x) * z * sx, t: cb.top + (player.y - camera.y) * z * sx, r: cb.left + (player.x + player.width - camera.x) * z * sx, b: cb.top + (player.y + player.height - camera.y) * z * sx };
+        for (const k of ks) if (hit(pl, boxes[k])) overlaps.push(k + '/player');
+        return { boxes, clip, off, overlaps, controls: controls.length, cap: hudNow().caption, meta: objectiveMeta.textContent }; })()`);
+      check(`comms layout ${label}: worst caption + longest speaker name + longest alert + objective progress all on screen, unclipped, apart from each other, the touch controls and the player`, !r.clip.length && !r.off.length && !r.overlaps.length && r.cap && r.cap.id === 'worst' && /1 of 2/.test(r.meta) && (label === 'desktop' || r.controls > 0), JSON.stringify(r));
+      check(`comms layout ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
       await g.close();
     }
   },

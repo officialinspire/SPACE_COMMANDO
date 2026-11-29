@@ -32,17 +32,26 @@
         <p id="hud-readout" class="visually-hidden"></p>
         <p id="hud-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
         <div id="story-hud" class="story-hud" hidden>
-          <div class="story-objective">
-            <p class="objective-label">Objective</p>
-            <p id="story-objective-text" aria-live="polite"></p>
-            <p id="story-objective-meta" class="objective-meta"></p>
-            <div class="objective-progress" hidden><span></span></div>
+          <!-- Lanes: the objective (with progress and the Use prompt) and,
+               under it, short system status. Dialogue never goes here. -->
+          <div class="story-lanes">
+            <div class="story-objective">
+              <p class="objective-label">Objective</p>
+              <p id="story-objective-text"></p>
+              <p id="story-objective-meta" class="objective-meta"></p>
+              <div class="objective-progress" hidden><span></span></div>
+            </div>
+            <p id="story-status" class="story-status" data-priority="info" hidden><span class="status-tag"></span> <span class="status-text"></span></p>
           </div>
-          <div id="story-caption" class="story-caption" hidden>
-            <img class="caption-portrait" alt="" hidden>
-            <p><strong class="caption-speaker"></strong> <span class="caption-text"></span></p>
+          <!-- Comms: one speaking character (or the narrator) at a time. -->
+          <div id="story-caption" class="story-caption" data-kind="comms" hidden>
+            <div class="comms-frame" aria-hidden="true"><img class="caption-portrait" alt="" hidden><span class="comms-monogram"></span></div>
+            <p><span class="comms-head"><span class="comms-mode"></span> <strong class="caption-speaker"></strong></span> <span class="caption-text"></span></p>
           </div>
+          <!-- Announcements: dialogue, status, and critical alerts each have one region. -->
           <p id="story-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
+          <p id="status-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
+          <p id="alert-live" class="visually-hidden" aria-live="assertive" aria-atomic="true"></p>
         </div>
       </div>
       <div id="game-menu" class="menu-layer" hidden></div>

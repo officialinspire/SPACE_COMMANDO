@@ -2083,7 +2083,8 @@
       setupStory(sessionEntry.checkpoint, withFilm);
       if (checkpointReset && story) {
         checkpointReset = false;
-        story.queue.unshift({ speaker: 'narration', text: STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.' });
+        // A system notice, not a line: it goes to the status lane.
+        showStatus('resume', STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.', { ms: 7000 });
       }
       if (withFilm) openFilm(id, openStageOpening);
     }
@@ -2213,6 +2214,7 @@
       runComplete = kind === 'complete';
       if (kind !== 'dead') endReason = '';
       closeCaption();
+      clearStatus();
       stopStorySfx();
       const endData = playMode === 'campaign' ? STORY.STAGES[STAGES[stageIndex].id] : null;
       if (kind === 'cleared' && endData?.clearSfx) storySfx(endData.clearSfx);
@@ -2423,6 +2425,10 @@
     const objectiveBar = storyHud.querySelector('.objective-progress');
     const captionBox = document.getElementById('story-caption');
     const liveRegion = document.getElementById('story-live');
+    const storyLanes = storyHud.querySelector('.story-lanes');
+    const statusBox = document.getElementById('story-status');
+    const statusLive = document.getElementById('status-live');
+    const alertLive = document.getElementById('alert-live');
     const interactButton = document.getElementById('interact-btn');
     const gameContainer = document.getElementById('game-container');
     const sceneLayer = document.getElementById('story-scene');
@@ -2439,9 +2445,68 @@
       apply(value);
     }
 
-    function announce(text) {
+    // Three announcement paths, one message each: dialogue (spoken lines
+    // only), status (polite system notices) and alerts (critical prompts).
+    // Two messages for one region in quick succession (a resume notice and
+    // the objective on the same frame) are joined, so neither is lost.
+    const announceLog = [];
+    const spokenAt = new Map();
+    function speak(region, text) {
+      const now = performance.now();
+      const last = spokenAt.get(region);
+      const joined = last && now - last.at < 400 && last.text !== text ? `${last.text} ${text}` : text;
+      spokenAt.set(region, { at: now, text: joined });
       // A repeated message still re-announces.
-      liveRegion.textContent = liveRegion.textContent === text ? `${text}​` : text;
+      region.textContent = region.textContent === joined ? `${joined}​` : joined;
+      announceLog.push({ region: region.id, text, t: Math.round(elapsedTime) });
+      if (announceLog.length > 300) announceLog.shift();
+    }
+    function announce(text) { speak(liveRegion, text); }
+    function announceStatus(text, critical = false) { speak(critical ? alertLive : statusLive, text); }
+
+    // ---- Status lane: exit lockouts, locked consoles, sector locks, resume
+    // notices, countdown marks. Never in the dialogue queue, so it can't
+    // delay, cut or pose as a speaking line. One slot: a critical notice
+    // replaces anything; an info notice waits behind a critical one. The
+    // same notice refreshed while visible (an exit bumped again) extends it
+    // silently; a key is announced at most once per `quiet` window.
+    const statusState = { current: null, pending: null, said: new Map() };
+    const statusLog = [];
+    function showStatus(key, text, { critical = false, ms = 4500, quiet = 12000 } = {}) {
+      const cur = statusState.current;
+      if (cur && cur.key === key && cur.text === text) { cur.left = Math.max(cur.left, ms); return; }
+      const note = { key, text, critical, left: ms };
+      if (cur && cur.critical && !critical && cur.key !== key) { statusState.pending = note; return; }
+      statusState.current = note;
+      statusBox.dataset.priority = critical ? 'critical' : 'info';
+      statusBox.querySelector('.status-tag').textContent = critical ? 'Alert' : 'Status';
+      statusBox.querySelector('.status-text').textContent = text;
+      statusBox.hidden = false;
+      statusBox.classList.remove('enter');
+      void statusBox.offsetWidth;
+      statusBox.classList.add('enter');
+      const last = statusState.said.get(key);
+      const fresh = !last || last.text !== text || elapsedTime - last.at > quiet;
+      if (fresh) { statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical); }
+      statusLog.push({ key, text, critical, announced: fresh, t: Math.round(elapsedTime) });
+      if (statusLog.length > 200) statusLog.shift();
+    }
+    // Ages with simulation time, like captions: pause and menus hold it.
+    function updateStatus(dt) {
+      const cur = statusState.current;
+      if (!cur) return;
+      cur.left -= dt;
+      if (cur.left > 0) return;
+      statusState.current = null;
+      statusBox.hidden = true;
+      const next = statusState.pending;
+      statusState.pending = null;
+      if (next) showStatus(next.key, next.text, { critical: next.critical, ms: next.left });
+    }
+    function clearStatus() {
+      statusState.current = statusState.pending = null;
+      statusState.said.clear();
+      statusBox.hidden = true;
     }
 
     function lineFor(id) {
@@ -2454,14 +2519,41 @@
       return Math.max(line.hold || 2600, Math.min(6000, 1400 + line.text.length * 46));
     }
 
+    // How a line is carried, as a word, not only a colour: an open radio
+    // channel, a recording or archive playback, an unidentified signal, a
+    // voice in the room, or the narrator (no speaker at all).
+    function lineChannel(line) {
+      const speaker = STORY.SPEAKERS[line.speaker];
+      if (!speaker || !speaker.label) return 'narration';
+      if (speaker.radio) return 'radio';
+      // An unidentified voice is a signal; a known one on a recording is playback.
+      if (speaker.faction === 'signal' && !speaker.portrait) return 'signal';
+      if (speaker.sfx || line.signature) return 'log';
+      return 'voice';
+    }
+    const CHANNEL_LABEL = { radio: 'Radio', log: 'Playback', signal: 'Signal', voice: 'Voice', narration: '' };
+    // A portrait's frame keeps its size whether the art loads or not; a
+    // missing or failed portrait shows the speaker's initials instead.
+    const monogram = label => label.split('·')[0].split(/\s+/).filter(w => /^[A-Za-z]/.test(w)).slice(0, 2).map(w => w[0].toUpperCase()).join('');
     function fillCaption(box, line) {
       const speaker = STORY.SPEAKERS[line.speaker] || { label: '' };
       const portrait = box.querySelector('.caption-portrait');
+      const frame = box.querySelector('.comms-frame');
+      const channel = lineChannel(line);
+      const showArt = art => { if (frame) frame.dataset.art = art ? 'portrait' : 'monogram'; };
       if (speaker.portrait) {
-        portrait.onerror = () => { portrait.hidden = true; };
-        portrait.src = `assets/story/portrait-${speaker.portrait}.webp`;
+        const src = `assets/story/portrait-${speaker.portrait}.webp`;
+        portrait.onerror = () => { if (portrait.dataset.src === src) { portrait.hidden = true; showArt(false); } };
+        portrait.dataset.src = src;
+        portrait.src = src;
         portrait.hidden = false;
-      } else portrait.hidden = true;
+        showArt(true);
+      } else { portrait.hidden = true; portrait.removeAttribute('data-src'); showArt(false); }
+      if (frame) frame.querySelector('.comms-monogram').textContent = monogram(speaker.label || '');
+      box.dataset.kind = channel === 'narration' ? 'narration' : 'comms';
+      box.dataset.channel = channel;
+      const mode = box.querySelector('.comms-mode');
+      if (mode) mode.textContent = CHANNEL_LABEL[channel];
       box.querySelector('.caption-speaker').textContent = speaker.label;
       box.querySelector('.caption-text').textContent = line.text;
       // Each side has its own speaker colour and edge.
@@ -2579,6 +2671,7 @@
     function setupStory(checkpoint, deferOpening = false) {
       const data = playMode === 'campaign' && storyPlan ? STORY.STAGES[STAGES[stageIndex].id] : null;
       closeCaption();
+      clearStatus();
       hudCache.clear();
       if (!data) {
         story = null;
@@ -2728,12 +2821,14 @@
       }
       story.near = activeAnchors().find(id => anchorInRange(storyPlan.anchors[id])) || null;
       // At a locked-out anchor: say why, now and then.
-      const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
-      if (lockedOut && elapsedTime - (story.securedHintAt ?? -Infinity) > 5000) {
-        story.securedHintAt = elapsedTime;
-        announce(data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.');
+      // (Not one already used; each console keeps its own 5 s rhythm.)
+      const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => !story.done.has(id) && anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
+      if (lockedOut && (story.securedHint?.id !== lockedOut || elapsedTime - story.securedHint.at > 5000)) {
+        story.securedHint = { id: lockedOut, at: elapsedTime };
+        showStatus('locked:' + lockedOut, data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.', { critical: true, ms: 5200 });
       }
-      if (story.near && story.announcedNear !== story.near) announce(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
+      // The Use prompt is shown in the objective lane; it is announced there too.
+      if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
       if (interactTap && story.near) {
         interact(story.near);
@@ -2756,7 +2851,7 @@
         for (const mark of [30, 10]) {
           if (left <= mark && !story.warned.has(mark)) {
             story.warned.add(mark);
-            announce(`${mark} seconds left.`);
+            showStatus('timer', `${mark} seconds left.`, { critical: true, ms: 3200 });
           }
         }
         for (const cue of step.timerSfx || []) {
@@ -2831,7 +2926,7 @@
       if (elapsedTime - story.exitHintAt > 4500) {
         story.exitHintAt = elapsedTime;
         const reach = story.data.steps[story.step]?.type === 'reach';
-        story.queue.unshift({ speaker: 'narration', text: reach && layout.exit?.clearHint ? layout.exit.clearHint : story.data.exitLocked });
+        showStatus('exit', reach && layout.exit?.clearHint ? layout.exit.clearHint : story.data.exitLocked, { critical: true });
       }
     }
 
@@ -2852,13 +2947,20 @@
       // When the objective panel covers the top of the playfield (it sits
       // above it in portrait), the camera keeps the player's head below it.
       const canvasBox = canvas.getBoundingClientRect();
-      const panelBox = objectivePanel.getBoundingClientRect();
-      const panelBottom = (panelBox.bottom - canvasBox.top) * height / canvasBox.height;
-      screenBandPx = panelBox.top >= canvasBox.top && panelBottom > band ? Math.min(height * 0.4, panelBottom) : band;
+      // The status lane counts too while it shows (under the objective in
+      // landscape, at the top of the playfield in portrait).
+      let covered = band;
+      for (const el of [objectivePanel, statusBox]) {
+        if (el.hidden) continue;
+        const box = el.getBoundingClientRect();
+        const bottom = (box.bottom - canvasBox.top) * height / canvasBox.height;
+        if (box.top >= canvasBox.top - 1 && bottom > covered) covered = bottom;
+      }
+      screenBandPx = Math.min(height * 0.4, covered);
       setCached('label', ff ? 'FIREFIGHT' : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
       if (ff) { syncFirefightHud(); return; }
       const step = story.data.steps[story.step];
-      setCached('objective', step?.text || '', v => { objectiveText.textContent = v; });
+      setCached('objective', step?.text || '', v => { objectiveText.textContent = v; if (v) announceStatus(`Objective: ${v}`); });
       const parts = [];
       let urgent = false;
       if (story.timer !== null) {
@@ -3857,7 +3959,7 @@
       run.failSince = null;
       const text = wave.final ? `Final wave · ${wave.label}` : `Wave ${run.wave + 1} · ${wave.label}`;
       stageBanner = { text, at: performance.now() };
-      announce(`${text}. ${wave.list.length} hostiles.`);
+      announceStatus(`${text}. ${wave.list.length} hostiles.`);
       if (wave.final) storySfx([['station-alarm', 0]]);
     }
 
@@ -3876,7 +3978,7 @@
       const [rx, ry] = layout.arena.mission.recovery[0];
       if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
       addFloatingText(player.x + player.width / 2, player.y - 10, 'RESTOCK', '#8adddf');
-      announce(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
+      announceStatus(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
     }
 
     function loadFirefightBests() {
@@ -4030,8 +4132,11 @@
       const before = story.locks.map(l => l.id).join();
       if (before === want.map(l => l.id).join()) return;
       const released = story.locks.length > want.length;
+      const engaged = want.find(l => !story.locks.some(o => o.id === l.id));
       story.locks = want;
       syncDoors(true);
+      if (engaged) showStatus('lock', `${engaged.label}. Clear the room to open the doors.`, { critical: true, ms: 4500 });
+      else if (released && !want.length) showStatus('lock', 'Sector clear. Doors open.', { ms: 3000 });
       if (released && !want.length) {
         storySfx(STORY.DOOR_SFX);
         addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
@@ -5199,6 +5304,7 @@
           return;
         }
       }
+      updateStatus(dt);
       if (story) {
         updateStory(dt, interactTap);
         if (gameState !== 'play') return;

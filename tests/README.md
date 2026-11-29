@@ -294,6 +294,14 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
+- **Comms panel, objective and status lanes (`--only=comms`):**
+  - **Layers together:** real Ruins events show at once. The Commando's progress line is in the comms panel, the locked console's hint is an Alert in the status lane, and "1 of 2" is in the objective lane.
+  - **System notices stay out of dialogue:** the exit lockout and the old-layout resume notice go to the status lane only. They never enter `story.queue` or the comms panel, and the line already playing isn't delayed or cut.
+  - **Announcements:** each notice uses its own region (dialogue, status or alert). Thirty seconds at a locked exit or console announce each notice at most three times (a 12 s quiet window). The countdown gives exactly two alerts, at 30 s and 10 s, and none per second.
+  - **Speaker identity without art:** with portraits blocked, the frame keeps its size and shows initials. The name, the channel word and the panel height are unchanged, and the line is announced with the name.
+  - **Channel and narrator treatment:** each line carries a channel word (Radio, Signal, Playback, Voice). Narrator lines get a frameless italic treatment. The panel and lanes appear without animation under reduced motion.
+  - **Skip:** each essential line plays once as a comms caption, even after a second Skip.
+  - **Layout at 320×568, 390×844, 568×320 and desktop:** the longest line under the longest speaker name, the longest alert and the objective with progress, all at once. Nothing is clipped or off screen, and nothing overlaps another layer, the touch controls or the player.
 - **Menu cues, loading status and title motion (`--only=polish`):**
   - **Cues:** the four synthesized recipes (tick, confirm, back, denied) are rendered offline. Each is under 0.25 s and distinct, pitched high to low in that order.
   - **Cue triggers:** keyboard arrows tick only when the selection moves, Enter confirms, Escape goes back, and a changed setting ticks. Hover and focus moved by a re-render are silent. A click or tap confirms once, and the touch Menu button ticks once. Locked FIREFIGHT and Quickplay sound denied.
