@@ -73,7 +73,7 @@ const HELPERS = `
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
   window.use = id => { tp(id); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); };
-  window.toExit = () => { player.x = worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, 'ArrowRight'); };
+  window.toExit = () => { const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
   window.drive = () => { const seen = { timers: [], scenes: [], steps: [] }; let guard = 0;
     while (gameState === 'play' && guard++ < 40) {
@@ -189,6 +189,57 @@ const GROUPS = {
     check('Quickplay: straight into play, no film or story', s.gs === 'play' && s.mode === 'quickplay' && !s.story && !s.film, JSON.stringify(s));
     check('Quickplay clear leaves the saved campaign unchanged', (await g.ev(`localStorage.getItem(SAVE_KEY)`)) === saved && (await g.ev(`endKind`)) === 'quickplay');
     check('campaign: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
+  // --------------------------------------- the authored Station mission
+  async station() {
+    for (const [label, opts] of [['desktop', {}], ['phone', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS);
+      await g.ev(`window.__frozen = true;
+        window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+        window.drain = () => { for (let i = 0; i < 60 * 90 && (story.caption || story.queue.length) && gameState === 'play'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); } };
+        window.shut = () => [...story.closedDoors.map(d => d.id), ...story.locks.map(l => l.id)];
+        window.blocks = id => { const d = storyPlan.doors.find(x => x.id === id); return obstacles.includes(d.solid); };
+        campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (scene) closeScene(true); calm(); 1`);
+      let s = await g.ev(`({ authored: layout.authored, mission: layout.mission, width: worldWidth, phys: physicsWorld.width, rooms: layout.rooms.length, named: storyPlan.named, start: [player.x, player.y + player.height] })`);
+      check(`station ${label}: the campaign plays the authored mission (named anchors, its own world width)`, s.authored && s.mission === 'station' && s.named && s.width === 6200 && s.phys === 6200 && s.rooms >= 10, JSON.stringify(s));
+      // Gates: the observation lockdown and the service shortcut are shut, and solid, at the start.
+      s = await g.ev(`({ shut: shut(), bay: blocks('bay-lock'), gate: blocks('dock-seal') })`);
+      check(`station ${label}: bay lockdown and service shortcut start shut, as solids`, s.shut.includes('bay-lock') && s.shut.includes('dock-seal') && s.bay && s.gate, JSON.stringify(s));
+      // Captions in story order through the zones: corridor, breach (Packet Six heard), packet, then the analyst.
+      await g.ev(`feet(640, 528); tick(3); drain(); feet(940, 528); tick(3); drain(); feet(3040, 528); tick(3); drain(); use('analyst'); drain(); 1`);
+      s = await g.ev(`({ heard: [...story.heard], step: story.data.steps[story.step].id, shut: shut(), bay: blocks('bay-lock'), gate: blocks('dock-seal') })`);
+      const at = id => s.heard.indexOf(id);
+      check(`station ${label}: captions in order (corridor → breach → Packet Six → the knock → the analyst and her pocket)`, at('corridor-tomb') >= 0 && at('corridor-tomb') < at('breach-hold') && at('breach-hold') < at('packet-heard') && at('packet-heard') < at('packet-knock') && at('packet-knock') < at('analyst-found') && at('analyst-found') < at('analyst-pocket'), s.heard.join(' '));
+      check(`station ${label}: the analyst opens the bay lockdown (the bay's own encounter lock may hold it meanwhile); the shortcut stays shut`, s.step === 'scuttle' && !s.shut.includes('bay-lock') && !s.bay && s.shut.includes('dock-seal') && s.gate, JSON.stringify(s));
+      await g.ev(`enemies = []; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; syncDoors(true); use('scuttle'); drain(); 1`);
+      s = await g.ev(`({ heard: [...story.heard], step: story.data.steps[story.step].id, timer: story.timer, shut: shut(), gate: blocks('dock-seal') })`);
+      check(`station ${label}: the pocket beat comes before arming; arming opens the service shortcut and starts the 75 s countdown`, s.heard.indexOf('analyst-pocket') < s.heard.indexOf('scuttle-arm') && s.step === 'escape' && !s.shut.includes('dock-seal') && !s.gate && s.timer > 60000 && s.timer <= 75000, JSON.stringify({ ...s, heard: s.heard.slice(-4) }));
+      // Extraction: walk into the shuttle hatch at the left end.
+      s = await g.ev(`(() => { toExit(); tick(30); return { gs: gameState, end: endKind, cleared: campaign.cleared.includes('station') }; })()`);
+      check(`station ${label}: extraction at the shuttle clears the stage`, s.gs === 'gameover' && s.end === 'cleared' && s.cleared, JSON.stringify(s));
+      check(`station ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Checkpoints across layout versions.
+    const g = await page({ films: false });
+    await g.ev(HELPERS);
+    let q = await g.ev(`(() => { campaign.unlocked = ['station']; startStage('quickplay', 'station', 2024, defaultLoadout()); const r = { authored: !!layout.authored, width: worldWidth, story: !!story }; leaveStage(); return r; })()`);
+    check('station Quickplay: still the procedural builder (5000 wide, no story)', !q.authored && q.width === 5000 && !q.story, JSON.stringify(q));
+    const resume = cp => g.ev(`(() => { const lo = { ...defaultLoadout(), gold: 777 };
+      campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'station', seed: 2024, loadout: lo, elapsed: 0, checkpoint: ${cp} } }; saveCampaign(campaign);
+      continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+      return { step: story.step, gold: player.gold, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, saved: loadCampaign().entry.checkpoint, cleared: loadCampaign().cleared, note: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /layout changed/.test(l.text)) }; })()`);
+    const lo = `{ ...defaultLoadout(), gold: 555 }`;
+    let s = await resume(`{ step: 1, at: 'analyst', done: ['analyst'], fired: ['corridor', 'breach', 'packet'], loadout: ${lo}, elapsed: 0, layout: 'station@1' }`);
+    check('station checkpoint: a current-version checkpoint resumes at the analyst', s.step === 1 && s.cp === 'analyst' && s.gold === 555 && !s.note, JSON.stringify(s));
+    s = await resume(`{ step: 1, at: 'analyst', done: ['analyst'], fired: [], loadout: ${lo}, elapsed: 0 }`);
+    check('station checkpoint: an untagged older checkpoint whose anchor and state still hold is kept', s.step === 1 && s.cp === 'analyst' && s.gold === 555, JSON.stringify(s));
+    s = await resume(`{ step: 1, at: 'drive', done: ['drive'], fired: [], loadout: ${lo}, elapsed: 0, layout: 'station@0' }`);
+    check('station checkpoint: an older checkpoint that no longer fits resumes the mission from its entry, with its loadout and earlier clears', s.step === 0 && s.cp === null && s.saved === null && s.gold === 555 && s.cleared.includes('station') && s.note && s.x < 400, JSON.stringify(s));
+    check('station checkpoint: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
   },
 

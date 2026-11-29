@@ -7,8 +7,9 @@ and `/SPACE_COMMANDO/` (as on GitHub Pages).
 | File | What it is | Needs |
 | --- | --- | --- |
 | `serve.mjs` | Static server mounting the repo at `/` and `/SPACE_COMMANDO/`, with Range support for media | Node 18+ |
-| `node-checks.mjs` | Manifests and image bounds, story data cross-references, media files, layouts and story anchors over edge and random seeds | Node 18+ |
+| `node-checks.mjs` | Manifests and image bounds, story data cross-references, media files, layouts and story anchors over edge and random seeds, and the authored campaign missions | Node 18+ |
 | `smoke.mjs` | Browser suite: entry paths, story, Armory, saves, keyboard, touch, asset failures, pause, optional throttled perf | Node 18+, Playwright + Chromium |
+| `playthrough.mjs` | A bot that plays the authored Station campaign from the normal entry point (splash, intro, Star Map, Continue, film and docking scene skipped) to extraction, and reports segment times | Node 18+, Playwright + Chromium |
 
 ## Run
 
@@ -36,6 +37,14 @@ node tests/smoke.mjs --only=touch,saves
 node tests/serve.mjs 8080
 ```
 
+```bash
+node tests/playthrough.mjs --route=crawlway,catwalk
+```
+
+```bash
+node tests/playthrough.mjs --route=crawlway --phone --difficulty=hard
+```
+
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
 - `smoke.mjs` takes about 80 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
@@ -43,6 +52,34 @@ node tests/serve.mjs 8080
 Both scripts exit non-zero on any failure. `smoke.mjs` starts its own server on a free port.
 
 The browser suite changes nothing on disk. It adds one test hook to the copy of `index.js` it serves to the browser, exposing the game's scope as `window.__ev` so it can set up states and read results.
+
+- `playthrough.mjs` takes about 2 minutes for the two routes. Add `--debug` for the bot's room trail and the final encounter state.
+
+## Authored missions (node checks)
+
+For each stage with a `mission` in story.js, the node checks build the mission from missions.js with full validation and check:
+
+- start → exit route, ladders, headroom, no softlocks, and every room, anchor and encounter entry reachable;
+- every story anchor placed by name and reachable in its phase;
+- each door's solid filling its connector;
+- each story door blocking when shut and reaching when open, with the Station service shortcut shorter open than shut;
+- each room's encounter locks sealing the way on;
+- each branch alone reaching the rejoin room, and both branch entrances shut making it unreachable;
+- an idealized escape run from the console against the countdown, which must use under half of it.
+
+## Station playthrough times
+
+The estimated budget for an active first clear on Normal is about 15 minutes (12–18 is the playtest target). It splits into 3 minutes of ingress (collar, quarantine deck, either branch), 4 of investigation (the observation bay, analyst and lockdown), 5 of engineering (gantry to the upper console) and 3 of extraction (the 75 s countdown included).
+
+Measured with `playthrough.mjs` on Normal (seed and spawns vary per run):
+
+| Route | Entry | Ingress | Investigation | Engineering | Extraction | Total | Escape left |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Crawlway | desktop 1280×720 | 1:08 | 0:32 | 0:30 | 0:33 | 2:43 | 0:42 of 1:15 |
+| Crawlway | phone 844×390 | 1:07 | 0:33 | 0:28 | 0:34 | 2:42 | 0:41 of 1:15 |
+| Catwalk | desktop 1280×720 | 2:25 | 0:31 | 0:29 | 0:33 | 3:59 | 0:42 of 1:15 |
+
+These are bot times: a lower bound, not a forecast of human play. The bot knows the route, never explores the crew quarters or reads a caption, aims instantly, and takes almost no damage. The idealized escape from the node checks is 33 s. The bot used 33–34 s, which leaves a margin of about 40 s for touch play. Human timings still need a playtest.
 
 ## What the browser suite covers
 
@@ -57,6 +94,15 @@ The browser suite changes nothing on disk. It adds one test hook to the copy of 
   - A reload, then Continue, returns to the saved stage.
   - Checkpoint, death, retry from the checkpoint (no film or opening), restart stage (opening, no film) and pause → Retry stage.
   - Quickplay: no film or story, and the saved campaign is unchanged.
+- **Station (authored mission), desktop and phone 844×390:**
+  - The campaign plays the authored mission, with named anchors and its 6200-wide world; Quickplay keeps the procedural builder.
+  - The bay lockdown and the service shortcut start shut and solid. The analyst opens the lockdown; arming the self-destruct opens the shortcut and starts the 75 s countdown.
+  - Captions run in story order: corridor, breach, Packet Six, the knock, then the analyst and her pocket beat (all before arming).
+  - Extraction at the shuttle hatch clears the stage.
+  - Checkpoints:
+    - A current-version checkpoint resumes.
+    - An untagged older one whose anchor and state still hold is kept.
+    - One that no longer fits resumes from the mission entry, keeping its loadout and earlier clears, with a note.
 - **Story:** each stage played to its end.
   - Station: countdown, then extraction.
   - CyberCity: gate terminal, launch scene, cleared.

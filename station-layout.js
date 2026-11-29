@@ -693,35 +693,11 @@
     return finish(c, seed, solids, ladders, encounters, chunks);
   }
 
-  function finish(c, seed, solids, ladders, encounters, chunks) {
-    const surfaces = extractSurfaces(solids);
-    const window = { x0: -Infinity, x1: Infinity };
-    const { edges, ladderChecks } = buildGraph(c, solids, ladders, surfaces, window);
-    const start = chunks[0].entry;
-    const goal = chunks.at(-1).exit;
-    const from = surfaceUnder(surfaces, start.x - 16, 32, start.y);
-    const to = surfaceUnder(surfaces, goal.x - 16, 32, goal.y);
-    if (!from || !to) throw new Error(`station ${seed}: start or goal off surface ` + JSON.stringify(chunks.map(ch => [ch.kind, ch.source, ch.attempts])));
-    const forward = reach(edges, from.id);
-    const backward = reach(edges, to.id, true, true);
-    const softlocks = [...forward].filter(id => !backward.has(id));
-    const path = shortestPath(edges, from.id, to.id) || [];
-    const onPath = new Set(path.map(step => `${step.from}>${step.to}`));
-    // Optional loops: a ladder or drop off the mandatory route that can return.
-    const loops = [];
-    edges.forEach((list, a) => {
-      if (!forward.has(a)) return;
-      for (const e of list) {
-        if (e.kind === 'jump' || !e.robust || onPath.has(`${a}>${e.to}`) || !forward.has(e.to)) continue;
-        if (surfaces[a].y === surfaces[e.to].y) continue;
-        if (reach(edges, e.to, false, true).has(a)) loops.push({ kind: e.kind, from: a, to: e.to, x: Math.round(e.x) });
-      }
-    });
-    const accessible = surfaces.filter(s => forward.has(s.id));
-    // Drops settle on walkable floors and catwalks, never on top of cover.
-    const dropSurfaces = accessible.filter(s => [...s.roles].some(role => role !== 'cover'));
-    // Enemy navigation ignores cover, which walkers hop or shoot around.
-    const structural = solids.filter(s => s.role !== 'cover');
+  // Enemy navigation regions (structural tops, cover ignored, which walkers
+  // hop or shoot around) and their ladder and drop links. `extra` solids
+  // (closed doors) split regions like walls, so walkers never route through.
+  function navigation(solids, ladders, accessible, extra = []) {
+    const structural = [...solids.filter(s => s.role !== 'cover'), ...extra];
     const regions = extractSurfaces(structural).filter(r => r.x1 - r.x0 >= 24);
     regions.forEach((r, id) => {
       r.id = id;
@@ -750,6 +726,37 @@
         if (landing) navEdges[r.id].push({ to: landing.id, kind: 'drop', x: edgeX + side * 6, dir: side });
       }
     }
+    return { regions, navEdges };
+  }
+
+  function finish(c, seed, solids, ladders, encounters, chunks) {
+    const surfaces = extractSurfaces(solids);
+    const window = { x0: -Infinity, x1: Infinity };
+    const { edges, ladderChecks } = buildGraph(c, solids, ladders, surfaces, window);
+    const start = chunks[0].entry;
+    const goal = chunks.at(-1).exit;
+    const from = surfaceUnder(surfaces, start.x - 16, 32, start.y);
+    const to = surfaceUnder(surfaces, goal.x - 16, 32, goal.y);
+    if (!from || !to) throw new Error(`station ${seed}: start or goal off surface ` + JSON.stringify(chunks.map(ch => [ch.kind, ch.source, ch.attempts])));
+    const forward = reach(edges, from.id);
+    const backward = reach(edges, to.id, true, true);
+    const softlocks = [...forward].filter(id => !backward.has(id));
+    const path = shortestPath(edges, from.id, to.id) || [];
+    const onPath = new Set(path.map(step => `${step.from}>${step.to}`));
+    // Optional loops: a ladder or drop off the mandatory route that can return.
+    const loops = [];
+    edges.forEach((list, a) => {
+      if (!forward.has(a)) return;
+      for (const e of list) {
+        if (e.kind === 'jump' || !e.robust || onPath.has(`${a}>${e.to}`) || !forward.has(e.to)) continue;
+        if (surfaces[a].y === surfaces[e.to].y) continue;
+        if (reach(edges, e.to, false, true).has(a)) loops.push({ kind: e.kind, from: a, to: e.to, x: Math.round(e.x) });
+      }
+    });
+    const accessible = surfaces.filter(s => forward.has(s.id));
+    // Drops settle on walkable floors and catwalks, never on top of cover.
+    const dropSurfaces = accessible.filter(s => [...s.roles].some(role => role !== 'cover'));
+    const { regions, navEdges } = navigation(solids, ladders, accessible);
     const placed = [];
     for (const p of encounters) {
       const surface = surfaceUnder(accessible, p.x, 32, p.y);
@@ -880,7 +887,233 @@
     return { ok, fallback, anchors: placed, doors: kept.map(d => ({ id: d.id, until: d.until, label: d.label, solid: d.solid })), checks };
   }
 
-  const api = { build, placeStory, STAGE_PLANS, moveBody, steer, overlaps, jumpHeight, extractSurfaces, surfaceUnder, shortestPath, mulberry32, SLAB, CATWALK, WALL, LADDER_WIDTH, HEADROOM };
+
+  // ---------------------------------------------------------------------------
+  // Authored missions
+  //
+  // A mission is data (see missions.js): named rooms and the connectors
+  // between them. Rooms list their records in compact form, which compile to
+  // the same solids and ladders the generated builder makes, so rendering,
+  // physics, enemy navigation, projectiles and validation are shared:
+  //
+  //   solids   ['slab', x, y, w] · ['catwalk', x, y, w] · ['platform', x, y, w]
+  //            ['wall', x, top, bottom] · ['crate'|'shield'|'barricade', x, floorY, w, h]
+  //   ladders  [x, top, bottom]
+  //   anchors  { storyAnchorId: [x, floorY] }         (x is the body's left edge)
+  //   zones    { name: [x0, y0, x1, y1] }             (trigger areas)
+  //   encounters [{ steps, budget, cap, every, roster, entries: [[x, floorY], ...] }]
+  //   glass, shade, foreground: [[x, y, w, h], ...]  (rendering only)
+  //
+  // Connectors name the openings between rooms: { id, from, to, kind, at:
+  // [x, top, bottom] }. A story door bound to a connector is a solid that
+  // fills exactly that opening.
+  const RECORD = {
+    slab: ([x, y, w]) => slab(x, y, w),
+    catwalk: ([x, y, w]) => catwalk(x, y, w),
+    platform: ([x, y, w]) => ({ type: 'platform', role: 'platform', x, y, width: w, height: 12 }),
+    wall: ([x, top, bottom]) => wall(x, top, bottom),
+    crate: ([x, y, w, h]) => cover('crate', x, y - h, w, h),
+    shield: ([x, y, w, h]) => cover('shield', x, y - h, w, h),
+    barricade: ([x, y, w, h]) => cover('barricade', x, y - h, w, h)
+  };
+
+  function compileMission(mission) {
+    const solids = [];
+    const ladders = [];
+    const rooms = mission.rooms.map(room => {
+      const own = (room.solids || []).map(([kind, ...args]) => {
+        if (!RECORD[kind]) throw new Error(`${mission.id}/${room.id}: unknown record ${kind}`);
+        return { ...RECORD[kind](args), room: room.id };
+      });
+      const own2 = (room.ladders || []).map(([x, top, bottom]) => ({ ...ladder(x, top, bottom), room: room.id }));
+      solids.push(...own);
+      ladders.push(...own2);
+      const [x0, y0, x1, y1] = room.bounds;
+      return { ...room, x0, y0, x1, y1 };
+    });
+    return { solids, ladders, rooms };
+  }
+
+  // Build an authored mission into a layout. Full movement validation is
+  // costly, so it runs when asked (tests, tooling); the game trusts data
+  // that those checks have passed.
+  function buildAuthored(mission, config, options = {}) {
+    const width = mission.world?.width || config.worldWidth;
+    const c = { ...config, worldWidth: width, world: { width, groundY: config.deckY[0] }, _ladders: [] };
+    const G = c.deckY[0];
+    const floor = { type: 'deck', role: 'floor', x: 0, y: G, width, height: c.worldHeight - G };
+    const compiled = compileMission(mission);
+    const solids = [floor, ...compiled.solids];
+    const ladders = compiled.ladders;
+    const surfaces = extractSurfaces(solids);
+    const start = { x: mission.start.x + 16, y: mission.start.y };
+    const exit = { ...mission.exit };
+    const goal = { x: (exit.x0 + exit.x1) / 2, y: exit.y };
+    const zones = {};
+    const anchors = {};
+    const entries = [];
+    for (const room of compiled.rooms) {
+      for (const [name, z] of Object.entries(room.zones || {})) zones[name] = { name, room: room.id, x0: z[0], y0: z[1], x1: z[2], y1: z[3] };
+      for (const [id, [x, y]] of Object.entries(room.anchors || {})) anchors[id] = { id, x, y, room: room.id };
+      // Each room may list several budgets (one per story phase); entries are shared points.
+      const seen = new Set();
+      for (const set of room.encounters || []) for (const [x, y] of set.entries || []) {
+        if (seen.has(`${x},${y}`)) continue;
+        seen.add(`${x},${y}`);
+        entries.push({ x, y, room: room.id });
+      }
+    }
+    let accessible = surfaces;
+    let graph = null;
+    let report = { authored: mission.id, version: mission.version, validated: false, ok: true };
+    if (options.validate) {
+      const { edges, ladderChecks } = buildGraph(c, solids, ladders, surfaces, { x0: -Infinity, x1: Infinity });
+      const from = surfaceUnder(surfaces, start.x - 16, 32, start.y);
+      const to = surfaceUnder(surfaces, goal.x - 16, 32, goal.y);
+      const reasons = [];
+      if (!from || !to) reasons.push('start or exit off a surface');
+      const forward = from ? reach(edges, from.id) : new Set();
+      const robust = from ? reach(edges, from.id, false, true) : new Set();
+      const backward = to ? reach(edges, to.id, true, true) : new Set();
+      if (to && !robust.has(to.id)) reasons.push('exit unreachable');
+      const softlocks = [...forward].filter(id => !backward.has(id));
+      if (softlocks.length) reasons.push(`softlock ${softlocks.map(id => `${Math.round(surfaces[id].x0)}-${Math.round(surfaces[id].x1)}@${surfaces[id].y}`).join(' ')}`);
+      const bad = ladderChecks.filter(l => !l.ok);
+      if (bad.length) reasons.push(`ladder ${bad.map(l => `${l.x}(${['approach', 'dismount', 'clearColumn', 'headroom', 'footroom'].filter(k => !l[k]).join('/')})`).join(' ')}`);
+      const faults = stackingHeadroom(solids);
+      if (faults.length) reasons.push(`headroom ${faults.slice(0, 4).map(f => `${f.above.type}@${f.above.x},${f.above.y}/${f.below.type}@${f.below.x},${f.below.y}:${Math.round(f.gap)}`).join(' ')}`);
+      // Every room's floor is reachable, and every anchor and entry stands on a reachable surface.
+      const onReach = (x, y) => { const su = surfaceUnder(surfaces, x, 32, y); return su && forward.has(su.id); };
+      const deadRooms = compiled.rooms.filter(r => !surfaces.some(su => forward.has(su.id) && su.y >= r.y0 && su.y <= r.y1 && su.x1 > r.x0 && su.x0 < r.x1)).map(r => r.id);
+      if (deadRooms.length) reasons.push(`unreachable rooms ${deadRooms.join(',')}`);
+      const badAnchors = Object.values(anchors).filter(a => !onReach(a.x, a.y)).map(a => a.id);
+      if (badAnchors.length) reasons.push(`anchors off route ${badAnchors.join(',')}`);
+      const badEntries = entries.filter(e => !onReach(e.x, e.y)).map(e => `${e.room}@${e.x}`);
+      if (badEntries.length) reasons.push(`entries off route ${badEntries.join(',')}`);
+      accessible = surfaces.filter(su => forward.has(su.id));
+      const path = from && to ? shortestPath(edges, from.id, to.id) || [] : [];
+      graph = { surfaces, edges, start: from?.id, goal: to?.id, path };
+      report = { authored: mission.id, version: mission.version, validated: true, ok: !reasons.length, reasons, ladders: ladderChecks.map(({ bottomSurface, topSurface, ...rest }) => rest),
+        reachableSurfaces: forward.size, softlocks: softlocks.length, headroomFaults: faults.length };
+    }
+    const dropSurfaces = accessible.filter(su => [...su.roles].some(role => role !== 'cover'));
+    const { regions, navEdges } = navigation(solids, ladders, accessible);
+    const encounters = entries.map(e => {
+      const region = regions.find(r => Math.abs(r.y - e.y) < 0.6 && r.x0 <= e.x + 16 && r.x1 >= e.x + 16);
+      return region ? { ...e, region: region.id } : null;
+    }).filter(Boolean);
+    return {
+      authored: true, mission: mission.id, version: mission.version, world: { width },
+      seed: 0, solids, ladders, surfaces, accessible, dropSurfaces, regions, navEdges, encounters,
+      chunks: [], rooms: compiled.rooms, connectors: mission.connectors || [], zones, anchors, exit,
+      start, goal, graph, report
+    };
+  }
+
+  // Closed doors re-split navigation (call when the set of shut doors changes).
+  function authoredNavigation(layout, closedSolids) {
+    const { regions, navEdges } = navigation(layout.solids, layout.ladders, layout.accessible, closedSolids);
+    const encounters = layout.encounters.map(e => {
+      const region = regions.find(r => Math.abs(r.y - e.y) < 0.6 && r.x0 <= e.x + 16 && r.x1 >= e.x + 16);
+      return region ? { ...e, region: region.id } : null;
+    }).filter(Boolean);
+    return { regions, navEdges, encounters };
+  }
+
+  // Story anchors and doors on an authored layout, by name: anchors take the
+  // mission's positions for their ids; doors fill their connector's opening.
+  // With `validate`, each objective phase is checked like placeStory checks
+  // generated levels (every anchor reachable with that phase's doors shut,
+  // and no reachable surface stranded), and each door must actually gate:
+  // shut, the far side of its connector is out of reach; open, it is not.
+  function placeNamed(layout, config, spec, options = {}) {
+    const doors = (spec.doors || []).map(d => {
+      const conn = layout.connectors.find(k => k.id === d.connector);
+      if (!conn) throw new Error(`door ${d.id}: no connector ${d.connector}`);
+      const [x, top, bottom] = conn.at;
+      return { id: d.id, until: d.until, label: d.label, connector: conn.id, solid: { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: d.id } };
+    });
+    const anchors = {};
+    const checks = [];
+    for (const id of Object.keys(spec.anchors)) {
+      const a = layout.anchors[id];
+      if (a) anchors[id] = { id, x: a.x, y: a.y, room: a.room, surface: surfaceUnder(layout.surfaces, a.x, 32, a.y) };
+      checks.push({ id, ok: Boolean(a), placed: Boolean(a) });
+    }
+    let ok = checks.every(ch => ch.ok || spec.anchors[ch.id].optional);
+    const gates = [];
+    if (options.validate && ok) {
+      const c = { ...config, worldWidth: layout.world.width, world: { width: layout.world.width, groundY: config.deckY[0] }, _ladders: layout.ladders };
+      const phases = spec.phases || [];
+      const phaseOf = id => phases.findIndex(list => list.includes(id));
+      const graphFor = closed => {
+        const solids = [...layout.solids, ...closed.map(d => d.solid)];
+        const surfaces = extractSurfaces(solids);
+        const { edges } = buildGraph(c, solids, layout.ladders, surfaces, { x0: -Infinity, x1: Infinity });
+        const startS = surfaceUnder(surfaces, layout.start.x - 16, 32, layout.start.y);
+        return { surfaces, edges, forward: startS ? reach(edges, startS.id) : new Set() };
+      };
+      phases.forEach((list, phase) => {
+        const closed = doors.filter(d => d.until.some(id => phaseOf(id) >= phase));
+        const g = graphFor(closed);
+        for (const id of list) {
+          const a = anchors[id];
+          const su = a && surfaceUnder(g.surfaces, a.x, 32, a.y);
+          const reachable = su && g.forward.has(su.id);
+          const back = su ? reach(g.edges, su.id, true, true) : new Set();
+          const stranded = [...g.forward].filter(sid => !back.has(sid));
+          const check = checks.find(ch => ch.id === id);
+          check.phase = phase;
+          check.reachable = Boolean(reachable);
+          check.stranded = stranded.length;
+          check.ok = Boolean(reachable) && !stranded.length;
+        }
+      });
+      // Gating: for each door, shut (with the doors of its own phase and later), the room
+      // beyond its connector is unreachable; open, it can be reached.
+      for (const d of doors) {
+        const conn = layout.connectors.find(k => k.id === d.connector);
+        const room = layout.rooms.find(r => r.id === conn.to);
+        const phase = Math.max(...d.until.map(phaseOf));
+        if (conn.kind === 'shortcut') {
+          // A shortcut gates nothing; open, it must shorten the way from its
+          // `from` anchor to the exit.
+          const from = anchors[conn.fromAnchor];
+          const steps = closed => { const g = graphFor(closed); const a = surfaceUnder(g.surfaces, from.x, 32, from.y); const b = surfaceUnder(g.surfaces, layout.goal.x - 16, 32, layout.goal.y);
+            const path = a && b ? shortestPath(g.edges, a.id, b.id) : null; return path ? path.length : Infinity; };
+          const shut = steps([d]), open = steps([]);
+          gates.push({ door: d.id, connector: conn.id, shortcut: true, stepsShut: shut, stepsOpen: open, blockedWhenShut: open < shut, reachableWhenOpen: Number.isFinite(open) });
+          continue;
+        }
+        const shutSet = doors.filter(o => o.until.some(id => phaseOf(id) >= phase));
+        const openSet = doors.filter(o => o !== d && o.until.some(id => phaseOf(id) > phase));
+        const inRoom = (g) => g.surfaces.some(su => g.forward.has(su.id) && su.y >= room.y0 && su.y <= room.y1 && su.x0 >= room.x0 - 0.5 && su.x1 <= room.x1 + 0.5);
+        const shut = graphFor(shutSet), open = graphFor(openSet);
+        gates.push({ door: d.id, connector: conn.id, beyond: room.id, blockedWhenShut: !inRoom(shut), reachableWhenOpen: inRoom(open) });
+      }
+      // Encounter locks: with every lock of a room shut, nothing beyond them can
+      // be reached from inside that room (no gaps around the doors).
+      const lockRooms = [...new Set(layout.connectors.filter(k => k.lock).map(k => k.lock.room))];
+      for (const roomId of lockRooms) {
+        const room = layout.rooms.find(r => r.id === roomId);
+        // Every lock shut at once (and the story doors): a retreat through the
+        // room's own entrance is allowed; a way around a lock is not.
+        const locks = layout.connectors.filter(k => k.lock).map(k => ({ solid: { type: 'door', role: 'door', x: k.at[0], y: k.at[1], width: 16, height: k.at[2] - k.at[1] } }));
+        const solids = [...layout.solids, ...doors.map(d => d.solid), ...locks.map(l => l.solid)];
+        const surfaces = extractSurfaces(solids);
+        const { edges } = buildGraph(c, solids, layout.ladders, surfaces, { x0: -Infinity, x1: Infinity });
+        const inside = surfaceUnder(surfaces, (room.x0 + room.x1) / 2 - 16, 32, room.floor);
+        const seen = inside ? reach(edges, inside.id) : new Set();
+        const beyond = layout.connectors.filter(k => k.lock?.room === roomId).map(k => layout.rooms.find(r => r.id === k.to));
+        const leaks = beyond.filter(r => surfaces.some(su => seen.has(su.id) && su.y >= r.y0 && su.y <= r.y1 && su.x0 >= r.x0 - 0.5 && su.x1 <= r.x1 + 0.5)).map(r => r.id);
+        gates.push({ lock: roomId, sealed: Boolean(inside) && !leaks.length, leaks, blockedWhenShut: Boolean(inside) && !leaks.length, reachableWhenOpen: true });
+      }
+      ok = checks.every(ch => ch.ok || spec.anchors[ch.id].optional) && gates.every(gt => gt.blockedWhenShut && gt.reachableWhenOpen);
+    }
+    return { ok, fallback: false, named: true, anchors, doors: doors.map(d => ({ id: d.id, until: d.until, label: d.label, connector: d.connector, solid: d.solid })), checks, gates };
+  }
+
+  const api = { build, placeStory, buildAuthored, placeNamed, authoredNavigation, compileMission, STAGE_PLANS, moveBody, steer, overlaps, jumpHeight, extractSurfaces, surfaceUnder, shortestPath, reach, buildGraph, mulberry32, SLAB, CATWALK, WALL, LADDER_WIDTH, HEADROOM };
   root.SpaceStation = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

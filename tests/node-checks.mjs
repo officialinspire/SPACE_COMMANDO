@@ -85,6 +85,7 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(file('story.js'), 'utf8'), sandbox, { filename: 'story.js' });
 vm.runInContext(fs.readFileSync(file('station-layout.js'), 'utf8'), sandbox, { filename: 'station-layout.js' });
+vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filename: 'missions.js' });
 const STORY = sandbox.SpaceStory;
 const LAYOUT = sandbox.SpaceStation;
 {
@@ -162,6 +163,62 @@ const LAYOUT = sandbox.SpaceStation;
     check(`layout ${stage}: ${seeds.length} seeds (incl. 0, 2^31−1, 2^31, 2^32−1) build a validated route with every story anchor and door`, !bad.length, bad.slice(0, 6).join('; '));
     check(`layout ${stage}: same seed, same level`, !same.length);
     if (fallbacks.length) console.log(`note: layout ${stage}: anchor fallback placement used for ${fallbacks.length}/${seeds.length} seeds`);
+  }
+}
+
+
+// ------------------------------------------------ authored campaign missions
+{
+  const src = fs.readFileSync(file('index.js'), 'utf8');
+  const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
+  const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
+  const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
+  for (const [stage, data] of Object.entries(STORY.STAGES)) {
+    if (!data.mission) continue;
+    const mission = sandbox.SpaceMissions[data.mission];
+    check(`mission ${data.mission}: defined for stage ${stage}, versioned`, Boolean(mission) && Number.isInteger(mission.version));
+    if (!mission) continue;
+    const ids = mission.rooms.map(r => r.id);
+    check(`mission ${data.mission}: room and connector ids are unique and resolve`, new Set(ids).size === ids.length && mission.connectors.every(c => ids.includes(c.from) && ids.includes(c.to)) && new Set(mission.connectors.map(c => c.id)).size === mission.connectors.length);
+    const layout = LAYOUT.buildAuthored(mission, config, { validate: true });
+    check(`mission ${data.mission}: validated route (start → exit, ladders, headroom, no softlocks, every room/anchor/entry reachable)`, layout.report.ok, layout.report.reasons.join('; '));
+    const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
+    const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases }, { validate: true });
+    check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
+    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
+    for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));
+    // Branches: each route alone reaches the rejoin room.
+    const surfaces = LAYOUT.extractSurfaces(layout.solids);
+    const graphWith = extra => LAYOUT.buildGraph({ ...config, worldWidth: layout.world.width, world: { width: layout.world.width, groundY: 528 }, _ladders: layout.ladders }, [...layout.solids, ...extra], layout.ladders, LAYOUT.extractSurfaces([...layout.solids, ...extra]), { x0: -Infinity, x1: Infinity });
+    const doorSolid = id => { const c = mission.connectors.find(k => k.id === id); return { type: 'door', role: 'door', x: c.at[0], y: c.at[1], width: 16, height: c.at[2] - c.at[1] }; };
+    const branches = [...(mission.branches || [])];
+    if (branches.length > 1) branches.push({ id: 'none', closes: [...new Set(branches.flatMap(b => b.closes))], reach: branches[0].reach, rejoin: branches[0].rejoin, expect: false });
+    for (const branch of branches) {
+      const extra = branch.closes.map(doorSolid);
+      const all = [...layout.solids, ...extra];
+      const surf = LAYOUT.extractSurfaces(all);
+      const { edges } = graphWith(extra);
+      const at = (x, y) => surf.findIndex(s => Math.abs(s.y - y) < 1 && x >= s.x0 - 1 && x + 32 <= s.x1 + 1);
+      const from = at(layout.start.x, layout.start.y), to = at(branch.reach[0], branch.reach[1]);
+      const got = from >= 0 && to >= 0 && LAYOUT.reach(edges, from, false, true).has(to);
+      if (branch.expect === false) check(`mission ${data.mission}: with both branch entrances shut (${branch.closes.join(', ')}), ${branch.rejoin} is unreachable`, !got);
+      else check(`mission ${data.mission}: branch ${branch.id} alone (${branch.closes.join(', ')} shut) reaches ${branch.rejoin}`, got);
+    }
+    // Escape: an idealized run from the console to the exit (with the shortcut open) against the countdown.
+    const escapeStep = data.steps.find(s => s.timer);
+    if (escapeStep && mission.escapeFrom) {
+      const { edges } = graphWith((data.doors || []).filter(d => !d.until.includes(mission.escapeFrom)).map(d => doorSolid(d.connector)));
+      const surf = LAYOUT.extractSurfaces([...layout.solids, ...(data.doors || []).filter(d => !d.until.includes(mission.escapeFrom)).map(d => doorSolid(d.connector))]);
+      const a = plan.anchors[mission.escapeFrom];
+      const at = (x, y) => surf.findIndex(s => Math.abs(s.y - y) < 1 && x >= s.x0 - 1 && x <= s.x1 + 1);
+      const path = LAYOUT.shortestPath(edges, at(a.x, a.y), at((layout.exit.x0 + layout.exit.x1) / 2, layout.exit.y));
+      let x = a.x, ticks = 0;
+      for (const e of path || []) { ticks += Math.abs(e.x - x) / MOVEMENT.runSpeed + (e.ticks || 0); x = e.x + (e.dir || 0) * 24; }
+      ticks += Math.abs((layout.exit.x0 + layout.exit.x1) / 2 - x) / MOVEMENT.runSpeed;
+      const secs = ticks / 60, limit = escapeStep.timer;
+      console.log(`note: mission ${data.mission}: idealized escape ${secs.toFixed(1)} s of ${limit} s (${path ? path.length : '—'} moves)`);
+      check(`mission ${data.mission}: escape route exists and an ideal run uses under half the countdown (touch margin)`, Boolean(path) && secs < limit / 2, `${secs.toFixed(1)} s`);
+    }
   }
 }
 

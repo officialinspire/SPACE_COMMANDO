@@ -233,7 +233,10 @@
     if (!needed.every(id => done.includes(id))) return null;
     const fired = list(raw.fired, data.triggers.map(t => t.id));
     const elapsed = Number.isFinite(raw.elapsed) && raw.elapsed >= 0 ? Math.min(raw.elapsed, 3.6e7) : 0;
-    return { step, at: raw.at, done, fired, loadout, elapsed };
+    // An authored checkpoint names its layout (mission@version); older
+    // checkpoints have none and are checked against the current layout.
+    const layout = typeof raw.layout === 'string' && /^[\w-]+@\d+$/.test(raw.layout) ? raw.layout : null;
+    return { step, at: raw.at, done, fired, loadout, elapsed, ...(layout ? { layout } : {}) };
   }
 
   function freshCampaign() {
@@ -887,7 +890,10 @@
     }
     const width = canvas.width;
     const height = canvas.height;
-    const worldWidth = 5000; // world extends horizontally
+    // The procedural stages are 5000 wide; an authored mission sets its own
+    // width (camera, physics, projectiles and rendering all read this).
+    const DEFAULT_WORLD_WIDTH = 5000;
+    let worldWidth = DEFAULT_WORLD_WIDTH;
     // Three decks: lower (the continuous station floor), middle and upper.
     // Deck spacing exceeds jump height, so ladders are the way up.
     const worldHeight = 560;
@@ -1970,11 +1976,43 @@
         saveCampaign(campaign);
       }
       enterStage(stageOrder(id), seed);
+      // A checkpoint from another layout version (or from before the
+      // authored mission) is kept only if its objective state, anchor and
+      // position still hold here; otherwise the mission resumes from its
+      // entry with the checkpoint's loadout and every earlier clear.
+      if (sessionEntry.checkpoint && !checkpointFits(sessionEntry.checkpoint)) {
+        const loadout = sessionEntry.checkpoint.loadout;
+        sessionEntry = { ...sessionEntry, loadout, checkpoint: null };
+        campaign.entry = sessionEntry;
+        saveCampaign(campaign);
+        applyLoadout(loadout);
+        elapsedTime = sessionEntry.elapsed;
+        checkpointReset = true;
+      }
       // A fresh campaign entry plays the stage's film first; the opening
       // (its scene, if any) runs once the film ends, is skipped or fails.
-      const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !retry && STORY.FILMS?.[id]?.src);
+      const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !checkpointReset && !retry && STORY.FILMS?.[id]?.src);
       setupStory(sessionEntry.checkpoint, withFilm);
+      if (checkpointReset && story) {
+        checkpointReset = false;
+        story.queue.unshift({ speaker: 'narration', text: 'The station’s layout changed since this save. Resuming from the docking collar.' });
+      }
       if (withFilm) openFilm(id, openStageOpening);
+    }
+
+    let checkpointReset = false;
+    function checkpointFits(cp) {
+      if (!layout.authored || !storyPlan) return true;
+      if (cp.layout === `${layout.mission}@${layout.version}`) return true;
+      const data = STORY.STAGES[STAGES[stageIndex].id];
+      const anchor = storyPlan.anchors[cp.at];
+      // Objective state: the anchor exists here and belongs to a finished step.
+      if (!anchor || !data.steps.slice(0, cp.step).some(st => (st.anchors || [st.anchor]).includes(cp.at))) return false;
+      // Position: the anchor stands on a surface, clear of every solid and of the doors still shut at that point.
+      const surface = window.SpaceStation.surfaceUnder(layout.surfaces, anchor.x, 32, anchor.y);
+      const shut = storyPlan.doors.filter(d => !d.until.every(id => cp.done.includes(id))).map(d => d.solid);
+      const body = { x: anchor.x, y: anchor.y - 32, width: 32, height: 32 };
+      return Boolean(surface) && ![...layout.solids, ...shut].some(o => rectIntersect(body, o));
     }
 
     function continueCampaign() {
@@ -2074,6 +2112,24 @@
 
     function generateEnvironment() {
       const stage = STAGES[stageIndex];
+      const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
+      const mission = data?.mission && window.SpaceMissions?.[data.mission];
+      if (mission) {
+        // The campaign plays the hand-authored mission; Quickplay keeps the
+        // procedural builder below.
+        const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
+        layout = window.SpaceStation.buildAuthored(mission, config);
+        worldWidth = layout.world.width;
+        physicsWorld.width = worldWidth;
+        obstacles = layout.solids;
+        ladders = layout.ladders;
+        decorations = [];
+        storyPlan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
+        obstacles = [...layout.solids, ...storyPlan.doors.map(door => door.solid)];
+        return;
+      }
+      worldWidth = DEFAULT_WORLD_WIDTH;
+      physicsWorld.width = worldWidth;
       layout = window.SpaceStation.build({
         seed: levelSeed, stage: stage.id, coverAspect: stage.env ? ENV_ART[stage.env].coverAspect : null,
         worldWidth, worldHeight, deckY: DECK_Y,
@@ -2083,7 +2139,6 @@
       ladders = layout.ladders;
       decorations = stage.env ? placeDecorations(stage.env) : [];
       // Story anchors and doors exist only in the campaign.
-      const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
       storyPlan = data ? window.SpaceStation.placeStory(layout, {
         worldWidth, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 }
       }, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) }) : null;
@@ -2159,7 +2214,14 @@
       lastLanding = -Infinity;
       resetGameplayInput();
       story = null;
+      encounterState = {};
       generateEnvironment();
+      if (layout.authored) {
+        const start = window.SpaceMissions[layout.mission].start;
+        player.x = start.x;
+        player.y = start.y - player.height;
+        placeSupplies();
+      }
       snapCamera();
       stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
     }
@@ -2167,6 +2229,10 @@
     // The exit sits at the end of the upper deck on the stage's right edge.
     function atStageExit() {
       const goal = layout.goal;
+      if (layout.exit) {
+        const cx = player.x + player.width / 2;
+        return player.onGround && !player.isClimbing && Math.abs(player.y + player.height - layout.exit.y) < 1 && cx >= layout.exit.x0 && cx <= layout.exit.x1;
+      }
       return player.onGround && !player.isClimbing && Math.abs(player.y + player.height - goal.y) < 1 &&
         player.x + player.width >= worldWidth - EXIT_WIDTH;
     }
@@ -2368,7 +2434,7 @@
         return;
       }
       story = { data, step: 0, done: new Set(), fired: new Set(), timer: null, hold: 0, cues: new Set(), warned: new Set(),
-        queue: [], caption: null, near: null, announcedNear: null, exitHintAt: -Infinity, closedDoors: [], heard: new Set() };
+        queue: [], caption: null, near: null, announcedNear: null, exitHintAt: -Infinity, closedDoors: [], locks: [], heard: new Set() };
       if (checkpoint) {
         story.step = checkpoint.step;
         checkpoint.done.forEach(id => story.done.add(id));
@@ -2411,13 +2477,19 @@
     function syncDoors(initial = false) {
       const wasClosed = new Set((story.closedDoors || []).map(door => door.id));
       story.closedDoors = storyPlan.doors.filter(door => !door.until.every(id => story.done.has(id)));
-      obstacles = [...layout.solids, ...story.closedDoors.map(door => door.solid)];
+      // Encounter locks (authored) are doors too while they hold.
+      const shut = [...story.closedDoors, ...(story.locks || [])];
+      obstacles = [...layout.solids, ...shut.map(door => door.solid)];
+      // Authored doors fill their connector; enemy navigation sees the same
+      // solid, so walkers never route through a shut door.
+      if (layout.authored) Object.assign(layout, window.SpaceStation.authoredNavigation(layout, shut.map(door => door.solid)));
       if (initial) return;
       const nowClosed = new Set(story.closedDoors.map(door => door.id));
       for (const id of wasClosed) if (!nowClosed.has(id)) storySfx(STORY.DOOR_SFX);
     }
 
     function closedDoorX() {
+      if (layout.authored) return Infinity;
       return story?.closedDoors.length ? Math.min(...story.closedDoors.map(door => door.solid.x)) : Infinity;
     }
 
@@ -2454,11 +2526,22 @@
       const data = story.data;
       for (const trigger of data.triggers) {
         if (story.fired.has(trigger.id)) continue;
-        const chunk = layout.chunks[trigger.at.chunk];
-        if (player.x + player.width / 2 >= chunk.x0 + trigger.at.f * (chunk.x1 - chunk.x0)) {
-          story.fired.add(trigger.id);
+        let fire, staleX = null;
+        const zone = trigger.zone && layout.zones?.[trigger.zone];
+        if (zone) {
+          // Authored: the player's centre inside the named zone.
+          const cx = player.x + player.width / 2, cy = player.y + player.height / 2;
+          fire = cx >= zone.x0 && cx <= zone.x1 && cy >= zone.y0 && cy <= zone.y1;
+          const until = trigger.untilZone && layout.zones[trigger.untilZone];
+          staleX = until ? until.x0 : null;
+        } else {
+          const chunk = layout.chunks[trigger.at.chunk];
+          fire = player.x + player.width / 2 >= chunk.x0 + trigger.at.f * (chunk.x1 - chunk.x0);
           const until = trigger.until && layout.chunks[trigger.until.chunk];
-          const staleX = until ? until.x0 + trigger.until.f * (until.x1 - until.x0) : null;
+          staleX = until ? until.x0 + trigger.until.f * (until.x1 - until.x0) : null;
+        }
+        if (fire) {
+          story.fired.add(trigger.id);
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
         }
@@ -2542,14 +2625,22 @@
       if (playMode !== 'campaign' || !sessionEntry) return;
       const required = [...story.done].filter(id => !story.data.anchors[id].optional);
       sessionEntry.checkpoint = { step: story.step, at, done: required, fired: [...story.fired], loadout: captureLoadout(), elapsed: elapsedTime };
+      // Which authored layout the checkpoint belongs to (mission@version).
+      if (layout.authored) sessionEntry.checkpoint.layout = `${layout.mission}@${layout.version}`;
       campaign.entry = sessionEntry;
       saveCampaign(campaign);
     }
 
     // An exit that isn't open yet holds the player back and says why.
     function blockExit() {
-      player.x = Math.min(player.x, worldWidth - EXIT_WIDTH - player.width - 2);
-      player.vx = Math.min(0, player.vx);
+      if (layout.exit) {
+        // An authored exit (the shuttle hatch) holds the player just outside it.
+        player.x = Math.max(player.x, layout.exit.x1 - player.width / 2 + 2);
+        player.vx = Math.max(0, player.vx);
+      } else {
+        player.x = Math.min(player.x, worldWidth - EXIT_WIDTH - player.width - 2);
+        player.vx = Math.min(0, player.vx);
+      }
       if (elapsedTime - story.exitHintAt > 4500) {
         story.exitHintAt = elapsedTime;
         story.queue.unshift({ speaker: 'narration', text: story.data.exitLocked });
@@ -2832,7 +2923,7 @@
       if (!story) return;
       const reduced = effectsReduced();
       const now = performance.now();
-      for (const door of story.closedDoors) {
+      for (const door of [...story.closedDoors, ...(story.locks || [])]) {
         const s = door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         ctx.fillStyle = '#18212d';
@@ -3082,7 +3173,9 @@
      * attack behaviour. Returns false when no fair position exists so the
      * caller can retry shortly instead.
      */
-    function spawnEnemy() {
+    // `opts` (authored encounters): { type, points } fixes the family and the
+    // entry points; the procedural pacing below is skipped.
+    function spawnEnemy(opts = null) {
       // Choose enemy type from a smooth, time-based distribution so difficulty
       // ramps up steadily instead of jumping between hard thresholds.
       const minutes = elapsedTime / 60000;
@@ -3093,7 +3186,7 @@
         robot: 0.17 + progress * 0.18,
         alien: 0.11 + progress * 0.17
       };
-      const teach = openingEnemyPending && elapsedTime < 4000 && player.x < 464;
+      const teach = !opts && openingEnemyPending && elapsedTime < 4000 && player.x < 464;
       // CyberCity and Jungle Planet field their own pair once its art has
       // loaded; the ramp shifts from the melee to the ranged member like the
       // original roster. Station and Desert Temple Ruins keep the original four.
@@ -3105,7 +3198,7 @@
       // original roster with a small weight that grows with the ramp.
       const guests = Object.keys(EXPANSION).filter(t => EXPANSION[t].guestStages?.includes(stageId) && expansionArt[t])
         .map(t => ({ item: t, weight: EXPANSION[t].guestWeight[0] + progress * EXPANSION[t].guestWeight[1] }));
-      const type = teach ? 'zombie' : (melee && shooter ? weightedChoice([
+      const type = opts?.type || (teach ? 'zombie' : (melee && shooter ? weightedChoice([
         { item: melee, weight: 0.6 - progress * 0.2 },
         { item: shooter, weight: 0.4 + progress * 0.2 }
       ]) : weightedChoice([
@@ -3114,7 +3207,7 @@
         { item: 'robot', weight: typeWeights.robot },
         { item: 'alien', weight: typeWeights.alien },
         ...guests
-      ])) || 'zombie';
+      ]))) || 'zombie';
       const spawnDir = Math.random() < 0.65 ? 1 : -1;
       // Distances keep the gap beyond the view edge the zoom-1.40 camera had,
       // so enemies arrive on screen as quickly at any zoom.
@@ -3230,7 +3323,10 @@
       };
       const clearance = 16;
       const fair = (x, y) => {
-        if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
+        // Authored entries are vents and doorways: in a room narrower than
+        // the view an enemy may breach in on screen, but never close by.
+        if (opts) { if (Math.hypot(x - player.x, y - player.y) < 220) return false; }
+        else if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
         if (Math.abs(x - player.x) < 196) return false;
         const zone = { x: x - clearance, y, width: e.width + clearance * 2, height: e.height };
         return !obstacles.some(obstacle => rectIntersect(zone, obstacle)) &&
@@ -3261,7 +3357,7 @@
       const playerRegion = regionAt(player);
       let best = null;
       const barrier = closedDoorX();
-      for (const point of layout.encounters) {
+      for (const point of opts?.points || layout.encounters) {
         const dx = point.x - player.x;
         if (Math.abs(dx) > 1400 || point.x + e.width > barrier) continue;
         let y = point.y - e.height;
@@ -3279,10 +3375,140 @@
           if (!routeExists(region, playerRegion, EXPANSION[type]?.climbs ?? true)) continue;
         }
         if (!fair(point.x, y)) continue;
-        const score = Math.abs(dx - spawnDir * spawnOffset) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60;
+        // Authored entries prefer the nearest point that is out of view.
+        const score = opts ? Math.abs(dx) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60
+          : Math.abs(dx - spawnDir * spawnOffset) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60;
         if (!best || score < best.score) best = { x: point.x, y, score };
       }
       return best ? place(best.x, best.y) : false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Authored encounters: each room's budgets run only during their story
+    // steps and only while the player is in that room. A budget is finite,
+    // so a cleared room stays quiet; recovery rooms have none.
+    let encounterState = {};
+    const ENCOUNTER_SCALE = { easy: 0.8, normal: 1, hard: 1.25 };
+    function roomAt(x, y) {
+      let best = null;
+      for (const room of layout.rooms || []) {
+        if (x < room.x0 || x > room.x1 || y <= room.y0 || y > room.y1 + 1) continue;   // feet on a room's top edge stand in the room above
+        const area = (room.x1 - room.x0) * (room.y1 - room.y0);
+        if (!best || area < best.area) best = { room, area };
+      }
+      return best?.room || null;
+    }
+    function updateAuthoredEncounters(dt) {
+      const room = roomAt(player.x + player.width / 2, player.y + player.height);
+      const stepId = story?.data.steps[story.step]?.id;
+      if (!stepId) return;
+      if (!room) { syncLocks(null, stepId); return; }
+      const roster = window.SpaceMissions[layout.mission].roster;
+      const rate = story.data.steps[story.step]?.spawnRate || 1;
+      const maxEnemies = SETTINGS.difficulty === 'easy' ? 6 : (SETTINGS.difficulty === 'hard' ? 10 : 8);
+      (room.encounters || []).forEach((set, i) => {
+        if (!set.steps.includes(stepId)) return;
+        const key = `${room.id}#${i}`;
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0 };
+        st.next -= dt * rate;
+        if (st.left <= 0 || st.next > 0) return;
+        // A budget that can't find a fair entry for 6 s gives up one spawn,
+        // so a locked room always clears.
+        if (st.stalled > 6000) { st.left--; st.stalled = 0; return; }
+        const alive = enemies.filter(e => e.encounter === key).length;
+        if (alive >= set.cap || enemies.length >= maxEnemies) { st.next = 300; return; }
+        const pick = weightedChoice(Object.entries(set.roster).map(([id, weight]) => ({ item: roster[id]?.base || 'zombie', weight })));
+        const points = layout.encounters.filter(p => p.room === room.id && set.entries.some(([x, y]) => x === p.x && y === p.y));
+        const before = enemies.length;
+        // The weighted pick first; if no entry suits it (a walker with no
+        // route to the player's catwalk, say), the rest of the roster.
+        const types = [pick, ...new Set(Object.keys(set.roster).map(id => roster[id]?.base || 'zombie'))].filter((t, j, all) => all.indexOf(t) === j);
+        if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
+          const e = enemies.at(-1);
+          e.encounter = key;
+          // The breach is telegraphed: a burst at the entry, the family's warning cue.
+          spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+          spawnHitSparks(e.x + e.width / 2, e.y + e.height * 0.3, 'enemy');
+          playEnemyCue(e, 'Warn');
+          st.left--;
+          st.spawned++;
+          st.next = set.every * (0.85 + Math.random() * 0.3);
+          st.stalled = 0;
+        } else { st.next = 350; st.stalled += 350; }
+      });
+      syncLocks(room, stepId);
+    }
+
+    // Connectors with a `lock` seal while their room's encounter for the
+    // step is under way and the player is inside; cleared, they open with
+    // the door cue. A lock never closes on the player.
+    // A room locks once per attempt: from its first spawn while the player
+    // is inside until it's cleared; once released it never re-locks. As a
+    // safety it also opens after LOCK_MAX_MS, or when the player has nothing
+    // left to fight with (no rounds in any weapon, no grenades).
+    const LOCK_MAX_MS = 100000;
+    function playerOutOfAmmo() {
+      return player.grenades === 0 && WEAPON_KEYS.every(k => !player.ownedWeapons[k] || (player.ammoInClip[k] === 0 && player.reserveAmmo[k] === 0));
+    }
+    function syncLocks(room, stepId) {
+      const want = [];
+      for (const conn of layout.connectors) {
+        if (!conn.lock || !conn.lock.steps.includes(stepId)) continue;
+        const lockRoom = layout.rooms.find(r => r.id === conn.lock.room);
+        const lockKey = `lock:${lockRoom.id}:${stepId}`;
+        const ls = encounterState[lockKey] ||= { state: 'idle', since: 0 };
+        if (ls.state === 'done') continue;
+        const busy = (lockRoom.encounters || []).some((set, i) => {
+          if (!set.steps.includes(stepId)) return false;
+          const key = `${lockRoom.id}#${i}`;
+          const st = encounterState[key];
+          return st && st.spawned > 0 && (st.left > 0 || enemies.some(e => e.encounter === key));
+        });
+        const inside = room?.id === lockRoom.id;
+        // Left by an unsealed way (a drop between catwalks, say): budgets only
+        // run where the player is, so a lock behind them would never clear.
+        if (ls.state === 'held') ls.outside = inside ? 0 : (ls.outside || 0) + STEP_MS;
+        const gone = ls.state === 'held' && ls.outside > 10000;
+        if (ls.state === 'held' && (!busy || gone || elapsedTime - ls.since > LOCK_MAX_MS || playerOutOfAmmo())) {
+          ls.state = 'done';
+          ls.why = !busy ? 'cleared' : gone ? 'left' : (playerOutOfAmmo() ? 'no ammo' : 'timeout');
+          ls.at = elapsedTime;
+          continue;
+        }
+        if (ls.state === 'idle') {
+          if (!busy) continue;
+          // Started but the player already left: this room won't lock.
+          if (!inside) { ls.state = 'done'; ls.why = 'left before the first spawn'; ls.at = elapsedTime; continue; }
+        }
+        const [x, top, bottom] = conn.at;
+        const solid = { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: conn.id };
+        const held = story.locks.some(l => l.id === conn.id);
+        if (!held && rectIntersect(player, solid)) continue;
+        if (ls.state === 'idle') { ls.state = 'held'; ls.since = elapsedTime; }
+        want.push({ id: conn.id, label: 'Sector lockdown', solid });
+      }
+      const before = story.locks.map(l => l.id).join();
+      if (before === want.map(l => l.id).join()) return;
+      const released = story.locks.length > want.length;
+      story.locks = want;
+      syncDoors(true);
+      if (released && !want.length) {
+        storySfx(STORY.DOOR_SFX);
+        addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
+      }
+    }
+
+    // Authored supply caches placed on stage entry: ['health', x, y, hp] or
+    // ['ammo', weapon, x, y, rounds] (a full magazine by default).
+    function placeSupplies() {
+      for (const room of layout.rooms || []) for (const item of room.supplies || []) {
+        const [kind] = item;
+        const [x, y] = kind === 'ammo' ? item.slice(2, 4) : item.slice(1, 3);
+        const pickup = kind === 'ammo'
+          ? { type: 'ammo', ammoType: item[1], value: item[4] || WEAPONS[item[1]].magazine }
+          : { type: 'health', value: item[3] || 15 };
+        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12 });
+      }
     }
 
     /**
@@ -3478,9 +3704,18 @@
     // its pickups exactly once however many hits land on the same tick.
     // Expansion enemies are hit on an area sized from their art; the
     // original four keep their collision boxes.
+    // The original walkers' 32-unit physics boxes are shorter than their art
+    // (and than the production atlas's muzzle height, which put standing
+    // rounds over their heads). Their hit areas follow the art, anchored at
+    // the feet like the expansion enemies'. Ghosts float and keep their box.
+    const ORIGINAL_HURT = { zombie: [28, 42], robot: [30, 38], alien: [28, 42] };
     function enemyTargets() {
       return enemies.map(e => {
         const def = EXPANSION[e.type];
+        if (!def && ORIGINAL_HURT[e.type]) {
+          const [w, h] = ORIGINAL_HURT[e.type];
+          return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
+        }
         if (!def) return e;
         const [w, h] = def.hurt;
         return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
@@ -4770,8 +5005,10 @@
 
       // Spawn new enemies periodically with a smoother ramp and cap to avoid
       // sudden overcrowding.
-      spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
-      if (spawnCooldown <= 0 && gameState === 'play') {
+      if (layout.authored) {
+        if (gameState === 'play') updateAuthoredEncounters(dt);
+      } else spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
+      if (!layout.authored && spawnCooldown <= 0 && gameState === 'play') {
         const maxEnemies = SETTINGS.difficulty === 'easy' ? 8 : (SETTINGS.difficulty === 'hard' ? 14 : 11);
         const delayed = enemies.length < maxEnemies && !spawnEnemy();
         const difficultyScale = SETTINGS.difficulty === 'easy' ? 1.22 : (SETTINGS.difficulty === 'hard' ? 0.82 : 1);
@@ -5106,8 +5343,97 @@
       }
     }
 
+    // An authored exit: the shuttle's hatch, lit once it will open.
+    function drawShuttleHatch(view) {
+      const { x0, x1, y } = layout.exit;
+      const top = y - 64;
+      if (!onScreen(view, x0 - 40, top - 30, x1 - x0 + 80, 94)) return;
+      const open = !story || storyExitOpen();
+      const pulse = 0.55 + Math.sin(performance.now() / 260) * (effectsReduced() ? 0 : 0.15);
+      // Hull, then the hatch frame.
+      ctx.fillStyle = '#1b2533';
+      ctx.fillRect(x0 - 26, top - 22, x1 - x0 + 52, 86);
+      ctx.fillStyle = '#2c3a4d';
+      ctx.fillRect(x0 - 26, top - 22, x1 - x0 + 52, 6);
+      ctx.fillStyle = open ? `rgba(244,195,123,${0.32 * pulse + 0.1})` : 'rgba(255,159,134,0.18)';
+      ctx.fillRect(x0, top, x1 - x0, 64);
+      ctx.fillStyle = '#3a4656';
+      ctx.fillRect(x0 - 4, top - 4, 4, 68); ctx.fillRect(x1, top - 4, 4, 68); ctx.fillRect(x0 - 4, top - 4, x1 - x0 + 8, 4);
+      ctx.font = font(700, 9, 'display');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = open ? '#ffe3b8' : '#ff9f86';
+      ctx.fillText(open ? layout.exit.label || 'EXIT' : 'SEALED', (x0 + x1) / 2, top - 9);
+      ctx.textAlign = 'left';
+    }
+
+    // Authored rooms: a back wall over the parallax (open where a room has
+    // glass), panel seams and bulkhead posts, then each room's shade, so the
+    // interior reads as enclosed while actors stay bright on top.
+    const ROOM_WALL = { hangar: '#0c1522', deck: '#101925', duct: '#080d14', hold: '#0d1520', bay: '#0b1420', quarters: '#111924', gantry: '#0e1520', console: '#0d131d' };
+    function drawInteriors(view) {
+      for (const room of layout.rooms) {
+        const w = room.x1 - room.x0, h = room.y1 - room.y0;
+        if (!onScreen(view, room.x0, room.y0, w, h)) continue;
+        const glass = room.glass || [];
+        ctx.save();
+        // Cut the glass out of the back wall so space shows through.
+        ctx.beginPath();
+        ctx.rect(room.x0, room.y0, w, h);
+        for (const [gx, gy, gw, gh] of glass) ctx.rect(gx + gw, gy, -gw, gh);
+        ctx.clip('evenodd');
+        ctx.fillStyle = ROOM_WALL[room.style] || ROOM_WALL.deck;
+        ctx.globalAlpha = 0.93;
+        ctx.fillRect(room.x0, room.y0, w, h);
+        ctx.globalAlpha = 1;
+        // Panel seams every 96 units and a darker skirting above the floor.
+        ctx.fillStyle = 'rgba(150,180,205,0.06)';
+        for (let x = Math.ceil(room.x0 / 96) * 96; x < room.x1; x += 96) ctx.fillRect(x, room.y0, 1.2, h);
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillRect(room.x0, room.floor - 18, w, 18);
+        ctx.restore();
+        // Glass: a faint tint, a frame and mullions.
+        for (const [gx, gy, gw, gh] of glass) {
+          ctx.fillStyle = 'rgba(138,221,223,0.05)';
+          ctx.fillRect(gx, gy, gw, gh);
+          ctx.strokeStyle = '#2b394b';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(gx, gy, gw, gh);
+          ctx.fillStyle = '#2b394b';
+          for (let mx = gx + 120; mx < gx + gw - 20; mx += 120) ctx.fillRect(mx - 1.5, gy, 3, gh);
+          ctx.fillStyle = 'rgba(220,240,255,0.05)';
+          ctx.beginPath(); ctx.moveTo(gx + 20, gy + gh); ctx.lineTo(gx + 60, gy); ctx.lineTo(gx + 80, gy); ctx.lineTo(gx + 40, gy + gh); ctx.fill();
+        }
+        // Shade: darker interiors (the crawlway, the plenum).
+        for (const [sx, sy, sw, sh, a] of room.shade || []) {
+          ctx.fillStyle = `rgba(3,6,11,${a})`;
+          ctx.fillRect(sx, sy, sw, sh);
+        }
+      }
+    }
+
+    // Foreground struts and pipes in front of the actors. Where one covers
+    // the player it fades, so the player's silhouette always reads.
+    function drawForeground(view) {
+      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+      for (const room of layout.rooms) {
+        for (const [fx, fy, fw, fh] of room.foreground || []) {
+          if (!onScreen(view, fx, fy, fw, fh)) continue;
+          const covers = rectIntersect(body, { x: fx, y: fy, width: fw, height: fh });
+          ctx.globalAlpha = covers ? 0.28 : 0.92;
+          ctx.fillStyle = '#16202c';
+          ctx.fillRect(fx, fy, fw, fh);
+          ctx.fillStyle = 'rgba(150,180,205,0.22)';
+          ctx.fillRect(fx, fy, 1.2, fh);
+          ctx.fillStyle = 'rgba(0,0,0,0.35)';
+          ctx.fillRect(fx + fw - 2, fy, 2, fh);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
     // The stage exit: a lit gate at the right end of the final upper deck.
     function drawExitGate(view) {
+      if (layout.exit) { drawShuttleHatch(view); return; }
       const goal = layout.goal;
       const x = worldWidth - EXIT_WIDTH;
       const top = goal.y - 58;
@@ -5343,6 +5669,7 @@
       // world. The HUD and overlays below are drawn after it is removed.
       ctx.save();
       ctx.setTransform(zoom, 0, 0, zoom, offset.x - view.x * zoom, offset.y - view.y * zoom);
+      if (layout.authored) drawInteriors(view);
       drawTerrain(view);
       drawStory(view);
       // Draw pickups
@@ -5515,6 +5842,7 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
+      if (layout.authored) drawForeground(view);
       ctx.restore();
 
       // Screen space from here on. Floating text keeps its canvas size and

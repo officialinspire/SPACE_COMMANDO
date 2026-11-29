@@ -218,9 +218,12 @@
         analyst: { kind: 'remains', chunks: [1], decks: [1, 0], f: [0.62, 0.78, 0.45, 0.3], prompt: 'Recover the field drive', after: 'packet-heard' },
         scuttle: { kind: 'console', chunks: [3], decks: [2], f: [0.55, 0.4, 0.7, 0.25], prompt: 'Arm the self-destruct', after: 'analyst-pocket' }
       },
+      // `chunk`/`f` place things on a generated level; `connector`/`zone`
+      // name them on the authored mission (missions.js), which the campaign
+      // uses. Positions of authored anchors live in the mission.
       doors: [
-        { id: 'bay-lock', chunk: 1, until: ['analyst'], label: 'Observation lockdown' },
-        { id: 'dock-seal', chunk: 3, until: ['scuttle'], label: 'Dock bulkhead' }
+        { id: 'bay-lock', chunk: 1, connector: 'bay-engineering', until: ['analyst'], label: 'Observation lockdown' },
+        { id: 'dock-seal', chunk: 3, connector: 'service-gate', until: ['scuttle'], label: 'Service shortcut' }
       ],
       steps: [
         { id: 'recover', type: 'interact', anchors: ['analyst'], text: 'Find the analyst in the observation bay.',
@@ -233,13 +236,16 @@
           fail: 'The self-destruct went off before the shuttle cleared.' }
       ],
       triggers: [
-        { id: 'corridor', at: { chunk: 0, f: 0.15 }, until: { chunk: 0, f: 0.4 }, lines: ['corridor-tomb'] },
+        { id: 'corridor', at: { chunk: 0, f: 0.15 }, until: { chunk: 0, f: 0.4 }, zone: 'corridor', untilZone: 'breach', lines: ['corridor-tomb'] },
         // Her ping comes through right after the Squad Leader names it, heard
         // before the player knows whose voice it is or that it's a recording.
-        { id: 'breach', at: { chunk: 0, f: 0.4 }, lines: ['breach-hold', 'breach-go'], then: ['breach-static', 'packet-heard'], duck: true, urgent: true },
-        { id: 'packet', at: { chunk: 0, f: 0.85 }, lines: ['packet-knock', 'packet-dismiss'] }
+        { id: 'breach', at: { chunk: 0, f: 0.4 }, zone: 'breach', lines: ['breach-hold', 'breach-go'], then: ['breach-static', 'packet-heard'], duck: true, urgent: true },
+        // On the authored station both routes pass this zone before the bay.
+        { id: 'packet', at: { chunk: 0, f: 0.85 }, zone: 'packet', lines: ['packet-knock', 'packet-dismiss'] }
       ],
       exitLocked: 'Shuttle locked. Recover the drive and arm the station first.',
+      // The campaign plays the authored mission of this id.
+      mission: 'station',
       clear: 'The shuttle clears the blast. Its damaged drive can only reach the nearest planet.',
       clearMusic: 'crash',
       clearSfx: [['station-blast', 0.5]]
