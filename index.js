@@ -76,6 +76,10 @@
     } finally {
       artReady = true;
       clearTimeout(timeout);
+      // The start screen's status: every atlas in, or playing on fallbacks for now.
+      const complete = ['player', 'enemies', 'pickups'].every(name => atlases[name]);
+      document.body.dataset.assets = complete ? 'ready' : 'partial';
+      document.dispatchEvent(new CustomEvent('commando-assets', { detail: { complete } }));
     }
   }
 
@@ -834,6 +838,16 @@
     voice.play().catch(() => {});
   }
 
+  // Interface cues (combat-audio.js): tick for moving focus with the keys,
+  // confirm, back and denied. Only from deliberate actions: key presses and
+  // activations (a click or tap runs through handleMenuInput once), never
+  // from hover, pointer focus or the focus a re-render moves. Off with
+  // Sound effects; silent until a gesture unlocks audio.
+  function uiCue(name) {
+    if (!SETTINGS.sfx) return false;
+    return Boolean(window.combatAudio?.playUi(name));
+  }
+
   function playLegacyEffect(clip) {
     if (!SETTINGS.sfx) return;
     clip.currentTime = 0;
@@ -1231,6 +1245,20 @@
     const touchKeys = new Map();
     const pressedKeys = new Set();
     let clearTouchInputs = () => {};
+    // Crouch as a stance request (the touch Crouch toggle), separate from a
+    // held Down or aim-down and from ladder intent. While latched the body
+    // crouches on the ground; a successful jump or ladder grab clears it.
+    // Releasing it under a low ceiling keeps the body crouched until it can
+    // stand. Pause, blur, rotation and fullscreen changes release held
+    // contacts but keep the latch, so a paused player resumes in the stance
+    // the button shows; stage entry, retry, death and mode changes reset it.
+    let crouchLatch = false;
+    let stanceBlocked = false;
+    let syncCrouchToggle = () => {};
+    function setCrouchLatch(value) {
+      crouchLatch = Boolean(value);
+      syncCrouchToggle();
+    }
     let jumpBuffer = 0;
     let coyoteTime = 0;
     let accumulator = 0;
@@ -1341,6 +1369,7 @@
     function handleMenuInput(e) {
       if (document.body.dataset.boot !== 'ready') return;
       const previousState = gameState;
+      const previousRow = selectedRow();
       if (gameState === 'shop') {
         // Purchase menu navigation for both weapons and ammo items
         if (e.key === 'ArrowUp') {
@@ -1396,15 +1425,17 @@
               shopNotice = `Requires ${item.cost} gold`;
             }
           }
-          // Play selection sound whenever a purchase is attempted
-          playLegacyEffect(selectSfx);
+          // A purchase or equip confirms; a refused one (short of gold, pouch full) is denied.
+          uiCue(/^Requires|full/.test(shopNotice) ? 'denied' : 'confirm');
         } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
           // Close shop and resume play
+          uiCue('back');
           gameState = 'play';
         }
       } else if (gameState === 'play') {
         if (e.key === 'p' || e.key === 'P') {
           // Open purchase menu
+          uiCue('tick');
           gameState = 'shop';
           shopNotice = '';
           // Highlight the current weapon if present in the shop items.
@@ -1412,6 +1443,7 @@
           menuSelection = idx >= 0 ? idx : 0;
         } else if (e.key === 'Escape') {
           // Open pause/menu overlay
+          uiCue('tick');
           gameState = 'menu';
           mainMenuSelection = 0;
         }
@@ -1437,10 +1469,10 @@
             settingsSelection = 0;
             gameState = 'settings';
           }
-          // Play selection sound when choosing an option on the pause menu
-          playLegacyEffect(selectSfx);
+          uiCue(mainMenuSelection === 0 ? 'back' : 'confirm');
         } else if (e.key === 'Escape') {
           // cancel pause and resume play
+          uiCue('back');
           gameState = 'play';
         }
       } else if (gameState === 'settings') {
@@ -1468,7 +1500,7 @@
               if (!SETTINGS.sfx) {
                 stopEffects();
                 window.combatAudio?.stopStory();
-                selectSfx.pause();
+                window.combatAudio?.stopUi();
               }
             }
             // The music director follows the music level on the next frame.
@@ -1483,10 +1515,11 @@
             SETTINGS.effects = modes[(modes.indexOf(SETTINGS.effects) + step + modes.length) % modes.length];
           }
           clearShotFeedback();
-          // Play selection sound when adjusting a setting
-          playLegacyEffect(selectSfx);
+          // A changed value ticks (turning Sound effects off is silent).
+          uiCue('tick');
         } else if (e.key === 'Escape') {
           // Exit settings and return to the previous menu
+          uiCue('back');
           gameState = prevSettingsState || 'start';
         }
       } else if (gameState === 'start') {
@@ -1498,7 +1531,7 @@
           startMenuSelection = (startMenuSelection + 1) % optionsCount;
         } else if (e.key === 'Enter') {
           if (startMenuSelection === 0) {
-            if (!artReady) return;
+            if (!artReady) { uiCue('denied'); return; }
             openStarMap();
           } else if (startMenuSelection === 1) {
             // open settings from start menu
@@ -1508,8 +1541,7 @@
           } else if (startMenuSelection === 2) {
             openCredits('start');
           }
-          // Play selection sound on start menu action
-          playLegacyEffect(selectSfx);
+          uiCue('confirm');
         }
         // no escape action on start menu
       } else if (gameState === 'credits') {
@@ -1524,7 +1556,7 @@
           roll.scrollTop = e.key === 'Home' ? 0 : roll.scrollHeight;
           creditsRoll.holdUntil = performance.now() + 3000;
         } else if (e.key === 'Enter' || e.key === 'Escape') {
-          playLegacyEffect(selectSfx);
+          uiCue('back');
           leaveCredits();
         }
       } else if (gameState === 'gameover') {
@@ -1532,7 +1564,7 @@
         if (e.key === 'ArrowUp') endSelection = (endSelection + count - 1) % count;
         else if (e.key === 'ArrowDown') endSelection = (endSelection + 1) % count;
         else if (e.key === 'Enter' && endOptions[endSelection]) {
-          playLegacyEffect(selectSfx);
+          uiCue('confirm');
           endOptions[endSelection][1]();
         }
       } else if (gameState === 'cinematic') {
@@ -1548,17 +1580,21 @@
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') mapRow = (mapRow + 1) % rows;
         if (mapRow < STAGES.length && e.key.startsWith('Arrow')) mapPick = mapRow;
         if (e.key === 'Enter') {
-          playLegacyEffect(selectSfx);
-          if (mapRow < STAGES.length) mapPick = mapRow;
-          else if (mapRow === STAGES.length) continueCampaign();
-          else if (mapRow === STAGES.length + 1) startQuickplay(STAGES[mapPick].id);
-          else if (mapRow === STAGES.length + 2) startFirefight(STAGES[mapPick].id);
-          else { gameState = 'start'; startMenuSelection = 0; }
+          const picked = STAGES[mapPick].id;
+          if (mapRow < STAGES.length) { mapPick = mapRow; uiCue('tick'); }
+          else if (mapRow === STAGES.length) { uiCue('confirm'); continueCampaign(); }
+          // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
+          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); startQuickplay(picked); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); startFirefight(picked); }
+          else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
+          uiCue('back');
           gameState = 'start';
           startMenuSelection = 0;
         }
       }
+      // Moving focus with the keys ticks (only when the selection really moved).
+      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
         // Story cues (the self-destruct alarm, door seals) stop with play
@@ -1692,8 +1728,9 @@
       // Horizontal input needs HORIZONTAL; up and down need VERTICAL and an
       // angle within 55° of straight up or down, so a sideways drag never
       // crouches or climbs.
-      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, crouch)
-      //   Jump centre  Space; the same touch can drag into movement
+      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, a held crouch)
+      //   Crouch centre a toggle: a tap latches or releases crouch; a touch
+      //                that drags from it moves instead (and never toggles)
       //   aim ring     AimUp/AimDown: aim high or low without firing
       //   Fire centre  z (one round, held for automatics); dragging from it
       //                aims too, for one-thumb aim and fire
@@ -1708,10 +1745,15 @@
         for (const k of next) if (!contact.keys.has(k)) pressGameplayKey(touchKeys, k);
         contact.keys = next;
       };
-      function endContact(pointerId) {
+      // How a contact ends decides whether it was a tap: only a pointerup
+      // counts. A cancel, lost capture or forced release (pause, blur,
+      // rotation) never acts.
+      const TAP = { slop: 0.22, ms: 600 };
+      function endContact(pointerId, reason = 'cancel') {
         const contact = contacts.get(pointerId);
         if (!contact) return;
         contacts.delete(pointerId);
+        if (reason === 'up' && contact.onTap && !contact.moved && performance.now() - contact.t0 < TAP.ms) contact.onTap();
         holdKeys(contact, new Set());
         try { if (contact.target.hasPointerCapture?.(pointerId)) contact.target.releasePointerCapture(pointerId); } catch {}
         pointerActivity.set(contact.target, performance.now());
@@ -1723,7 +1765,7 @@
         if (event.cancelable) event.preventDefault();
         event.stopPropagation();
         if (contacts.has(event.pointerId)) return null;
-        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null };
+        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null, t0: performance.now(), start: null, moved: false, onTap: null };
         contacts.set(event.pointerId, contact);
         pointerActivity.set(target, performance.now());
         try { target.setPointerCapture(event.pointerId); } catch {}
@@ -1735,8 +1777,12 @@
         const next = new Set(contact.base);
         if (contact.stick) {
           contact.v = contact.stick.vector(event);
-          for (const k of contact.stick.directions(contact.v)) next.add(k);
+          contact.start ??= contact.v;
+          const dirs = contact.stick.directions(contact.v);
+          for (const k of dirs) next.add(k);
           contact.stick.last = contact;
+          // Past the tap slop, or holding a direction at all: a drag, not a tap.
+          if (dirs.length || Math.hypot(contact.v.x - contact.start.x, contact.v.y - contact.start.y) > TAP.slop) contact.moved = true;
         }
         holdKeys(contact, next);
         contact.stick?.sync();
@@ -1750,18 +1796,18 @@
         }, { passive: false });
         // Lifting, a cancel (system gesture, palm) or losing capture ends
         // that one contact only.
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        for (const [type, reason] of [['pointerup', 'up'], ['pointercancel', 'cancel'], ['lostpointercapture', 'lost']]) {
           target.addEventListener(type, event => {
             const contact = contacts.get(event.pointerId);
-            if (contact && contact.target === target) endContact(event.pointerId);
+            if (contact && contact.target === target) endContact(event.pointerId, reason);
           });
         }
         target.addEventListener('contextmenu', event => event.preventDefault());
       }
       // Wherever a pointer's end lands (its control hidden mid-press, or
       // capture taken by another element), it ends that pointer's contact.
-      for (const type of ['pointerup', 'pointercancel']) {
-        document.addEventListener(type, event => endContact(event.pointerId), true);
+      for (const [type, reason] of [['pointerup', 'up'], ['pointercancel', 'cancel']]) {
+        document.addEventListener(type, event => endContact(event.pointerId, reason), true);
       }
       // Keyboard and assistive activation of a native button: one press of
       // its key. The compatibility click after a pointer press is ignored.
@@ -1811,12 +1857,34 @@
           if ([...contacts.values()].some(c => c.target === ring)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
           startContact(event, ring, new Set(), stick);
         }, { passive: false });
+        const crouch = center.dataset.action === 'crouch';
         center.addEventListener('pointerdown', event => {
-          startContact(event, center, new Set([center.dataset.key]), stick);
+          // The Crouch centre takes one contact at a time, holding no key: a
+          // tap toggles, a drag moves like the ring.
+          if (crouch && [...contacts.values()].some(c => c.target === center)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
+          const contact = startContact(event, center, crouch ? new Set() : new Set([center.dataset.key]), stick);
+          if (contact && crouch) contact.onTap = () => { if (gameState === 'play') setCrouchLatch(!crouchLatch); };
         }, { passive: false });
         watchContact(ring);
         watchContact(center);
-        nativeActivation(center, center.dataset.key);
+        if (crouch) {
+          // Keyboard and assistive activation toggle once; the compatibility
+          // click after a touch is ignored (the tap already decided).
+          center.addEventListener('click', event => {
+            event.stopPropagation();
+            if (performance.now() - (pointerActivity.get(center) ?? -Infinity) < POINTER_CLICK_WINDOW) return;
+            if (gameState === 'play') setCrouchLatch(!crouchLatch);
+          });
+          let shown = '';
+          syncCrouchToggle = () => {
+            const stance = crouchLatch ? 'latched' : stanceBlocked ? 'blocked' : 'standing';
+            if (stance === shown) return;
+            shown = stance;
+            center.setAttribute('aria-pressed', String(crouchLatch));
+            center.dataset.stance = stance;
+          };
+          syncCrouchToggle();
+        } else nativeActivation(center, center.dataset.key);
         stick.sync();
         sticks.push(stick);
         return stick;
@@ -1824,8 +1892,8 @@
       makeStick(document.getElementById('stick-move'), 'move');
       makeStick(document.getElementById('stick-aim'), 'aim');
 
-      // The Jump bar: the same buffered Space as the Jump centre. Holding
-      // both is one held Space, so it never jumps twice.
+      // The Jump bar: the touch Jump (a buffered Space). With the keyboard's
+      // Space held as well it is one held Space, so it never jumps twice.
       const jumpBar = document.getElementById('jump-bar');
       jumpBar.addEventListener('pointerdown', event => {
         const contact = startContact(event, jumpBar, new Set(['Space']));
@@ -2127,6 +2195,7 @@
     // End screens list their actions; Enter runs the selected one.
     function showEnd(kind) {
       endKind = kind;
+      setCrouchLatch(false);
       endSelection = 0;
       const next = STAGES[stageIndex + 1];
       const checkpoint = playMode === 'campaign' && sessionEntry?.checkpoint;
@@ -2295,6 +2364,7 @@
       player.hitFlashTimer = 0;
       lastLanding = -Infinity;
       resetGameplayInput();
+      setCrouchLatch(false);
       story = null;
       encounterState = {};
       generateEnvironment();
@@ -2845,10 +2915,16 @@
       musicEntry.scene++;
       resetGameplayInput();
       const beats = data.frames.flatMap((frame, f) => frame.lines.map(line => ({ frame: f, line })));
+      const fromPlay = gameState === 'play';
       scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement };
       gameState = 'scene';
       sceneTitle.textContent = data.title;
+      reclaim(sceneLayer);
+      sceneArt.removeAttribute('data-frame');
       sceneLayer.hidden = false;
+      // Into a story scene from play: up from black (a film's own dip is
+      // already handing over when it opens one).
+      if (fromPlay && !curtainRun) dipCurtain('reveal');
       gameContainer.inert = true;
       menuLayer.inert = true;
       showBeat(0);
@@ -2859,6 +2935,8 @@
     // Missing story art falls back to an existing environment image.
     function setSceneArt(frame) {
       if (sceneArt.dataset.frame === frame.art) return;
+      // A new frame within the scene crossfades from black.
+      if (sceneArt.dataset.frame && !motionOff()) { sceneArt.style.setProperty('--enter-ms', `${VEIL_MS.art}ms`); restartClass(sceneArt, 'is-entering'); }
       sceneArt.dataset.frame = frame.art;
       sceneArt.hidden = false;
       sceneArt.onerror = () => {
@@ -2889,10 +2967,11 @@
       else closeScene(false);
     }
 
-    function closeSceneView() {
+    function closeSceneView(instant = false) {
       const closed = scene;
       scene = null;
-      sceneLayer.hidden = true;
+      // Back to play: the scene fades fast over the live game.
+      if (instant) { reclaim(sceneLayer, false); sceneLayer.hidden = true; } else fadeAway(sceneLayer, VEIL_MS.fast);
       gameContainer.inert = false;
       menuLayer.inert = false;
       return closed;
@@ -2922,12 +3001,18 @@
     // Just after a film closes, a second tap or press meant for the film's
     // Skip must not also skip or advance the scene it opened.
     function sceneGuarded() {
-      return performance.now() - filmClosedAt < FILM_HANDOFF_GUARD_MS;
+      return performance.now() - filmClosedAt < filmHandoffGuardMs();
     }
     // An ignored tap must not leave focus on Skip either.
-    sceneNext.addEventListener('click', () => { if (!sceneGuarded()) advanceScene(); });
-    sceneSkip.addEventListener('click', () => {
-      if (!sceneGuarded()) closeScene(true);
+    // A pointer click counts only if its press began on this scene's own
+    // controls: a late click from taps aimed at the film's Skip (which sat
+    // in the same place) never presses the scene's. Keyboard and assistive
+    // clicks (detail 0) need no press.
+    for (const btn of [sceneNext, sceneSkip]) btn.addEventListener('pointerdown', () => { if (scene && !sceneGuarded()) scene.pressed = btn; });
+    const sceneClick = (btn, event) => !sceneGuarded() && (event.detail === 0 || scene?.pressed === btn);
+    sceneNext.addEventListener('click', event => { if (sceneClick(sceneNext, event)) advanceScene(); });
+    sceneSkip.addEventListener('click', event => {
+      if (sceneClick(sceneSkip, event)) closeScene(true);
       else sceneNext.focus({ preventScroll: true });
     });
     // Keep keyboard focus inside the open scene.
@@ -2938,6 +3023,108 @@
       const i = items.indexOf(document.activeElement);
       items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
     });
+
+
+    // ---------------------------------------------------------------------
+    // Visual handoffs. The game state always changes at once, with one owner
+    // per change (finishFilm, closeScene, openScene, syncMenu); these only
+    // dress it, so a Skip, ended, error or visibility event arriving with
+    // another can't complete anything twice. An outgoing layer stays up as
+    // an inert ghost and fades; the curtain dips through black above it.
+    // Timers end every one (animationend can be absent), a new curtain
+    // settles the old one at once, and with reduced effects, reduced motion
+    // or a hidden tab there is no motion at all.
+    const curtainEl = document.getElementById('curtain');
+    const VEIL_MS = { dip: 760, reveal: 460, fast: 160, art: 260, video: 460 };
+    const veilLog = [];
+    const ghosts = new Map();   // layer → { timer, onGone }
+    let curtainRun = null;      // { kind, timers, ghost }
+    const motionOff = () => effectsReduced() || document.hidden;
+
+    function restartClass(el, cls) {
+      el.classList.remove(cls);
+      void el.offsetWidth;   // restart the animation
+      el.classList.add(cls);
+    }
+    // An outgoing layer: inert, unannounced and fading; hidden by a timer.
+    function fadeAway(el, ms = VEIL_MS.fast, onGone = null) {
+      reclaim(el, false);
+      if (el.contains(document.activeElement)) document.activeElement.blur();
+      const gone = () => {
+        ghosts.delete(el);
+        el.hidden = true;
+        el.inert = false;
+        el.removeAttribute('aria-hidden');
+        el.classList.remove('is-leaving');
+        el.style.removeProperty('--leave-ms');
+        onGone?.();
+      };
+      if (motionOff() || el.hidden) { gone(); return; }
+      el.inert = true;
+      el.setAttribute('aria-hidden', 'true');
+      el.style.setProperty('--leave-ms', `${ms}ms`);
+      restartClass(el, 'is-leaving');
+      ghosts.set(el, { timer: setTimeout(gone, ms + 40), gone });
+      veilLog.push({ kind: 'fade', layer: el.id, at: Math.round(performance.now()) });
+    }
+    // A layer coming back while its ghost still fades: stop the fade, keep it
+    // up and live (or, with `finish`, run the fade's end now).
+    function reclaim(el, keep = true) {
+      const g = ghosts.get(el);
+      if (!g) return;
+      clearTimeout(g.timer);
+      ghosts.delete(el);
+      if (!keep) { g.gone(); return; }
+      el.inert = false;
+      el.removeAttribute('aria-hidden');
+      el.classList.remove('is-leaving');
+      el.style.removeProperty('--leave-ms');
+    }
+    function settleCurtain() {
+      const run = curtainRun;
+      if (!run) return;
+      curtainRun = null;
+      run.timers.forEach(clearTimeout);
+      if (run.ghost) reclaim(run.ghost, false);
+      curtainEl.hidden = true;
+      curtainEl.removeAttribute('data-kind');
+      curtainEl.removeAttribute('data-dark');
+    }
+    // 'dip': to black over `ghost` (which goes once covered), then up into
+    // the new state. 'reveal': from black up into it. Taps while it is dark
+    // land on the curtain, never on the destination's controls.
+    function dipCurtain(kind, ghost = null, onGhostGone = null) {
+      settleCurtain();
+      if (ghost) {
+        reclaim(ghost, false);
+        ghost.inert = true;
+        ghost.setAttribute('aria-hidden', 'true');
+        if (ghost.contains(document.activeElement)) document.activeElement.blur();
+        ghosts.set(ghost, { timer: null, gone: () => { ghosts.delete(ghost); ghost.hidden = true; ghost.inert = false; ghost.removeAttribute('aria-hidden'); onGhostGone?.(); } });
+      }
+      if (motionOff()) { if (ghost) reclaim(ghost, false); return; }
+      const total = kind === 'dip' ? VEIL_MS.dip : VEIL_MS.reveal;
+      const covered = kind === 'dip' ? Math.round(total * 0.36) : 0;
+      const light = kind === 'dip' ? Math.round(total * 0.52) : 120;
+      curtainEl.hidden = false;
+      curtainEl.dataset.kind = kind;
+      curtainEl.dataset.dark = 'true';
+      curtainEl.style.setProperty('--t-dip', `${VEIL_MS.dip}ms`);
+      restartClass(curtainEl, 'run');
+      const run = { kind, ghost, timers: [] };
+      curtainRun = run;
+      if (ghost) run.timers.push(setTimeout(() => { if (curtainRun === run) { run.ghost = null; reclaim(ghost, false); } }, covered));
+      run.timers.push(setTimeout(() => { if (curtainRun === run) curtainEl.dataset.dark = 'false'; }, light));
+      run.timers.push(setTimeout(() => { if (curtainRun === run) settleCurtain(); }, total + 40));
+      veilLog.push({ kind, ghost: ghost?.id || null, at: Math.round(performance.now()) });
+    }
+    // A hidden tab ends every handoff where it was going.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      settleCurtain();
+      for (const el of [...ghosts.keys()]) reclaim(el, false);
+    });
+    window.commandoVeil = { log: veilLog, busy: () => Boolean(curtainRun) || ghosts.size > 0, ghosts: () => [...ghosts.keys()].map(el => el.id), curtain: () => curtainRun?.kind || null };
 
     // ---------------------------------------------------------------------
     // Stage-entry films. The video loads only when its entry starts and is
@@ -2953,7 +3140,10 @@
     // errors) or no progress for this long while visible: carry on.
     const FILM_START_MS = 8000;
     const FILM_STALL_MS = 5000;
-    const FILM_HANDOFF_GUARD_MS = 400;
+    // Until the handoff dip has revealed the scene (or 400 ms without
+    // motion): the scene's Skip sits where the film's was, so spam meant for
+    // one never presses the other.
+    const filmHandoffGuardMs = () => (motionOff() ? 400 : VEIL_MS.dip + 60);
     let film = null;
     let playStarted = false;
     let filmClosedAt = -Infinity;
@@ -2979,8 +3169,11 @@
       const volume = filmVolume();
       filmVideo.volume = Math.min(1, volume);
       filmVideo.muted = volume === 0;
+      reclaim(filmLayer);
       filmVideo.src = data.src;
       filmLayer.hidden = false;
+      // From black: the menu is already gone; the footage fades up.
+      if (!motionOff()) restartClass(filmVideo, 'is-entering');
       gameContainer.inert = true;
       menuLayer.inert = true;
       syncMenu();
@@ -3012,10 +3205,16 @@
       filmClosedAt = performance.now();
       filmLog.push({ id: done.id, reason, at: Math.round(filmVideo.currentTime * 1000) / 1000 });
       filmVideo.pause();
-      filmVideo.removeAttribute('src');
-      filmVideo.load();
-      filmLayer.hidden = true;
+      // The last frame dips to black (an inert ghost), then the media is
+      // released; whatever the film opens is already live underneath.
+      const release = () => {
+        if (film) return;   // a new film has the element now
+        filmVideo.removeAttribute('src');
+        filmVideo.load();
+        filmVideo.classList.remove('is-entering');
+      };
       filmCaption.hidden = true;
+      dipCurtain('dip', filmLayer, release);
       gameContainer.inert = false;
       menuLayer.inert = false;
       if (filmLayer.contains(document.activeElement)) document.activeElement.blur();
@@ -3046,6 +3245,8 @@
     }
 
     filmVideo.addEventListener('ended', () => finishFilm('ended'));
+    // A play request that settles after its film closed must not leave the element playing.
+    filmVideo.addEventListener('play', () => { if (!film) filmVideo.pause(); });
     filmVideo.addEventListener('error', () => { if (film && filmVideo.getAttribute('src')) finishFilm('error'); });
     filmSkip.addEventListener('click', () => finishFilm('skip'));
     // A hidden tab pauses the film; it resumes where it was on return.
@@ -3297,7 +3498,8 @@
       story = null;
       storyPlan = null;
       stopStorySfx();
-      if (scene) closeSceneView();
+      if (scene) closeSceneView(true);
+      settleCurtain();
       stageBanner = null;
       player.x = 100;
       player.height = player.baseHeight;
@@ -4435,6 +4637,7 @@
       const key = player.weapon;
       const weapon = WEAPONS[key];
       const wasGrounded = player.onGround;
+      const wasClimbing = player.isClimbing;
       const up = held('ArrowUp') || held('w');
       const down = held('ArrowDown') || held('s');
       const left = held('ArrowLeft') || held('a');
@@ -4475,9 +4678,14 @@
         coyoteTime = 0;
       }
 
-      player.isDucking = !player.isClimbing && ((wasGrounded && (down || aimDown) && !(up || aimUp)) || !canStand);
+      // A ladder grab is a deliberate stand: it clears the latch.
+      if (player.isClimbing && !wasClimbing) setCrouchLatch(false);
+      player.isDucking = !player.isClimbing && ((wasGrounded && (((down || aimDown) && !(up || aimUp)) || crouchLatch)) || !canStand);
       player.height = player.isDucking ? Math.floor(player.baseHeight * 0.6) : player.baseHeight;
       player.y = bottom - player.height;
+      // The toggle shows when standing is requested but blocked overhead.
+      stanceBlocked = player.isDucking && !canStand && !crouchLatch;
+      syncCrouchToggle();
 
       if (player.isClimbing) {
         player.vx = 0;
@@ -4491,6 +4699,8 @@
           player.vy = -MOVEMENT.jumpSpeed;
           jumpBuffer = 0;
           coyoteTime = 0;
+          // Jumping stands up for good: the latch doesn't re-crouch on landing.
+          setCrouchLatch(false);
           playLegacyEffect(jumpSfx);
         }
         player.vy += MOVEMENT.gravity;
@@ -6834,6 +7044,10 @@
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
       if (mode === 'start') {
+        const drift = element('div', 'title-drift');
+        drift.setAttribute('aria-hidden', 'true');
+        drift.append(element('span', 'title-light'));
+        menuLayer.prepend(drift);
         // Wordmark: a tracked SPACE over a heavy COMMANDO, then a short line.
         heading.textContent = '';
         heading.classList.add('wordmark');
@@ -6972,9 +7186,15 @@
       const mode = document.body.dataset.boot === 'ready' ? gameState : 'boot';
       const changed = mode !== menuMode;
       if (changed) {
+        const previous = menuMode;
         menuMode = mode;
         buildMenu(mode);
+        // Menus fade in fast; coming back to the title dips up from black.
+        const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
+        if (panel && !motionOff()) panel.classList.add('is-entering');
+        if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
+        document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
         document.body.dataset.state = mode;
       }
       if (menuLayer.hidden) return;

@@ -81,6 +81,14 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  /* Transition tokens. Ordinary overlays (menus, a closing scene, a scene
+     frame) fade fast; large handoffs (boot to title, film to scene, into a
+     story scene, back to the title) dip briefly through black. Nothing
+     fades between an input and its gameplay feedback. */
+  --t-fast: 160ms;
+  --t-cine: 460ms;
+  --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --ease-cine: cubic-bezier(.45, 0, .25, 1);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -200,13 +208,52 @@ button:disabled { cursor: wait; opacity: .6; }
   inset: 0;
   background: linear-gradient(90deg, #07090dee 0%, #07090da0 44%, transparent 80%);
 }
-.launch-panel { position: relative; }
+/* Title atmosphere: the shipped backdrop drifts slowly on its own
+   composited layer with a faint band of light crossing it; the gradient
+   and the labels above never move. Paused while hidden or covered, a
+   still under reduced motion (the element's own background stays as the
+   still and the fallback). */
+.title-drift { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.title-drift::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #0b1118 url("assets/ui/orbital-breach.webp") right center / cover no-repeat;
+  animation: title-drift 64s ease-in-out infinite alternate;
+  will-change: transform;
+}
+.title-light {
+  position: absolute;
+  inset: 0 -40%;
+  background: linear-gradient(100deg, #0000 38%, #8adddf12 47%, #f4c37b10 52%, #0000 61%);
+  animation: title-light 26s linear infinite;
+  will-change: transform;
+}
+@keyframes title-drift { from { transform: scale(1.03) translate3d(0, 0, 0); } to { transform: scale(1.08) translate3d(-1.6%, -1.1%, 0); } }
+@keyframes title-light { from { transform: translate3d(-28%, 0, 0); } to { transform: translate3d(28%, 0, 0); } }
+.start-screen::before, .title-art.menu-layer::before { z-index: 1; }
+.launch-panel, .title-art .menu-panel { position: relative; z-index: 2; }
+html[data-hidden] .title-drift::before, html[data-hidden] .title-light,
+body:not([data-boot="start"]) #tap-to-start .title-drift::before, body:not([data-boot="start"]) #tap-to-start .title-light,
+body[data-state]:not([data-state="start"]) .menu-layer .title-drift::before, body[data-state]:not([data-state="start"]) .menu-layer .title-light { animation-play-state: paused; }
+body[data-effects="reduced"] .title-drift::before, body[data-effects="reduced"] .title-light { animation: none; }
+body[data-effects="reduced"] .title-light { display: none; }
+/* The start-screen status: a compact spinner while loading, then a settled line. */
+.boot-status { display: flex; align-items: center; gap: .55em; min-height: 1.4em; margin: 14px 0 0; font-size: 14px; color: var(--muted); text-shadow: 0 1px 6px #000; }
+.boot-status .spinner { width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid #8adddf40; border-top-color: var(--cyan); border-radius: 50%; animation: spin .9s linear infinite; }
+.boot-status:not([data-state="loading"]) .spinner { display: none; }
+.boot-status[data-state="ready"] { color: var(--cleared); }
+.boot-status[data-state="partial"], .boot-status[data-state="slow"] { color: var(--amber); }
+.boot-status[data-state="ready"]::before { content: "✓"; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .boot-status .spinner { border-top-color: var(--cyan); border-right-color: var(--cyan); } }
 .launch-panel h1 {
   margin-bottom: clamp(20px, 5vh, 44px);
   font-size: clamp(44px, min(9vw, 20vh), 128px);
 }
 .launch-panel .primary-button { min-width: 200px; font-size: 17px; }
-.intro-layer { z-index: 3; background: #05070a; display: grid; place-items: center; }
+.intro-layer { z-index: 3; background: #000; display: grid; place-items: center; }
+.intro-layer.is-leaving { --leave-ms: var(--t-cine); }
 .intro-layer video { display: block; width: 100%; height: 100%; object-fit: contain; }
 #skip-intro { position: absolute; bottom: max(12px, var(--safe-bottom)); right: max(12px, var(--safe-right)); background: #13171dd9; }
 
@@ -539,6 +586,27 @@ button:disabled { cursor: wait; opacity: .6; }
   .story-caption { top: calc(100% + 6px); right: 0; width: 100%; }
 }
 
+/* --------------------------------------------------------- transitions
+   Visual only: the game has already moved on underneath. An outgoing layer
+   is inert and fades as a ghost; the curtain dips through black above
+   everything for the large handoffs, swallowing taps while it is dark.
+   Timers in the script finish every one, so a missing animationend (reduced
+   motion, a hidden tab, a removed element) never strands an overlay. */
+.is-entering { animation: fade-in var(--enter-ms, var(--t-fast)) var(--ease-out) both; }
+.is-leaving { animation: fade-out var(--leave-ms, var(--t-fast)) var(--ease-out) forwards; pointer-events: none !important; }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+.curtain { position: absolute; inset: 0; z-index: 6; background: #000; opacity: 0; pointer-events: none; }
+body[data-touch] .curtain { position: fixed; }
+/* A dip: to black over the ghost, a short hold, then up into the destination. */
+.curtain.run[data-kind="dip"] { animation: curtain-dip var(--t-dip, 760ms) var(--ease-cine) forwards; }
+.curtain.run[data-kind="reveal"] { animation: curtain-reveal var(--t-cine) var(--ease-cine) forwards; }
+.curtain[data-dark="true"] { pointer-events: auto; }
+@keyframes curtain-dip { 0% { opacity: 0; } 36%, 52% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes curtain-reveal { from { opacity: 1; } to { opacity: 0; } }
+.menu-layer:not([hidden]) .menu-panel.is-entering { animation-name: panel-in; }
+@keyframes panel-in { from { opacity: 0; transform: translateY(6px); } }
+
 /* ------------------------------------------------------------- scenes */
 .story-scene {
   position: absolute;
@@ -548,16 +616,24 @@ button:disabled { cursor: wait; opacity: .6; }
   background: #040507;
   font-size: clamp(12px, 2.1cqw, 18px);
 }
-.scene-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.story-scene::after { content: ""; position: absolute; inset: 55% 0 0; background: linear-gradient(#04050700, #040507de); pointer-events: none; }
-.scene-caption { position: absolute; z-index: 1; left: 50%; bottom: max(4%, 10px, var(--safe-bottom)); transform: translateX(-50%); width: min(92%, 760px); min-height: 4.2em; }
+/* Shadowbox: the still is contained on black (nothing cropped, faces stay in
+   frame in portrait and landscape) under a restrained vignette, with a
+   scrim behind the caption. */
+.scene-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.story-scene::before { content: ""; position: absolute; inset: 0; z-index: 0; background: radial-gradient(ellipse 78% 72% at 50% 46%, #0000 58%, #000a 100%); pointer-events: none; }
+.story-scene::after { content: ""; position: absolute; inset: 58% 0 0; background: linear-gradient(#04050700, #040507d0 70%, #040507eb); pointer-events: none; }
+.scene-caption { position: absolute; z-index: 1; left: 50%; bottom: calc(max(3.5%, 10px) + var(--safe-bottom)); transform: translateX(-50%); width: min(92%, 760px, 100% - var(--safe-left) - var(--safe-right) - 20px); min-height: 4.2em; box-shadow: 0 6px 22px #000c; }
 .scene-caption .caption-speaker { display: block; font-size: .9em; letter-spacing: .09em; text-transform: uppercase; }
 .scene-actions { position: absolute; z-index: 1; top: max(3%, 8px, var(--safe-top)); right: max(2%, 8px, var(--safe-right)); display: flex; gap: 8px; }
 .scene-actions button { min-height: 44px; min-width: 44px; }
 #scene-skip, #film-skip { background: #13171dd9; }
 /* Stage-entry films: letterboxed on black, captions only for speech. */
-.stage-film { position: absolute; inset: 0; z-index: 3; overflow: hidden; background: #040507; font-size: clamp(12px, 2.1cqw, 18px); }
-.film-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #040507; }
+.stage-film { position: absolute; inset: 0; z-index: 3; overflow: hidden; background: #000; font-size: clamp(12px, 2.1cqw, 18px); }
+/* Footage is contained on black, its frame softened by a vignette. */
+.film-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.stage-film::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse 85% 80% at 50% 50%, #0000 62%, #0009 100%); pointer-events: none; }
+.stage-film .scene-caption, .stage-film .scene-actions { z-index: 2; }
+.film-video.is-entering { --enter-ms: var(--t-cine); }
 
 /* ---------------------------------------------- handheld thumb controls
    Two sticks over the playfield's lower corners and a few compact buttons
@@ -681,6 +757,14 @@ body:not([data-state="play"]) .touch-controls { display: none; }
    and the bar sink with an inner ring. */
 .stick[data-center="true"] .stick-center { transform: scale(.9); outline: 3px solid currentColor; outline-offset: 3px; }
 .stick[data-ring="true"] .ring-mark { border-width: 6px; }
+/* The Crouch toggle. Latched (aria-pressed) is a filled, squared-off
+   button with a down chevron: a lasting state, unlike the momentary
+   shrink-and-outline of a finger on it. Released but still held down by a
+   low ceiling, it shows a dashed border until the body can stand. */
+.stick-move .crouch-toggle { font-size: 11px; letter-spacing: .06em; }
+.stick-move .crouch-toggle[aria-pressed="true"] { background: var(--cyan); border-color: #e9fbfc; color: #0b1a1d; border-radius: 30%; box-shadow: 0 0 0 3px #0b1a1d, 0 0 0 5px var(--cyan); }
+.stick-move .crouch-toggle[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; bottom: 14%; width: 10px; height: 10px; margin-left: -5px; border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; transform: rotate(45deg); }
+.stick-move .crouch-toggle[data-stance="blocked"] { border-style: dashed; border-color: var(--amber); }
 .jump-bar.pressed { transform: translateY(2px); box-shadow: inset 0 0 0 2px currentColor; }
 .control-btn.pressed { transform: translateY(2px) scale(.96); box-shadow: inset 0 0 0 2px currentColor; }
 /* The Grenade button: beside the bar in landscape, above it in portrait. */
@@ -797,6 +881,7 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .curtain { display: none !important; }
 }
 
 /* ------------------------------------------------------------ credits */

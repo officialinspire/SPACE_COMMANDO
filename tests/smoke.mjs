@@ -141,7 +141,8 @@ const GROUPS = {
     check('fresh campaign: Continue opens the station approach film', s.gs === 'cinematic' && /station-hangar/.test(s.src), JSON.stringify(s));
     await k.press('Escape'); await wait(500);
     check('station: skip → docking still scene, once', (await g.ev(`gameState + ':' + (scene && scene.id) + ':' + window.commandoFilm.log.length`)) === 'scene:docking:1');
-    await k.press('Escape'); await wait(200);
+    // (Past the handoff guard: a second Escape within it would only have been meant for the film.)
+    await wait(400); await k.press('Escape'); await wait(200);
     check('station: skip scene → play', (await g.ev(`gameState`)) === 'play');
     // Each later stage from its predecessor's clear screen: film → play, once.
     for (const [id, file] of [['jungle', 'jungle-flyover'], ['cyber', 'cyber-megacity'], ['desert', 'desert-temple-approach']]) {
@@ -720,6 +721,455 @@ const GROUPS = {
       await g.ev(`handleMenuInput({ key: 'Escape' }); leaveStage(); 1`); await wait(150);
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- UI cues, loading status, title motion
+  async polish() {
+    // Cue recipes, rendered offline: short, distinct, pitched apart from gunfire and speech.
+    {
+      const g = await page({});
+      const r = await g.ev(`(async () => { const out = {}; for (const n of ['tick', 'confirm', 'back', 'denied']) out[n] = await window.combatAudio.renderUi(n); return out; })()`);
+      const v = Object.values(r);
+      check('UI cues: four original recipes, each under 0.25 s, audible and distinct', v.every(x => x && x.length < 0.25 && x.peak > 0.02 && x.peak < 0.5) && new Set(v.map(x => x.hash)).size === 4, JSON.stringify(r));
+      check('UI cues: navigation and confirm are pitched high, back lower, denied lowest (below speech fundamentals-plus-formants and clear of broadband gunfire)', r.tick.pitch > 2000 && r.confirm.pitch > 1200 && r.back.pitch < r.confirm.pitch && r.denied.pitch < 400, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, x]) => [k, x.pitch]))));
+      // Keyboard: arrows tick only when the selection moves; Enter confirms; Escape goes back; a value change ticks.
+      const log = () => g.ev(`window.combatAudio.uiLog.slice()`);
+      const clear = () => g.ev(`window.combatAudio.uiLog.length = 0; 1`);
+      await clear();
+      await g.page.keyboard.press('ArrowDown'); await wait(120);
+      await g.page.keyboard.press('Enter'); await wait(120);
+      await g.page.keyboard.press('ArrowRight'); await wait(120);
+      await g.page.keyboard.press('Escape'); await wait(120);
+      let l = await log();
+      check('UI cues keyboard: ArrowDown ticks, Enter (Settings) confirms, a changed value ticks, Escape goes back', l.join() === 'tick,confirm,tick,back', l.join());
+      // Hover and re-render focus are silent; a click confirms exactly once (no pointer + compatibility click double).
+      await clear();
+      const rows = g.page.locator('.menu-layer .menu-row');
+      for (let i = 0; i < 3; i++) { const b = await rows.nth(i).boundingBox(); await g.page.mouse.move(b.x + 10, b.y + 10); await wait(60); }
+      await g.ev(`syncMenu(true); buildMenu('start'); syncMenu(true); 1`); await wait(60);
+      const quiet = await log();
+      await rows.nth(1).click(); await wait(200);
+      l = await log();
+      check('UI cues pointer: hover and focus moved by a re-render are silent; one click confirms once', quiet.length === 0 && l.join() === 'confirm', JSON.stringify({ quiet, l }));
+      // Locked actions are denied: Quickplay and FIREFIGHT on a locked or unbeaten destination; Star map before the art is ready.
+      await g.ev(`handleMenuInput({ key: 'Escape' }); campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; openStarMap(); syncMenu(true); mapPick = 1; syncMenu(); 1`); await wait(100);
+      await clear();
+      await g.page.locator('.map-actions .action-firefight').click({ force: true }); await wait(120);
+      await g.ev(`mapPick = 3; syncMenu(); 1`);
+      await g.page.locator('.map-actions .action-quickplay').click({ force: true }); await wait(120);
+      l = await log();
+      check('UI cues locked: an unbeaten FIREFIGHT and a locked Quickplay sound denied and do nothing', l.join() === 'denied,denied' && (await g.ev(`gameState`)) === 'map', l.join());
+      // SFX Off: nothing; caps: at most two at once; ticks rate-limited; a hidden tab stops and blocks them.
+      const caps = await g.ev(`(() => { const out = {}; SETTINGS.sfx = false; out.off = uiCue('confirm'); SETTINGS.sfx = true;
+        for (let i = 0; i < 8; i++) window.combatAudio.playUi('confirm'); out.voices = window.combatAudio.uiVoices();
+        let ticks = 0; for (let i = 0; i < 6; i++) if (window.combatAudio.playUi('tick')) ticks++; out.ticks = ticks; return out; })()`);
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const hidden = await g.ev(`({ voices: window.combatAudio.uiVoices(), played: window.combatAudio.playUi('confirm') })`);
+      await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      check('UI cues limits: Sound effects Off is silent; eight confirms leave at most two voices; a burst of ticks plays once; a hidden tab stops them and plays none', caps.off === false && caps.voices <= 2 && caps.ticks === 1 && hidden.voices === 0 && hidden.played === false, JSON.stringify({ caps, hidden }));
+      // Gameplay and story cues are untouched.
+      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'squelch', gain: 0.16 }), legacy: typeof selectSfx }))()`);
+      check('UI cues: story recipes still render; the in-world interact clip is kept', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
+      check('UI cues: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Before a gesture: no context, no cue.
+    {
+      const g = await page({ boot: false });
+      const r = await g.ev(`({ played: window.combatAudio.playUi('confirm') })`);
+      check('UI cues: nothing plays before a user gesture unlocks audio', r.played === false, JSON.stringify(r));
+      await g.close();
+    }
+    // Touch: a tap on a menu row confirms once; the touch Menu button ticks once (not again for its click).
+    {
+      const g = await page({ device: 'Pixel 5', viewport: { width: 390, height: 844 }, films: false });
+      await g.ev(`window.combatAudio.uiLog.length = 0; 1`);
+      await g.page.locator('.menu-layer .menu-row').nth(1).tap(); await wait(300);
+      const a = await g.ev(`window.combatAudio.uiLog.slice()`);
+      await g.ev(`handleMenuInput({ key: 'Escape' }); campaign.unlocked = ['station']; startQuickplay('station'); window.combatAudio.uiLog.length = 0; 1`); await wait(200);
+      await g.page.locator('[data-key="Escape"]').tap(); await wait(400);
+      const b = await g.ev(`({ log: window.combatAudio.uiLog.slice(), gs: gameState })`);
+      check('UI cues touch: a tapped row confirms once; the Menu button opens the pause menu with one tick', a.join() === 'confirm' && b.log.join() === 'tick' && b.gs === 'menu', JSON.stringify({ a, b }));
+      await g.close();
+    }
+    // Loading status: tied to the atlases; Tap to start usable while loading; settles on fallbacks or a timeout; announced once per change.
+    const statusWatch = () => { window.__statusChanges = []; document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => window.__statusChanges.push(document.querySelector('.boot-status-text').textContent)).observe(document.getElementById('boot-status'), { subtree: true, childList: true, characterData: true })); };
+    {
+      const g = await page({ boot: false, init: statusWatch });
+      await g.page.route('**/assets/sprites/manifest.json', async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
+      await g.page.reload(); await wait(400);
+      const loading = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, role: document.getElementById('boot-status').getAttribute('role'), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
+      await g.page.click('#launch-game');
+      const intro = await g.page.evaluate(() => ({ boot: document.body.dataset.boot }));
+      await g.page.waitForFunction(() => document.body.dataset.assets, null, { timeout: 15000 });
+      const after = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, changes: window.__statusChanges.slice(), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
+      check('loading status: a spinner and "Loading game data…" while the atlases load; Tap to start works meanwhile; then Ready, announced once', loading.state === 'loading' && loading.role === 'status' && loading.spinner !== 'none' && intro.boot === 'intro' && after.state === 'ready' && after.changes.join('|') === 'Ready' && after.spinner === 'none', JSON.stringify({ loading, intro, after }));
+      await g.close();
+    }
+    {
+      const g = await page({ boot: false, block: ['**/assets/sprites/*.webp'], init: statusWatch });
+      await g.page.waitForFunction(() => document.body.dataset.assets, null, { timeout: 15000 });
+      const r = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, text: document.querySelector('.boot-status-text').textContent, changes: window.__statusChanges.length }));
+      check('loading status: missing atlases settle as "Ready · some art is still on its way" (fallback art), once', r.state === 'partial' && /still on its way/.test(r.text) && r.changes === 1, JSON.stringify(r));
+      await g.close();
+    }
+    {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+      const p = await context.newPage();
+      await p.route('**/SPACE_COMMANDO/index.js', r => r.abort());
+      await p.goto(ORIGIN + BASE);
+      const g = { page: p, close: () => context.close() };
+      await wait(15600);
+      const r = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, text: document.querySelector('.boot-status-text').textContent }));
+      await g.page.click('#launch-game');
+      const boot = await g.page.evaluate(() => document.body.dataset.boot);
+      check('loading status: with the game script unavailable it settles after 15 s ("Still loading · you can start now") and Tap to start still works', r.state === 'slow' && /you can start now/.test(r.text) && boot === 'intro', JSON.stringify({ r, boot }));
+      await g.close();
+    }
+    // Title motion: running on the title, paused when hidden or covered, a still under reduced motion; labels and focus never move.
+    {
+      const g = await page({});
+      const anim = () => g.page.evaluate(() => document.getAnimations().filter(a => /title-(drift|light)/.test(a.animationName) && a.effect.target.closest(".menu-layer")).map(a => a.animationName + ':' + a.playState).sort().join());
+      const box = async () => JSON.stringify(await g.page.locator('.menu-layer .menu-row').first().boundingBox());
+      await wait(800); const run = await anim(); const b0 = await box(); await wait(2500); const b1 = await box();  // past the panel's own entrance
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const hid = await anim();
+      await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      await g.ev(`openStarMap(); syncMenu(true); 1`); await wait(100);
+      const covered = await g.page.evaluate(() => document.querySelectorAll('.menu-layer .title-drift').length);
+      await g.ev(`gameState = 'start'; SETTINGS.effects = 'reduced'; syncMenu(true); 1`); await wait(100);
+      const red = await anim();
+      check('title motion: the backdrop drift and light run on the title; paused while hidden; gone under the Star Map; none with reduced effects; the menu labels stay put', /title-drift:running/.test(run) && /title-light:running/.test(run) && /title-drift:paused/.test(hid) && covered === 0 && red === '' && b0 === b1, JSON.stringify({ run, hid, covered, red, b0, b1 }));
+      await g.close();
+    }
+    {
+      const g = await page({ reducedMotion: 'reduce' });
+      const anim = await g.page.evaluate(() => document.getAnimations().filter(a => /title-(drift|light)/.test(a.animationName)).length);
+      check('title motion: prefers-reduced-motion shows the still', anim === 0, String(anim));
+      await g.close();
+    }
+    // Repeated start/retry cycles across every mode: no errors, nothing left over.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS);
+      const r = await g.ev(`(() => { campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber', 'desert'], entry: null }; const out = [];
+        for (let i = 0; i < 6; i++) { for (const id of ['station', 'jungle', 'cyber', 'desert']) { startStage('campaign', id, 100 + i, defaultLoadout()); if (scene) closeScene(true); for (let k = 0; k < 30; k++) updateGame(STEP_MS); retryStage(); if (scene) closeScene(true); startQuickplay(id); for (let k = 0; k < 30; k++) updateGame(STEP_MS); startFirefight(id, 7 + i); for (let k = 0; k < 30; k++) updateGame(STEP_MS); } }
+        return { gs: gameState, mode: playMode, ghosts: window.commandoVeil.ghosts().length, curtain: !document.getElementById('curtain').hidden, scene: !!scene, film: !!window.commandoFilm.open(), keys: touchKeys.size + keyboardKeys.size }; })()`);
+      await wait(1000);
+      const settled = await g.ev(`({ ghosts: window.commandoVeil.ghosts().length, curtain: !document.getElementById('curtain').hidden, music: Object.values(window.commandoMusic.tracks).filter(t => !t.audio.paused).length })`);
+      check('repeated start/retry cycles (6 × four stages × campaign, retry, Quickplay, FIREFIGHT): ends cleanly in FIREFIGHT, nothing left over, at most two music tracks', r.gs === 'play' && r.mode === 'firefight' && !r.scene && !r.film && settled.ghosts === 0 && !settled.curtain && settled.music <= 2, JSON.stringify({ r, settled }));
+      check('repeated cycles: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ----------------------------------------------------- transitions
+  async transitions() {
+    const STATE = `({ gs: gameState, boot: document.body.dataset.boot, scene: scene && scene.id, sceneIndex: scene ? scene.index : null, film: !!window.commandoFilm.open(), films: window.commandoFilm.log.length,
+      curtain: !document.getElementById('curtain').hidden, dark: document.getElementById('curtain').dataset.dark || null, busy: window.commandoVeil.busy(), ghosts: window.commandoVeil.ghosts(),
+      filmHidden: document.getElementById('stage-film').hidden, filmInert: document.getElementById('stage-film').inert, sceneHidden: document.getElementById('story-scene').hidden,
+      introHidden: document.getElementById('intro-layer').hidden, splashHidden: document.getElementById('tap-to-start').hidden, src: !!window.commandoFilm.video.getAttribute('src'), videoPaused: window.commandoFilm.video.paused,
+      focus: document.activeElement && (document.activeElement.id || document.activeElement.className || document.activeElement.tagName), focusLive: !document.activeElement || document.activeElement === document.body || !document.activeElement.closest('[hidden], [inert], [aria-hidden="true"]'),
+      leaving: document.querySelectorAll('.is-leaving').length, held: [...touchKeys.keys()].join(), contacts: window.commandoTouch ? window.commandoTouch.contacts.size : 0,
+      veils: window.commandoVeil.log.map(v => v.kind + (v.ghost ? ':' + v.ghost : v.layer ? ':' + v.layer : '')).join(' ') })`;
+    const settled = s => !s.curtain && !s.busy && !s.ghosts.length && !s.leaving;
+    // Boot: splash → studio intro → title. The title is live at once; the intro fades out as an inert ghost and is gone shortly after.
+    {
+      const g = await page({ boot: false });
+      await g.page.click('#launch-game'); await wait(40);
+      const splash = await g.page.evaluate(() => ({ splash: document.getElementById('tap-to-start').className, inert: document.getElementById('tap-to-start').inert, intro: !document.getElementById('intro-layer').hidden }));
+      await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
+      await g.page.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready', null, { timeout: 20000 });
+      const leaving = await g.page.evaluate(() => ({ cls: document.getElementById('intro-layer').className, inert: document.getElementById('intro-layer').inert, hidden: document.getElementById('intro-layer').hidden }));
+      await g.page.waitForFunction(() => window.__ev('artReady'), null, { timeout: 10000 });
+      await wait(700);
+      const s = await g.ev(STATE);
+      check('transitions boot: the splash fades out inert, the intro fades in; skipping leaves the title live at once while the intro fades as an inert ghost, gone within 0.7 s; focus on the title', /is-leaving/.test(splash.splash) && splash.inert && splash.intro && (leaving.hidden || (/is-leaving/.test(leaving.cls) && leaving.inert)) && s.introHidden && s.splashHidden && s.boot === 'ready' && s.gs === 'start' && /menu-row/.test(s.focus) && !s.leaving, JSON.stringify({ splash, leaving, s }));
+      // Normal playback: Continue → film (fading up) → it plays → Skip → a dip to black over the last frame into the docking scene.
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter'); await wait(1500);
+      const playing = await g.ev(`({ ...${STATE}, t: window.commandoFilm.video.currentTime, entering: window.commandoFilm.video.classList.contains('is-entering') })`);
+      await g.page.click('#film-skip');
+      const during = await g.ev(STATE);
+      await wait(1100);
+      const after = await g.ev(STATE);
+      check('transitions film: the footage fades up from black and plays; Skip hands over at once (the scene is live) while the film dips to black as an inert ghost; the media is released and nothing is left over', playing.film && playing.gs === 'cinematic' && playing.entering && during.gs === 'scene' && during.scene === 'docking' && !during.film && during.curtain && during.dark === 'true' && during.filmInert && !during.filmHidden && after.filmHidden && !after.src && after.videoPaused && settled(after) && after.focus === 'scene-next' && after.focusLive, JSON.stringify({ playing, during, after }));
+      check('transitions film: one stage opening (the docking scene) and one film close', after.films === 1 && after.scene === 'docking' && after.sceneIndex === 0, JSON.stringify(after));
+      // Closing the scene: back to play at once, the scene fades fast over the live game; focus leaves it.
+      await g.page.click('#scene-skip'); await wait(10);
+      const closing = await g.ev(STATE);
+      await wait(350);
+      const played = await g.ev(STATE);
+      check('transitions scene → play: play resumes at once while the scene fades (inert) for a moment; then nothing is left over and focus is outside it', closing.gs === 'play' && !closing.scene && (closing.sceneHidden || closing.ghosts.includes('story-scene')) && played.sceneHidden && settled(played) && played.focusLive, JSON.stringify({ closing, played }));
+      // Return to the title from the Star Map: a brief dip up from black; the title takes focus.
+      await g.ev(`openStarMap(); syncMenu(true); 1`); await wait(200);
+      await g.ev(`handleMenuInput({ key: 'Escape' }); syncMenu(true); 1`); await wait(30);
+      const title = await g.ev(STATE);
+      await wait(650);
+      const titled = await g.ev(STATE);
+      check('transitions return to title: a reveal from black, then settled with focus on the title', title.gs === 'start' && title.curtain && settled(titled) && /menu-row/.test(titled.focus), JSON.stringify({ title, titled }));
+      check('transitions boot/film: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Enter spam: one film, one opening; the scene isn't advanced or skipped by the presses meant for the film.
+    {
+      const g = await page({});
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`);
+      for (let i = 0; i < 6; i++) { await g.page.keyboard.press('Enter'); await wait(25); }
+      // More presses through the handoff (within its guard): none reaches the scene.
+      await wait(120);
+      for (let i = 0; i < 8; i++) { await g.page.keyboard.press('Enter'); await wait(20); }
+      await wait(1100);
+      const s = await g.ev(STATE);
+      check('transitions Enter spam: one film, closed once; one docking scene, still on its first beat (the presses meant for the film never reach it); settled', s.films === 1 && s.scene === 'docking' && s.sceneIndex === 0 && settled(s), JSON.stringify(s));
+      // Skip-scene spam: the essential lines are replayed exactly once.
+      await g.ev(`window.__essential = STORY.SCENES.docking.essential || []; 1`);
+      await g.page.click('#scene-skip').catch(() => {});
+      for (let i = 0; i < 4; i++) { await g.page.keyboard.press('Escape'); await wait(20); await g.ev(`if (gameState === 'menu') handleMenuInput({ key: 'Escape' }); 1`); }
+      const ess = await g.ev(`(() => { const all = [...story.queue.map(l => l.id), story.caption && story.caption.line.id].filter(Boolean); return { essential: __essential, counts: __essential.map(id => all.filter(x => x === id).length + (story.heard.has(id) && !all.includes(id) ? 1 : 0)), gs: gameState }; })()`);
+      check('transitions scene skip spam: each essential line is replayed once, no more', ess.essential.length > 0 && ess.counts.every(n => n === 1), JSON.stringify(ess));
+      // No stray music: once settled, only the director's current (and outgoing) track sounds; the film is silent.
+      await wait(1500);
+      const music = await g.ev(`(() => { const m = window.commandoMusic; const live = Object.values(m.tracks).filter(t => !t.audio.paused).map(t => t.name); return { current: m.playing(), outgoing: m.director.outgoing, live, film: !window.commandoFilm.video.paused }; })()`);
+      check('transitions music: after the film and scene, only the director\'s tracks sound (no stray track), and the film is silent', music.live.every(n => n === music.current || n === music.outgoing) && !music.film, JSON.stringify(music));
+      check('transitions spam: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Tap spam on the film's Skip (touch): one close, one opening, none of the taps press the scene's controls; held touches are released.
+    {
+      const g = await page({ device: 'Pixel 5', viewport: { width: 390, height: 844 } });
+      const t = await touch(g);
+      await g.ev(`campaign.entry = null; mapRow = STAGES.length; openStarMap(); syncMenu(true); 1`); await wait(150);
+      await g.page.locator('.map-actions .action-campaign').tap(); await wait(600);
+      const at = await t.at('#film-skip');
+      await g.ev(`window.__closes = []; { const c = closeScene; closeScene = sk => { __closes.push((sk ? 'skip' : 'end') + ' @' + Math.round(performance.now() - filmClosedAt)); return c(sk); }; const a = advanceScene; advanceScene = () => { __closes.push('adv @' + Math.round(performance.now() - filmClosedAt)); return a(); }; } 1`);
+      for (let i = 0; i < 6; i++) { await t.down(1, at); await wait(15); await t.up(1); await wait(35); }
+      const spam = await g.ev(`Math.round(performance.now() - filmClosedAt)`);
+      await wait(1100);
+      const s = await g.ev(STATE);
+      check('transitions tap spam on Skip: one film close, one docking scene on its first beat (taps in the dark land on the curtain), settled', s.films === 1 && s.scene === 'docking' && s.sceneIndex === 0 && settled(s), JSON.stringify({ s, spam, closes: await g.ev(`__closes`) }));
+      // A held stick while a scene opens from play: the contact is released and stays released through the reveal.
+      await g.ev(`closeScene(false); 1`); await wait(300);
+      await t.down(2, await t.at('#stick-move', 0.85, 0)); await wait(80);
+      const held = await g.ev(STATE);
+      await g.ev(`openScene('docking'); 1`); await wait(40);
+      const opened = await g.ev(STATE);
+      await wait(600); await t.up(2); await wait(80);
+      const after = await g.ev(STATE);
+      check('transitions touch: a scene opening from play dips up from black and releases a held stick (no keys held through it); settled after', held.held === 'ArrowRight' && opened.gs === 'scene' && opened.curtain && opened.held === '' && opened.contacts === 0 && after.held === '' && settled(after), JSON.stringify({ held, opened, after }));
+      check('transitions touch: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // A late play promise: the film is skipped before play() settles; when it finally resolves nothing reopens or replays.
+    {
+      const g = await page({ init: () => { const play = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function () { if (!this.classList.contains('film-video')) return play.call(this); const el = this; return new Promise(resolve => setTimeout(() => { play.call(el).catch(() => {}); resolve(); }, 2500)); }; } });
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter'); await wait(400);
+      await g.page.click('#film-skip'); await wait(3200);
+      const s = await g.ev(STATE);
+      check('transitions late play promise: the film closes once on Skip; the late resolve neither reopens it nor plays media; one opening', s.films === 1 && !s.film && s.scene === 'docking' && !s.src && s.videoPaused && settled(s), JSON.stringify(s));
+      check('transitions late play: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Missing and stalled media: each reaches the docking scene once and nothing is left over.
+    for (const [label, opts, prep, waitMs] of [['missing', { block: ['**/station-hangar-approach.mp4'] }, null, 1500], ['stalled', {}, async p => p.route('**/station-hangar-approach.mp4', () => {}), 9800]]) {
+      const g = await page(opts);
+      if (prep) await prep(g.page);
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter');
+      await wait(waitMs);
+      const s = await g.ev(STATE);
+      check(`transitions ${label} film: one close, one docking scene, no overlay left, focus in the scene`, s.films === 1 && s.scene === 'docking' && settled(s) && s.filmHidden && s.focus === 'scene-next', JSON.stringify(s));
+      check(`transitions ${label}: no console errors`, !g.errors.filter(e => !/Failed to load|ERR_FAILED|404|ERR_ABORTED/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // A hidden tab mid-handoff settles it at once; showing the tab again finds no overlay. Menu reopen mid-fade.
+    {
+      const g = await page({});
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter'); await wait(500);
+      await g.page.click('#film-skip'); await wait(60);
+      const mid = await g.ev(STATE);
+      await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+      const hidden = await g.ev(STATE);
+      await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+      await wait(100);
+      const shown = await g.ev(STATE);
+      check('transitions hidden tab: a dip in progress settles at once to its destination (the scene), nothing left over on return', mid.curtain && settled(hidden) && hidden.filmHidden && !hidden.src && shown.scene === 'docking' && settled(shown), JSON.stringify({ mid, hidden, shown }));
+      await wait(700); await g.page.click('#scene-skip'); await wait(20);
+      await g.page.keyboard.press('Escape'); await wait(60);
+      const menu = await g.ev(STATE);
+      await wait(300);
+      const menu2 = await g.ev(STATE);
+      check('transitions menu reopen mid-fade: pausing while the scene fades opens the menu with focus on Resume; the fade still finishes', menu.gs === 'menu' && /menu-row/.test(menu.focus) && menu.focusLive && settled(menu2) && menu2.sceneHidden && menu2.gs === 'menu', JSON.stringify({ menu, menu2 }));
+      check('transitions hidden/menu: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Reduced motion: the game's setting and the system preference both skip every fade and curtain.
+    for (const [label, opts, set] of [['reduced-effects setting', {}, `SETTINGS.effects = 'reduced';`], ['prefers-reduced-motion', { reducedMotion: 'reduce' }, '']]) {
+      const g = await page(opts);
+      await g.ev(`${set} 1`);
+      const n0 = await g.ev(`window.commandoVeil.log.length`);
+      await g.page.keyboard.press('Enter'); await wait(150);
+      await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter'); await wait(500);
+      await g.page.click('#film-skip'); await wait(10);
+      const s = await g.ev(STATE);
+      await wait(700); await g.page.click('#scene-skip'); await wait(10);
+      const p = await g.ev(STATE);
+      const n1 = await g.ev(`window.commandoVeil.log.length`);
+      check(`transitions ${label}: no curtain, no ghost: the film and the scene go at once`, s.scene === 'docking' && s.filmHidden && settled(s) && p.gs === 'play' && p.sceneHidden && settled(p) && n1 === n0, JSON.stringify({ s, p, n0, n1 }));
+      await g.close();
+    }
+    // Quickplay and FIREFIGHT go straight into play (no film, scene or curtain); a checkpoint retry has no film or opening.
+    {
+      const g = await page({});
+      const r = await g.ev(`(() => { const n = window.commandoVeil.log.length; campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; startQuickplay('station'); const q = { gs: gameState, film: !!window.commandoFilm.open(), scene: !!scene };
+        startFirefight('station', 5); const f = { gs: gameState, film: !!window.commandoFilm.open(), scene: !!scene }; return { q, f, veils: window.commandoVeil.log.slice(n).filter(v => v.kind !== 'fade').length }; })()`);
+      check('transitions direct entry: Quickplay and FIREFIGHT start in play with no film, scene or curtain', r.q.gs === 'play' && !r.q.film && !r.q.scene && r.f.gs === 'play' && !r.f.film && !r.f.scene && r.veils === 0, JSON.stringify(r));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------------------ crouch toggle
+  async crouch() {
+    const SETUP = `campaign.unlocked = ['station']; startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.health = 1e6; player.invulnTimer = 1e9;
+      // A clear stretch of deck for the player, and a ladder found in the level.
+      window.__spot = () => { player.x = 1300; player.y = 528 - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; obstacles = obstacles.filter(o => o.role !== 'cover' && !(o.x < 1420 && o.x + o.width > 1180 && o.y < 528 && o.y + o.height > 380)); snapCamera(); };
+      // A low ceiling over the player: a crouched body fits under it, a standing one does not.
+      window.__lowCeiling = on => { obstacles = obstacles.filter(o => o.type !== 'probe-ceiling'); if (on) obstacles.push({ type: 'probe-ceiling', role: 'platform', x: player.x - 40, y: 528 - 26 - 14, width: 112, height: 14 }); };
+      window.__shots = []; { const o = fireRound; fireRound = (a, b, u) => { __shots.push({ up: u, ducking: player.isDucking }); return o(a, b, u); }; }
+      __spot(); 1`;
+    const S = `({ latch: crouchLatch, ducking: player.isDucking, h: player.height, feet: Math.round(player.y + player.height), climbing: player.isClimbing, vy: +player.vy.toFixed(2), pressed: document.querySelector('#stick-move .crouch-toggle').getAttribute('aria-pressed'), stance: document.querySelector('#stick-move .crouch-toggle').dataset.stance, held: [...touchKeys.keys()].sort().join(), kb: [...keyboardKeys.keys()].join(), gs: gameState, contacts: window.commandoTouch?.contacts.size ?? 0 })`;
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['short landscape 568×320', { width: 568, height: 320 }]]) {
+      const g = await page({ device: 'Pixel 5', viewport, films: false });
+      const t = await touch(g);
+      const st = () => g.ev(S);
+      const tap = async (id, sel, fx = 0, fy = 0) => { await t.down(id, await t.at(sel, fx, fy)); await wait(70); await t.up(id); await wait(450); };
+      await g.ev(SETUP);
+      const btn = g.page.locator('#stick-move .crouch-toggle');
+      const a11y = { tag: await btn.evaluate(b => b.tagName), label: await btn.getAttribute('aria-label'), pressed: await btn.getAttribute('aria-pressed'), jump: await g.page.locator('#jump-bar').getAttribute('aria-label') };
+      check(`${label}: the left centre is a native Crouch toggle (aria-pressed) and the Jump bar is Jump`, a11y.tag === 'BUTTON' && a11y.label === 'Crouch' && a11y.pressed === 'false' && a11y.jump === 'Jump', JSON.stringify(a11y));
+      // One tap, one toggle (the compatibility click after it is ignored); the feet stay put.
+      await tap(1, '#stick-move .stick-center');
+      let s1 = await st();
+      await tap(2, '#stick-move .stick-center');
+      let s2 = await st();
+      check(`${label}: one tap latches crouch (pressed, crouched, feet anchored), the next releases it`, s1.latch && s1.pressed === 'true' && s1.stance === 'latched' && s1.ducking && s1.h === 19 && s1.feet === 528 && !s2.latch && s2.pressed === 'false' && !s2.ducking && s2.h === 32 && s2.feet === 528, JSON.stringify({ s1, s2 }));
+      // Drag from centre: it moves, it doesn't toggle; down is a held crouch only while held.
+      await t.down(3, await t.at('#stick-move .stick-center')); await wait(40); await t.move(3, await t.at('#stick-move', 0.85, 0)); await wait(200);
+      const drag = { ...(await st()), vx: await g.ev(`player.vx`) };
+      await t.move(3, await t.at('#stick-move', 0, 0.85)); await wait(120);
+      const dragDown = await st();
+      await t.up(3); await wait(450);
+      const after = await st();
+      check(`${label}: a drag from the centre moves (and held down crouches) but never toggles`, drag.held === 'ArrowRight' && drag.vx > 0 && dragDown.held === 'ArrowDown' && dragDown.ducking && !after.latch && !after.ducking && after.held === '', JSON.stringify({ drag, dragDown, after }));
+      await g.ev(`__spot(); 1`);
+      // Cancellation, lost capture, a second finger and a long press: no duplicate or stray toggles.
+      await t.down(4, await t.at('#stick-move .stick-center')); await wait(60); await t.cancel(); await wait(450);
+      const cancelled = await st();
+      await t.down(5, await t.at('#stick-move .stick-center')); await wait(40);
+      await g.ev(`(() => { for (const c of window.commandoTouch.contacts.values()) c.target.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: c.pointerId, bubbles: true })); return 1; })()`);
+      await t.up(5); await wait(450);
+      const lost = await st();
+      await t.down(6, await t.at('#stick-move .stick-center')); await t.down(7, await t.at('#stick-move .stick-center', 0.1, 0.1)); await wait(60); await t.up(7); await t.up(6); await wait(450);
+      const two = await st();
+      await t.down(8, await t.at('#stick-move .stick-center')); await wait(800); await t.up(8); await wait(450);
+      const long = await st();
+      check(`${label}: a cancelled touch, lost capture and a long press toggle nothing; two fingers on the centre toggle once`, !cancelled.latch && !lost.latch && two.latch && two.latch === long.latch && long.contacts === 0, JSON.stringify({ cancelled, lost, two, long }));
+      // Stand blocked, then cleared: released under a low ceiling the body stays crouched (dashed), and stands once clear.
+      await g.ev(`__lowCeiling(true); 1`);
+      await tap(9, '#stick-move .stick-center'); await wait(100);
+      const blocked = await st();
+      await g.ev(`__lowCeiling(false); 1`); await wait(150);
+      const cleared = await st();
+      check(`${label}: released under a low ceiling: not pressed, still crouched (blocked), feet anchored; it stands once clear`, !blocked.latch && blocked.pressed === 'false' && blocked.ducking && blocked.stance === 'blocked' && blocked.feet === 528 && !cleared.ducking && cleared.stance === 'standing' && cleared.feet === 528, JSON.stringify({ blocked, cleared }));
+      // Jump priority: latched, the Jump bar stands and jumps and clears the latch; under a low ceiling it fails safely.
+      await tap(10, '#stick-move .stick-center');
+      await t.down(11, await t.at('#jump-bar')); await wait(90);
+      const jumped = await st();
+      await t.up(11); await wait(1400);
+      const landed = await st();
+      check(`${label}: latched, the Jump bar jumps, clears the latch and lands standing`, jumped.vy < 0 && !jumped.latch && jumped.pressed === 'false' && !landed.latch && !landed.ducking && landed.feet === 528, JSON.stringify({ jumped, landed }));
+      await g.ev(`__spot(); 1`); await tap(12, '#stick-move .stick-center'); await g.ev(`__lowCeiling(true); 1`);
+      await t.down(13, await t.at('#jump-bar')); await wait(200); await t.up(13); await wait(300);
+      const noJump = await st();
+      await g.ev(`__lowCeiling(false); 1`);
+      check(`${label}: under a low ceiling the Jump bar does nothing: still latched and crouched, feet on the deck`, noJump.latch && noJump.ducking && noJump.feet === 528 && noJump.vy >= 0, JSON.stringify(noJump));
+      // Climb priority: latched at a ladder's foot, pushing up climbs and clears the latch; under a low ceiling it doesn't.
+      const lad = await g.ev(`(() => { const l = ladders.find(l => Math.abs(l.bottom - 528) < 1); player.x = l.x + l.width / 2 - 16; player.y = 528 - player.height; player.vx = player.vy = 0; player.onGround = true; snapCamera(); return [l.x, l.top]; })()`);
+      await g.ev(`__lowCeiling(true); 1`); await wait(60);
+      await t.down(14, await t.at('#stick-move', 0, -0.85)); await wait(300);
+      const noClimb = await st();
+      await g.ev(`__lowCeiling(false); 1`); await wait(300);
+      const climb = await st();
+      await t.up(14); await wait(100);
+      check(`${label}: latched at a ladder: pushing up climbs and clears the latch once there is room, and fails safely until then`, noClimb.latch && noClimb.ducking && !noClimb.climbing && climb.climbing && !climb.latch && climb.pressed === 'false', JSON.stringify({ lad, noClimb, climb }));
+      // Crouch and fire, crouch and throw.
+      await g.ev(`__spot(); player.weapon = 'rifle'; player.ownedWeapons.rifle = true; player.ammoInClip.rifle = 50; player.grenades = 2; __shots = []; grenadeLog.length = 0; 1`);
+      await tap(15, '#stick-move .stick-center');
+      await tap(16, '#stick-aim .stick-center');
+      await tap(17, '#grenade-btn');
+      const fire = await g.ev(`({ shots: __shots.slice(), throws: grenadeLog.filter(x => x.thrown).map(x => x.aim), latch: crouchLatch, ducking: player.isDucking })`);
+      check(`${label}: latched, Fire shoots level from the crouch and Grenade throws low, staying crouched`, fire.shots.length >= 1 && fire.shots.every(x => !x.up && x.ducking) && fire.throws.join() === 'low' && fire.latch && fire.ducking, JSON.stringify(fire));
+      // Mixed keyboard and touch: each release only ends its own intent.
+      await g.page.keyboard.down('ArrowDown'); await wait(60);
+      await tap(18, '#stick-move .stick-center');
+      const kbDown = await st();
+      await g.page.keyboard.up('ArrowDown'); await wait(120);
+      const kbUp = await st();
+      await g.page.keyboard.down('ArrowRight'); await t.down(19, await t.at('#stick-move', 0.85, 0)); await wait(80); await g.page.keyboard.up('ArrowRight'); await wait(80);
+      const mixed = { ...(await st()), vx: await g.ev(`player.vx`) };
+      await t.up(19); await wait(100);
+      check(`${label}: keyboard Down plus a toggle-off stays crouched until the key lifts; lifting a key keeps the touch's hold`, !kbDown.latch && kbDown.ducking && !kbUp.ducking && mixed.held === 'ArrowRight' && mixed.kb === '' && mixed.vx > 0, JSON.stringify({ kbDown, kbUp, mixed }));
+      // Pause keeps the stance; held contacts are released; the button stays in sync. Rotation releases holds, keeps the latch.
+      await g.ev(`__spot(); 1`); await tap(20, '#stick-move .stick-center');
+      await t.down(21, await t.at('#stick-move', 0.85, 0)); await wait(60);
+      await t.down(22, await t.at('[data-key="Escape"]')); await wait(40); await t.up(22); await wait(300);
+      const paused = await st();
+      await t.cancel(); await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(300);
+      const resumed = await st();
+      await t.down(23, await t.at('#stick-move', 0.85, 0)); await wait(60); await g.ev(`window.dispatchEvent(new Event('orientationchange')); 1`); await wait(80);
+      const rotated = await st();
+      await t.cancel();
+      check(`${label}: pause releases held contacts but keeps the latch; resuming is crouched with the button still pressed; rotation the same`, paused.gs === 'menu' && paused.held === '' && paused.contacts === 0 && paused.latch && resumed.gs === 'play' && resumed.latch && resumed.ducking && resumed.pressed === 'true' && rotated.held === '' && rotated.latch, JSON.stringify({ paused, resumed, rotated }));
+      // Shop isolation: the Shop tap's follow-up click neither buys nor toggles.
+      await g.ev(`player.gold = 500; 1`);
+      await t.down(24, await t.at('[data-key="p"]')); await wait(40); await t.up(24); await wait(450);
+      const shop = { ...(await st()), gold: await g.ev(`player.gold`) };
+      await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(300);
+      const back = await st();
+      check(`${label}: a Shop tap opens the shop; its click buys nothing and leaves the latch; back in play still crouched`, shop.gs === 'shop' && shop.gold === 500 && shop.latch && back.gs === 'play' && back.latch && back.ducking, JSON.stringify({ shop, back }));
+      // Keyboard and assistive activation of the button: one toggle each; Space on it doesn't jump.
+      const kb = await g.ev(`(() => { const b = document.querySelector('#stick-move .crouch-toggle'); const before = crouchLatch; b.click(); const one = crouchLatch; b.click(); return { before, one, two: crouchLatch }; })()`);
+      await btn.focus(); await g.page.keyboard.press('Enter'); await wait(120);
+      const enter = await st();
+      await g.page.keyboard.press(' '); await wait(200);
+      const space = { ...(await st()), vy: await g.ev(`player.vy`) };
+      check(`${label}: assistive click and Enter or Space on the focused button toggle once each; Space there doesn't jump`, kb.one !== kb.before && kb.two === kb.before && enter.latch !== kb.two && space.latch === kb.two && space.vy >= 0, JSON.stringify({ kb, enter, space }));
+      // Reset: stage entry, retry, death and a mode change all clear the latch.
+      const resets = await g.ev(`(() => { const out = {}; const on = () => setCrouchLatch(true);
+        on(); retryStage(); out.retry = crouchLatch; on(); startQuickplay('station'); out.entry = crouchLatch; on(); player.health = 1; player.invulnTimer = 0; damagePlayer(1e6); out.death = crouchLatch; campaign.cleared = ['station']; on(); startFirefight('station', 3); out.mode = crouchLatch;
+        out.pressed = document.querySelector('#stick-move .crouch-toggle').getAttribute('aria-pressed'); return out; })()`);
+      check(`${label}: retry, stage entry, death and a mode change reset the latch (and the button)`, !resets.retry && !resets.entry && !resets.death && !resets.mode && resets.pressed === 'false', JSON.stringify(resets));
+      check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Desktop: no touch controls; Down stays a momentary crouch with the same stand clearance.
+    {
+      const g = await page({ films: false });
+      const k = g.page.keyboard;
+      await g.ev(SETUP);
+      await k.down('ArrowDown'); await wait(120);
+      const down = await g.ev(S);
+      await g.ev(`__lowCeiling(true); 1`); await k.up('ArrowDown'); await wait(120);
+      const blocked = await g.ev(S);
+      await g.ev(`__lowCeiling(false); 1`); await wait(150);
+      const up = await g.ev(S);
+      check('desktop: touch controls hidden; held Down crouches (feet anchored), released under a ceiling stays down until clear; no latch', await g.page.locator('#mobile-controls').isHidden() && down.ducking && down.feet === 528 && blocked.ducking && blocked.feet === 528 && !up.ducking && !down.latch && !up.latch, JSON.stringify({ down, blocked, up }));
+      check('desktop: no console errors', !g.errors.length, g.errors.join(' | '));
       await g.close();
     }
   },
