@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+// Dependency-free checks of the static build: manifests and image bounds,
+// story data cross-references, media files, and generated layouts plus story
+// anchors over representative and edge seeds, using the game's own
+// station-layout.js and story.js with the configuration from index.js.
+//
+//   node tests/node-checks.mjs              edge seeds + 3 random per stage (about 40 s)
+//   node tests/node-checks.mjs --seeds 50   more random seeds (each stage build costs ~0.8 s)
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { ROOT } from './serve.mjs';
+
+let pass = 0, fail = 0;
+const failures = [];
+function check(name, ok, detail = '') {
+  if (ok) pass++; else { fail++; failures.push(name); }
+  if (!ok || process.env.VERBOSE) console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`);
+}
+const file = rel => path.join(ROOT, rel);
+const exists = rel => fs.existsSync(file(rel));
+const json = rel => JSON.parse(fs.readFileSync(file(rel), 'utf8'));
+
+// Image size from the header (PNG, WebP VP8/VP8L/VP8X, JPEG).
+function imageSize(rel) {
+  const b = fs.readFileSync(file(rel));
+  if (b.toString('ascii', 1, 4) === 'PNG') return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {
+    const kind = b.toString('ascii', 12, 16);
+    if (kind === 'VP8X') return [1 + b.readUIntLE(24, 3), 1 + b.readUIntLE(27, 3)];
+    if (kind === 'VP8L') { const v = b.readUInt32LE(21); return [1 + (v & 0x3fff), 1 + ((v >> 14) & 0x3fff)]; }
+    if (kind === 'VP8 ') return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff];
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    for (let i = 2; i < b.length;) {
+      const marker = b[i + 1], len = b.readUInt16BE(i + 2);
+      if (marker >= 0xc0 && marker <= 0xc3) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+      i += 2 + len;
+    }
+  }
+  throw new Error('unknown image format: ' + rel);
+}
+const inside = ([x, y, w, h], [W, H]) => Number.isInteger(x) && x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= W && y + h <= H;
+
+// ------------------------------------------------------------------ manifests
+{
+  const m = json('assets/sprites/manifest.json');
+  for (const name of ['player', 'enemies', 'pickups']) {
+    const img = `assets/sprites/${m[name].image}`;
+    check(`sprites: ${name} sheet exists`, exists(img), img);
+    const size = imageSize(img);
+    const bad = Object.entries(m[name].clips).flatMap(([clip, frames]) => frames.filter(f => !inside(f.slice(0, 4), size) || !(f[6] > 0)).map(() => clip));
+    check(`sprites: every ${name} frame inside ${size.join('×')} with a duration`, !bad.length, [...new Set(bad)].join());
+  }
+  const x = json('assets/sprites/expansion-enemies/manifest.json');
+  for (const [type, e] of Object.entries(x.enemies)) {
+    const img = `assets/sprites/expansion-enemies/${e.sheet}`;
+    check(`expansion: ${type} sheet exists`, exists(img), img);
+    const size = imageSize(img);
+    const bad = Object.entries(e.clips).flatMap(([clip, frames]) => frames.filter(f => !inside(f.rect, size) || !(f.ms > 0)).map(() => clip));
+    check(`expansion: ${type} frames inside ${size.join('×')}`, !bad.length, [...new Set(bad)].join());
+    check(`expansion: ${type} special has windup, trigger and recovery`, e.clips.special?.length > (e.specialAttack?.triggerFrame ?? 99));
+  }
+  const env = json('assets/environments/manifest.json');
+  for (const [id, level] of Object.entries(env.levels)) {
+    for (const key of ['background', 'objects']) check(`environment: ${id} ${key} exists`, exists(`assets/environments/${level[key]}`));
+    const size = imageSize(`assets/environments/${level.objects}`);
+    check(`environment: ${id} declared objects size matches the file`, size.join() === level.objectsSize.join(), `${size} vs ${level.objectsSize}`);
+    const bad = Object.entries(level.sprites).filter(([, r]) => !inside(r, size)).map(([k]) => k);
+    check(`environment: ${id} sprite rects inside the objects sheet`, !bad.length, bad.join());
+  }
+  const icons = json('assets/ui/weapon-icons/manifest.json');
+  const isize = imageSize(`assets/ui/weapon-icons/${icons.image}`);
+  for (const w of ['pistol', 'rifle', 'shotgun', 'laser']) {
+    const v = icons.weapons[w];
+    check(`weapon icons: ${w} profile, silhouette and ammo glyphs inside the atlas`, v && ['profile', 'silhouette', 'ammo', 'ammoEmpty'].every(k => inside(v[k], isize)));
+  }
+  for (const f of ['assets/ui/star-map-campaign.webp', 'assets/ui/orbital-breach.webp', 'inspiresoftwareintro.mp4', 'assets/fonts/Barlow-Medium.woff2', 'assets/fonts/BarlowCondensed-Bold.woff2', 'assets/fonts/OFL.txt'])
+    check(`file present: ${f}`, exists(f));
+}
+
+// ----------------------------------------------------------------- story data
+const sandbox = { console };
+sandbox.window = sandbox; sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(file('story.js'), 'utf8'), sandbox, { filename: 'story.js' });
+vm.runInContext(fs.readFileSync(file('station-layout.js'), 'utf8'), sandbox, { filename: 'station-layout.js' });
+vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filename: 'missions.js' });
+vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
+const STORY = sandbox.SpaceStory;
+const LAYOUT = sandbox.SpaceStation;
+{
+  const lineIds = new Set(Object.keys(STORY.LINES));
+  const missing = [];
+  const needLine = (id, where) => { if (!lineIds.has(id)) missing.push(`${where}:${id}`); };
+  for (const [id, l] of Object.entries(STORY.LINES)) if (!STORY.SPEAKERS[l.speaker]) missing.push(`speaker ${l.speaker} (${id})`);
+  for (const [id, sc] of Object.entries(STORY.SCENES)) {
+    sc.frames.forEach((f, i) => { f.lines.forEach(l => needLine(l, `scene ${id}`)); if (!exists(f.art) && !(f.fallback && exists(f.fallback))) missing.push(`scene ${id} frame ${i} art`); });
+    (sc.essential || []).forEach(l => needLine(l, `scene ${id} essential`));
+  }
+  const sfxIds = new Set(Object.keys(STORY.SFX));
+  const clipNames = new Set([...fs.readFileSync(file('combat-audio.js'), 'utf8').matchAll(/^\s{4}(\w+): \['[\w-]+\.mp3'/gm)].map(m => m[1]));
+  for (const [id, s] of Object.entries(STORY.SFX)) if (s.clip && !clipNames.has(s.clip)) missing.push(`sfx ${id} clip ${s.clip}`);
+  const refSfx = (list, where) => (list || []).forEach(item => { const id = Array.isArray(item) ? item[0] : item; if (!sfxIds.has(id)) missing.push(`${where} sfx ${id}`); });
+  STORY.DOOR_SFX.forEach(([id]) => sfxIds.has(id) || missing.push('door sfx ' + id));
+  for (const [stage, d] of Object.entries(STORY.STAGES)) {
+    const anchors = new Set(Object.keys(d.anchors));
+    if (d.start?.scene && !STORY.SCENES[d.start.scene]) missing.push(`${stage} start scene`);
+    for (const step of d.steps) {
+      for (const a of step.anchors || (step.anchor ? [step.anchor] : [])) if (!anchors.has(a)) missing.push(`${stage} step ${step.id} anchor ${a}`);
+      for (const l of [...(step.done?.lines || []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(c => c.lines)]) needLine(l, `${stage} ${step.id}`);
+      if (step.exitScene && !STORY.SCENES[step.exitScene]) missing.push(`${stage} exit scene ${step.exitScene}`);
+      refSfx(step.done?.sfx, `${stage} ${step.id}`);
+    }
+    for (const t of d.triggers) [...t.lines, ...(t.then || [])].forEach(l => needLine(l, `${stage} trigger ${t.id}`));
+    for (const [id, a] of Object.entries(d.anchors)) if (a.after) needLine(a.after, `${stage} anchor ${id} after`);
+    for (const door of d.doors || []) for (const u of door.until) if (!anchors.has(u)) missing.push(`${stage} door ${door.id} until ${u}`);
+    check(`story ${stage}: has a reach step last and at least one checkpoint`, d.steps.at(-1).type === 'reach' && d.steps.some(s => s.checkpoint));
+  }
+  check('story: every referenced line, speaker, scene, art, anchor and cue exists', !missing.length, missing.slice(0, 12).join('; '));
+  for (const [stage, f] of Object.entries(STORY.FILMS)) {
+    const ok = exists(f.src);
+    check(`film ${stage}: ${f.src} present, ≤ 10 MB, faststart (moov before mdat)`, ok && (() => {
+      const b = fs.readFileSync(file(f.src));
+      if (b.length > 10e6) return false;
+      let i = 0, order = [];
+      while (i + 8 <= b.length && order.length < 12) { let size = b.readUInt32BE(i); const t = b.toString('ascii', i + 4, i + 8); if (size === 1) size = Number(b.readBigUInt64BE(i + 8)); order.push(t); if (size < 8) break; i += size; }
+      return order.indexOf('moov') >= 0 && order.indexOf('moov') < order.indexOf('mdat');
+    })());
+  }
+}
+
+// --------------------------------------------- layouts and anchors over seeds
+{
+  const src = fs.readFileSync(file('index.js'), 'utf8');
+  // The environment configuration as the game defines it (a plain literal).
+  const envSrc = src.slice(src.indexOf('  const ENV_ART = {'), src.indexOf('  for (const art of Object.values(ENV_ART))'));
+  const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
+  const cfg = vm.runInNewContext(`${envSrc}\n${movSrc}\nfor (const art of Object.values(ENV_ART)) art.coverAspect = Object.fromEntries(Object.entries(art.cover).map(([t, c]) => [t, +(c.box[2] / (c.box[3] - c.surface)).toFixed(3)]));\n({ ENV_ART, MOVEMENT })`);
+  const stageEnv = Object.fromEntries([...src.matchAll(/\{ id: '(\w+)', name: '[^']+',(?: env: '([\w-]+)',)?/g)].map(m => [m[1], m[2] || null]));
+  check('index.js: four stages read for the seed sweep', Object.keys(stageEnv).join() === 'station,jungle,cyber,desert', Object.keys(stageEnv).join());
+  const DECK_Y = [528, 388, 248];
+  const base = { worldWidth: 5000, worldHeight: 560, deckY: DECK_Y, movement: cfg.MOVEMENT, body: { width: 32, height: 32 } };
+  const n = process.argv.includes('--seeds') ? Number(process.argv[process.argv.indexOf('--seeds') + 1]) : 3;
+  const rng = LAYOUT.mulberry32(20241128);
+  const seeds = [0, 1, 2, 7, 2024, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, ...Array.from({ length: n }, () => Math.floor(rng() * 2 ** 32))];
+  for (const [stage, env] of Object.entries(stageEnv)) {
+    const data = STORY.STAGES[stage];
+    const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
+    const bad = [], fallbacks = [], same = [];
+    for (const seed of seeds) {
+      try {
+        const layout = LAYOUT.build({ ...base, seed, stage, coverAspect: env ? cfg.ENV_ART[env].coverAspect : null });
+        const plan = LAYOUT.placeStory(layout, base, { anchors: data.anchors, doors: data.doors, phases });
+        const anchorsOk = Object.keys(data.anchors).every(id => { const a = plan.anchors[id]; return a && a.x >= 0 && a.x + 32 <= 5000 && DECK_Y.includes(a.y); });
+        const doorsOk = (data.doors || []).filter(d => !d.authored).every(d => plan.doors.some(p => p.id === d.id));
+        const solidsOk = layout.solids.every(s => [s.x, s.y, s.width, s.height].every(Number.isFinite) && s.width > 0 && s.height > 0);
+        if (!layout.report?.ok || !plan.ok || !anchorsOk || !doorsOk || !solidsOk || !layout.goal) bad.push(`${seed}:${[!layout.report?.ok && 'route', !plan.ok && 'plan', !anchorsOk && 'anchors', !doorsOk && 'doors', !solidsOk && 'solids'].filter(Boolean)}`);
+        if (Object.values(plan.anchors).some(a => a.fallback)) fallbacks.push(seed);
+        // Determinism: the same seed builds the same level.
+        if (seed === 2024) { const again = LAYOUT.build({ ...base, seed, stage, coverAspect: env ? cfg.ENV_ART[env].coverAspect : null }); if (JSON.stringify(again.solids) !== JSON.stringify(layout.solids)) same.push(seed); }
+      } catch (e) { bad.push(`${seed}: ${e.message}`); }
+    }
+    check(`layout ${stage}: ${seeds.length} seeds (incl. 0, 2^31−1, 2^31, 2^32−1) build a validated route with every story anchor and door`, !bad.length, bad.slice(0, 6).join('; '));
+    check(`layout ${stage}: same seed, same level`, !same.length);
+    if (fallbacks.length) console.log(`note: layout ${stage}: anchor fallback placement used for ${fallbacks.length}/${seeds.length} seeds`);
+  }
+}
+
+
+// ------------------------------------------------ authored campaign missions
+{
+  const src = fs.readFileSync(file('index.js'), 'utf8');
+  const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
+  const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
+  const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
+  // The stage allowlists and expansion minimum runs, as index.js defines them.
+  const STAGE_ENEMIES = STORY.ENEMIES;
+  const minRun = Object.fromEntries([...src.matchAll(/'([\w-]+)': \{[^\n]*?minRun: (\d+)/g)].map(m => [m[1], Number(m[2])]));
+  // One registry: every stage has a list, expansion families are known to index.js, and the stage-exclusive families stay home.
+  const expansionTypes = [...src.matchAll(/^    '([\w-]+)': \{ (?:guestWeight|kind)/gm)].map(m => m[1]);
+  const homes = { 'jungle-dinosaur': ['jungle'], 'cybercity-police': ['cyber'], 'cybercity-thug': ['cyber'] };
+  check('story.js: one enemy registry for all four stages; dinosaurs, police and thugs stay on their own stage', ['station', 'jungle', 'cyber', 'desert'].every(id => Array.isArray(STAGE_ENEMIES[id]) && STAGE_ENEMIES[id].length)
+    && Object.values(STAGE_ENEMIES).flat().every(t => ['zombie', 'ghost', 'robot', 'alien'].includes(t) || expansionTypes.includes(t))
+    && Object.entries(homes).every(([t, home]) => Object.entries(STAGE_ENEMIES).every(([id, list]) => !list.includes(t) || home.includes(id))), JSON.stringify({ STAGE_ENEMIES, expansionTypes }));
+  check('index.js: expansion minimum runs read', minRun['jungle-dinosaur'] > 0, JSON.stringify(minRun));
+  // The validator fails loudly: a required step onto a ledge near the full jump height, or an anchor in mid-air, throws in strict mode.
+  {
+    const rise = LAYOUT.jumpHeight(MOVEMENT);
+    const tiny = (h, anchorY) => ({ id: 'probe', version: 1, world: { width: 1400 }, roster: {}, start: { x: 100, y: 528 }, exit: { x0: 760, x1: 900, y: 528 - h },
+      rooms: [{ id: 'yard', bounds: [0, 0, 1400, 528], floor: 528, solids: [['block', 640, 528, 400, h]], anchors: { probe: [300, anchorY] } }], connectors: [] });
+    const strict = (h, anchorY) => { try { const l = LAYOUT.buildAuthored(tiny(h, anchorY), config); LAYOUT.placeNamed(l, config, { anchors: { probe: {} }, doors: [], phases: [['probe']], steps: [], triggers: [] }, { validate: true, strict: true }); return 'ok'; } catch (e) { return e.message; } };
+    const easy = strict(Math.round(rise * 0.6), 528), tight = strict(Math.round(rise - 6), 528), air = strict(Math.round(rise * 0.6), 300);
+    check(`validator: a ${Math.round(rise * 0.6)}-high step passes; a ${Math.round(rise - 6)}-high one (full rise ${rise.toFixed(1)}) and a mid-air anchor fail loudly`, easy === 'ok' && /exit unreachable from start by safe moves/.test(tight) && /probe/.test(air), JSON.stringify({ easy, tight, air }));
+  }
+  for (const [stage, data] of Object.entries(STORY.STAGES)) {
+    if (!data.mission) continue;
+    const mission = sandbox.SpaceMissions[data.mission];
+    check(`mission ${data.mission}: defined for stage ${stage}, versioned`, Boolean(mission) && Number.isInteger(mission.version));
+    if (!mission) continue;
+    const ids = mission.rooms.map(r => r.id);
+    check(`mission ${data.mission}: room and connector ids are unique and resolve`, new Set(ids).size === ids.length && mission.connectors.every(c => ids.includes(c.from) && ids.includes(c.to)) && new Set(mission.connectors.map(c => c.id)).size === mission.connectors.length);
+    const layout = LAYOUT.buildAuthored(mission, config, { validate: true });
+    check(`mission ${data.mission}: validated route (start → exit, ladders, headroom, no softlocks, every room/anchor/entry reachable)`, layout.report.ok, layout.report.reasons.join('; '));
+    const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
+    const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
+    check(`mission ${data.mission}: at every gate phase, each required anchor (and finally the exit) is reachable by safe moves from the start, every earlier and same-phase anchor and every reachable checkpoint mark; checkpoint spawns are safe`, !plan.validation.reasons.length, plan.validation.reasons.slice(0, 8).join('; '));
+    check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
+    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
+    for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));
+    // Enemy eligibility: every roster family is on the stage's allowlist;
+    // each room's allowlist uses roster ids; each encounter draws only from
+    // its room's list; `after` names a trigger.
+    const allowed = STAGE_ENEMIES[stage] || [];
+    const rosterOk = Object.values(mission.roster).every(r => allowed.includes(r.base));
+    check(`mission ${data.mission}: roster families are all on the ${stage} allowlist (${allowed.join(', ')})`, rosterOk, JSON.stringify(mission.roster));
+    const badSets = [];
+    for (const room of mission.rooms) {
+      if (room.enemies && !room.enemies.every(id => mission.roster[id])) badSets.push(`${room.id}: enemies`);
+      for (const [i, set] of (room.encounters || []).entries()) {
+        if (!Object.keys(set.roster).every(id => mission.roster[id] && (!room.enemies || room.enemies.includes(id)))) badSets.push(`${room.id}#${i}: roster`);
+        if (set.after && !data.triggers.some(t => t.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        if (!set.steps.every(id => data.steps.some(st => st.id === id))) badSets.push(`${room.id}#${i}: steps`);
+      }
+    }
+    check(`mission ${data.mission}: every encounter draws from its room's allowlist and names real steps and triggers`, !badSets.length, badSets.join('; '));
+    // Wide bodies (the dinosaurs) need a long enough run at some entry of every set they're in.
+    const runs = [];
+    for (const room of mission.rooms) for (const [i, set] of (room.encounters || []).entries()) for (const id of Object.keys(set.roster)) {
+      const base = mission.roster[id].base;
+      if (!minRun[base]) continue;
+      const ok = set.entries.some(([x, y]) => layout.regions.some(r => Math.abs(r.y - y) < 0.6 && r.x0 <= x + 4 && r.x1 >= x + 64 && r.x1 - r.x0 >= minRun[base]));
+      if (!ok) runs.push(`${room.id}#${i}`);
+    }
+    check(`mission ${data.mission}: wide enemies have a run of their minimum length at an entry of every set`, !runs.length, runs.join(', '));
+    // Story wiring: trigger zones, checkpoint marks and pacing rooms exist.
+    const zonesOk = data.triggers.filter(t => t.zone).every(t => layout.zones[t.zone] && (!t.untilZone || layout.zones[t.untilZone]));
+    const marksOk = data.triggers.filter(t => t.checkpoint).every(t => layout.anchors[t.checkpoint]);
+    const pacingOk = (mission.pacing || []).every(seg => (seg.from.room || []).every(id => ids.includes(id)) && (!seg.from.step || data.steps.some(st => st.id === seg.from.step)));
+    check(`mission ${data.mission}: trigger zones, checkpoint marks and pacing segments resolve`, zonesOk && marksOk && pacingOk && (mission.pacing || []).length === 4);
+    // Branches: each route alone reaches the rejoin room.
+    const surfaces = LAYOUT.extractSurfaces(layout.solids);
+    const graphWith = extra => LAYOUT.buildGraph({ ...config, worldWidth: layout.world.width, world: { width: layout.world.width, groundY: 528 }, _ladders: layout.ladders }, [...layout.solids, ...extra], layout.ladders, LAYOUT.extractSurfaces([...layout.solids, ...extra]), { x0: -Infinity, x1: Infinity });
+    const doorSolid = id => { const c = mission.connectors.find(k => k.id === id); return { type: 'door', role: 'door', x: c.at[0], y: c.at[1], width: 16, height: c.at[2] - c.at[1] }; };
+    const branches = [...(mission.branches || [])];
+    if (branches.length > 1) branches.push({ id: 'none', closes: [...new Set(branches.flatMap(b => b.closes))], reach: branches[0].reach, rejoin: branches[0].rejoin, expect: false });
+    for (const branch of branches) {
+      const extra = branch.closes.map(doorSolid);
+      const all = [...layout.solids, ...extra];
+      const surf = LAYOUT.extractSurfaces(all);
+      const { edges } = graphWith(extra);
+      const at = (x, y) => surf.findIndex(s => Math.abs(s.y - y) < 1 && x >= s.x0 - 1 && x + 32 <= s.x1 + 1);
+      const from = at(layout.start.x, layout.start.y), to = at(branch.reach[0], branch.reach[1]);
+      const got = from >= 0 && to >= 0 && LAYOUT.reach(edges, from, false, true).has(to);
+      if (branch.expect === false) check(`mission ${data.mission}: with both branch entrances shut (${branch.closes.join(', ')}), ${branch.rejoin} is unreachable`, !got);
+      else check(`mission ${data.mission}: branch ${branch.id} alone (${branch.closes.join(', ')} shut) reaches ${branch.rejoin}`, got);
+    }
+    // Escape: an idealized run from the console to the exit (with the shortcut open) against the countdown.
+    const escapeStep = data.steps.find(s => s.timer);
+    if (escapeStep && mission.escapeFrom) {
+      const { edges } = graphWith((data.doors || []).filter(d => !d.until.includes(mission.escapeFrom)).map(d => doorSolid(d.connector)));
+      const surf = LAYOUT.extractSurfaces([...layout.solids, ...(data.doors || []).filter(d => !d.until.includes(mission.escapeFrom)).map(d => doorSolid(d.connector))]);
+      const a = plan.anchors[mission.escapeFrom];
+      const at = (x, y) => surf.findIndex(s => Math.abs(s.y - y) < 1 && x >= s.x0 - 1 && x <= s.x1 + 1);
+      const path = LAYOUT.shortestPath(edges, at(a.x, a.y), at((layout.exit.x0 + layout.exit.x1) / 2, layout.exit.y));
+      let x = a.x, ticks = 0;
+      for (const e of path || []) { ticks += Math.abs(e.x - x) / MOVEMENT.runSpeed + (e.ticks || 0); x = e.x + (e.dir || 0) * 24; }
+      ticks += Math.abs((layout.exit.x0 + layout.exit.x1) / 2 - x) / MOVEMENT.runSpeed;
+      const secs = ticks / 60, limit = escapeStep.timer;
+      console.log(`note: mission ${data.mission}: idealized escape ${secs.toFixed(1)} s of ${limit} s (${path ? path.length : '—'} moves)`);
+      check(`mission ${data.mission}: escape route exists and an ideal run uses under half the countdown (touch margin)`, Boolean(path) && secs < limit / 2, `${secs.toFixed(1)} s`);
+    }
+  }
+}
+
+
+// ------------------------------------------------------------------ FIREFIGHT
+{
+  const FF = sandbox.SpaceFirefight;
+  const src = fs.readFileSync(file('index.js'), 'utf8');
+  const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
+  const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
+  const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
+  const stages = ['station', 'jungle', 'cyber', 'desert'];
+  const weapons = ['pistol', 'rifle', 'shotgun', 'laser'];
+  for (const stage of stages) {
+    const allowed = STORY.ENEMIES[stage];
+    const safe = FF.safeArena(stage);
+    const safeLayout = LAYOUT.buildAuthored(safe, config, { validate: true });
+    const safeReasons = FF.checkArena(safeLayout, safe, LAYOUT);
+    check(`firefight ${stage}: the known-safe arena validates (route, ladders, headroom, no softlocks, two routes, a loop, a safe start, fair lanes, reachable recovery)`, !safeReasons.length, safeReasons.join('; '));
+    // Representative and edge seeds: each builds a passing arena, mostly on the first try.
+    const seeds = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, ...Array.from({ length: 24 }, (_, i) => Math.imul(i + 11, 2654435761) >>> 0)];
+    const bad = [], sigs = new Set();
+    let firstTry = 0, ms = 0;
+    for (const seed of seeds) {
+      const t0 = Date.now();
+      const r = FF.build(stage, seed, LAYOUT, config);
+      ms += Date.now() - t0;
+      const reasons = FF.checkArena(r.layout, r.mission, LAYOUT);
+      if (reasons.length) bad.push(`${seed}: ${reasons[0]}`);
+      if (r.attempt === 0) firstTry++;
+      sigs.add(JSON.stringify(r.mission.rooms.map(rm => [rm.kind, rm.solids.length, rm.ladders.map(l => l[0])])) + r.mission.lanes.map(l => l.x).join());
+    }
+    check(`firefight ${stage}: ${seeds.length} seeds (incl. 0, 2^31−1, 2^31, 2^32−1) each give a passing arena (${firstTry} on the first try, ${Math.round(ms / seeds.length)} ms each)`, !bad.length, bad.slice(0, 4).join('; '));
+    check(`firefight ${stage}: New Map varies the arena (${sigs.size} distinct of ${seeds.length})`, sigs.size >= seeds.length * 0.8);
+    // Same seed: same geometry and the same scheduled roster per difficulty.
+    const a = FF.build(stage, 424242, LAYOUT, config), b = FF.build(stage, 424242, LAYOUT, config);
+    const geo = r => JSON.stringify([r.layout.solids, r.layout.ladders, r.mission.lanes, r.mission.start]);
+    const same = geo(a) === geo(b) && ['easy', 'normal', 'hard'].every(d => JSON.stringify(FF.schedule(stage, 424242, d, allowed)) === JSON.stringify(FF.schedule(stage, 424242, d, allowed)));
+    const differs = JSON.stringify(FF.schedule(stage, 424242, 'normal', allowed)) !== JSON.stringify(FF.schedule(stage, 424243, 'normal', allowed));
+    check(`firefight ${stage}: the same seed reproduces the geometry and each difficulty's scheduled roster; another seed changes the order`, same && differs);
+    // Roster scope: every scheduled opponent, at every difficulty, is on the stage's registry entry; five waves, the last the finale, escalating.
+    const scoped = ['easy', 'normal', 'hard'].every(d => FF.schedule(stage, 7, d, allowed).every(w => w.list.every(t => allowed.includes(t))));
+    const waves = FF.schedule(stage, 7, 'normal', allowed);
+    const declared = FF.WAVES[stage].every(w => Object.keys(w.mix).every(t => allowed.includes(t)));
+    check(`firefight ${stage}: five waves from the stage's registry only (${allowed.join(', ')}), escalating, the last marked final`, scoped && declared && waves.length === FF.WAVE_COUNT && waves.at(-1).final && waves.every((w, i) => !i || w.list.length >= waves[i - 1].list.length) && waves.at(-1).list.length > waves[0].list.length,
+      waves.map(w => w.list.length).join('/'));
+    const hard = FF.schedule(stage, 7, 'hard', allowed).reduce((n, w) => n + w.list.length, 0), easy = FF.schedule(stage, 7, 'easy', allowed).reduce((n, w) => n + w.list.length, 0);
+    check(`firefight ${stage}: difficulty scales the waves (easy ${easy} < hard ${hard})`, easy < hard);
+    const kit = FF.KITS[stage];
+    check(`firefight ${stage}: a standalone kit of known weapons`, kit && kit.owned.every(w => weapons.includes(w)) && kit.owned.includes(kit.weapon) && kit.health === 100);
+  }
+  // Bounded retry: with every generated arena failing, the build gives up after its attempts and returns the destination's safe arena.
+  let calls = 0;
+  const flaky = { ...LAYOUT, buildAuthored: (m, c, o) => { calls++; if (!m.safe) throw new Error('probe'); return LAYOUT.buildAuthored(m, c, o); } };
+  const fb = FF.build('cyber', 99, flaky, config);
+  check('firefight: generation retries a bounded number of times, then uses the known-safe arena', fb.fallback && fb.mission.safe && fb.attempt === 6 && calls === 7 && fb.tried.length === 6);
+}
+
+console.log(`\nnode checks: ${pass} passed, ${fail} failed${fail ? '\n  ' + failures.join('\n  ') : ''}`);
+process.exit(fail ? 1 : 0);

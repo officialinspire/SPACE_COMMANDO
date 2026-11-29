@@ -8,7 +8,7 @@ These MP3s are trimmed, faded and gain-adjusted mono game cues. Every source in 
 | [rifle-fire.mp3](rifle-fire.mp3) | One rifle round for automatic fire | [Machine Gun 001 - single shot.ogg by pgi](https://freesound.org/people/pgi/sounds/212601/) | [Rifle preview](https://www.youtube.com/watch?v=qgl5Ju4h_UY&t=44s) |
 | [shotgun-fire.mp3](shotgun-fire.mp3) | One shotgun shell, regardless of pellet count | [shotgun-one-shot.wav by DeltaCode](https://freesound.org/people/DeltaCode/sounds/668353/) |  |
 | [laser-fire.mp3](laser-fire.mp3) | One laser discharge | [Kenney, Sci-Fi Sounds, laserSmall_003.ogg](https://opengameart.org/content/sci-fi-sounds) |  |
-| [grenade-explosion.mp3](grenade-explosion.mp3) | Grenade detonation when supported | [Explosion / Gun by SamsterBirdies](https://freesound.org/people/SamsterBirdies/sounds/587445/) |  |
+| [grenade-explosion.mp3](grenade-explosion.mp3) | Grenade detonation (the throwable, through the capped `blast` group) | [Explosion / Gun by SamsterBirdies](https://freesound.org/people/SamsterBirdies/sounds/587445/) |  |
 | [pistol-reload.mp3](pistol-reload.mp3) | Pistol reload start | [Taurus G2c Magazine Release by NoonerBear](https://freesound.org/people/NoonerBear/sounds/589845/) |  |
 | [rifle-reload.mp3](rifle-reload.mp3) | Rifle reload start | [Assault Rifle Reload by qubodup](https://freesound.org/people/qubodup/sounds/815879/) |  |
 | [shotgun-pump.mp3](shotgun-pump.mp3) | Shotgun reload completion | [R870 Pump 1 by qubodup](https://freesound.org/people/qubodup/sounds/844178/) |  |

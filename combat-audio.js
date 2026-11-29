@@ -51,7 +51,8 @@
     // Muffled and reused as the station scuttle's distant blasts (story cues).
     grenadeExplosion: ['grenade-explosion.mp3', 1.4]
   };
-  const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2 };
+  // Grenade blasts get their own small cap so a chain never floods the mix.
+  const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2, blast: 2 };
   // Story cues share the SFX master but have their own bus, cap and stop-all.
   const STORY_VOICE_LIMIT = 4;
   const storyVoices = [];
@@ -70,11 +71,27 @@
   let unlocked = false;
   const fetchBytes = path => fetch(new URL(path, document.baseURI))
     .then(response => response.ok ? response.arrayBuffer() : null).catch(() => null);
-  // Request the bytes before the intro without creating a gated AudioContext.
-  const bankBytes = Audio ? fetchBytes('assets/audio/combat-bank.mp3') : null;
-  const clipBytes = Audio
-    ? Object.fromEntries(Object.entries(clipFiles).map(([name, [file]]) => [name, fetchBytes('assets/audio/field-sfx/' + file)]))
-    : {};
+  // The bytes (about 1 MB) are requested once the title screen is up, so
+  // they never compete with the first tap, the intro or the game's own
+  // code; decoding waits for both the bytes and the unlocked context.
+  let bankBytes = null;
+  let clipBytes = {};
+  let contextReady;
+  const whenContext = new Promise(resolve => { contextReady = resolve; });
+  function fetchAll() {
+    if (!Audio || bankBytes) return;
+    bankBytes = fetchBytes('assets/audio/combat-bank.mp3');
+    clipBytes = Object.fromEntries(Object.entries(clipFiles).map(([name, [file]]) => [name, fetchBytes('assets/audio/field-sfx/' + file)]));
+    Promise.all([bankBytes, whenContext]).then(([bytes]) => bytes && decode(bytes)).then(buffer => { if (buffer) bank = buffer; }, () => {});
+    for (const [name, bytes] of Object.entries(clipBytes)) {
+      Promise.all([bytes, whenContext]).then(([data]) => data && decode(data)).then(buffer => { if (buffer) clips[name] = buffer; }, () => {});
+    }
+  }
+  // index.js signals once the title and its sprite atlases are ready; a
+  // first unlock or a slow start fetch them anyway.
+  document.addEventListener('commando-warm', fetchAll, { once: true });
+  document.addEventListener('commando-ready', () => setTimeout(fetchAll, 8000), { once: true });
+  if (document.body?.dataset.warm !== undefined) fetchAll();
 
   function decode(bytes) {
     // Promise form with a callback fallback for older WebKit.
@@ -104,11 +121,10 @@
         fireBus.connect(output);
         storyBus = context.createGain();
         storyBus.connect(output);
-        bankBytes.then(bytes => bytes && decode(bytes)).then(buffer => { bank = buffer; }, () => {});
-        for (const [name, bytes] of Object.entries(clipBytes)) {
-          bytes.then(data => data && decode(data)).then(buffer => { if (buffer) clips[name] = buffer; }, () => {});
-        }
+        contextReady();
       }
+      // Sounds are wanted now (a gesture in play or a menu).
+      if (document.body.dataset.boot === 'ready') fetchAll();
       unlocked = true;
       if (context.state !== 'running' && !document.hidden) context.resume().catch(() => {});
     } catch {

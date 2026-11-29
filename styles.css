@@ -427,6 +427,9 @@ button:disabled { cursor: wait; opacity: .6; }
 .map-actions .action-campaign:hover { background: var(--amber-strong); }
 .map-actions .action-quickplay { background: #10191c; border: 1px solid #4f8e91; color: #dff8f9; }
 .map-actions .action-quickplay .menu-detail { color: #a9d9db; }
+.map-actions .action-firefight::before { content: "FIREFIGHT · wave survival"; color: #ff9f86; }
+.map-actions .action-firefight { background: #1c1112; border: 1px solid #a2554b; color: #ffe3dc; }
+.map-actions .action-firefight .menu-detail { color: #f0b3a8; }
 .map-actions .action-back { min-height: 44px; }
 .map-actions .menu-row[data-selected="true"] { box-shadow: inset 4px 0 var(--cyan), 0 0 0 2px var(--cyan); }
 .map-actions .menu-row[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
@@ -455,7 +458,8 @@ button:disabled { cursor: wait; opacity: .6; }
 .story-hud { position: absolute; inset: 0; pointer-events: none; font-size: clamp(10px, 1.85cqw, 15px); }
 .story-objective {
   position: absolute;
-  top: 13.6%;
+  /* Just under the HUD band: 1.78% + its height (11.12% of the playfield at scale 1). */
+  top: calc(1.78% + 11.12% * var(--hud-scale) + 0.7%);
   left: 1.1%;
   max-width: min(44%, 360px);
   padding: .35em .7em .45em;
@@ -488,8 +492,8 @@ button:disabled { cursor: wait; opacity: .6; }
   position: absolute;
   top: 1.8%;
   right: 1.1%;
-  /* Clear of the HUD band (372 of 800 canvas px, from 1%). */
-  width: min(56%, 480px, 100% - 49.6%);
+  /* Clear of the HUD band (402 of 800 canvas px, from 1%). */
+  width: min(56%, 480px, 100% - 3.1% - 50.25% * var(--hud-scale));
   font-size: 1em;
   background: #0a0d11f7;
   box-shadow: 0 4px 14px #000a;
@@ -517,14 +521,21 @@ button:disabled { cursor: wait; opacity: .6; }
 }
 /* Portrait phones have room above and below the playfield: the objective
    sits above it and captions below, leaving the action clear. */
-/* The HUD strip (portrait only) sits directly above the playfield and the
-   objective above it; the stage reserves that height so neither leaves the
-   screen. 372:50 is the HUD band's shape in index.js. */
-.hud-strip { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(100%, 520px); aspect-ratio: 372 / 50; }
+/* The HUD band is its own canvas at device resolution. In landscape it sits
+   over the playfield's top left (8 px in on the 800-px canvas, 402:50) and
+   grows 12% on landscape phones; the objective and radio caption follow its
+   size through --hud-scale. In portrait it sits directly above the
+   playfield with the objective above it; the stage reserves that height
+   so neither leaves the screen. */
+#game-container { --hud-scale: 1; }
+/* Landscape phones (a playfield 420 px tall or less, whatever the width). */
+@container (max-height: 420px) { #game-container { --hud-scale: 1.12; } }
+.hud-strip { position: absolute; left: 1%; top: 1.78%; width: calc(50.25% * var(--hud-scale)); aspect-ratio: 402 / 50; pointer-events: none; }
 @media (orientation: portrait) {
-  .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 372 + 6px); }
+  .hud-strip { left: 0; top: auto; bottom: calc(100% + 6px); width: min(100%, 520px); }
+  .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 402 + 6px); }
   .story-hud { font-size: 12px; }
-  .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 372); left: 0; max-width: 100%; }
+  .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 402); left: 0; max-width: 100%; }
   .story-caption { top: calc(100% + 6px); right: 0; width: 100%; }
 }
 
@@ -564,66 +575,123 @@ button:disabled { cursor: wait; opacity: .6; }
   -webkit-touch-callout: none;
 }
 body:not([data-state="play"]) .touch-controls { display: none; }
+/* A stick assembly: the ring (the whole disc, dragged) and a fixed centre
+   button on top of it. The ring mark follows the drag. */
+.touch-controls {
+  --center: max(48px, calc(var(--stick) * .42));
+  /* Free width between the two sticks. */
+  --between: calc(100vw - var(--safe-left) - var(--safe-right) - 2 * (var(--gap) + var(--stick)));
+  --bar-w: clamp(92px, calc(var(--between) - 20px), 220px);
+  --bar-h: 46px;
+  --bar-bottom: calc(var(--safe-bottom) + var(--gap));
+  --grenade: 48px;
+  --grenade-w: 88px;
+}
 .stick {
   position: absolute;
   bottom: calc(var(--safe-bottom) + var(--gap));
   width: var(--stick);
   height: var(--stick);
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
+  pointer-events: none;
+}
+.stick-move { left: calc(var(--safe-left) + var(--gap)); }
+.stick-aim { right: calc(var(--safe-right) + var(--gap)); }
+.stick-ring {
+  position: absolute;
+  inset: 0;
   border: 2px solid #4a5562;
   border-radius: 50%;
-  background: radial-gradient(circle, #1d232c 0 33%, #151a21 34% 100%);
+  background: radial-gradient(circle, #1d232c 0 40%, #151a21 41% 100%);
   box-shadow: 0 4px 14px #000b, inset 0 0 0 1px #ffffff0d;
   pointer-events: auto;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
-.stick-move { left: calc(var(--safe-left) + var(--gap)); }
-.stick-aim { right: calc(var(--safe-right) + var(--gap)); }
-/* The centre zone of the move stick is the jump button. */
-.stick-move::before {
-  content: "";
+/* The movable ring, centred until dragged. */
+.ring-mark {
   position: absolute;
-  inset: 31%;
+  inset: 13%;
   border-radius: 50%;
-  border: 1px dashed #6a7684;
-}
-.stick-knob {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 40%;
-  height: 40%;
-  margin: -20% 0 0 -20%;
-  border-radius: 50%;
-  background: #2c343f;
-  border: 2px solid #6a7684;
+  border: 3px solid #5d6976;
+  box-shadow: inset 0 0 0 1px #0008;
   transform: translate(var(--kx, 0px), var(--ky, 0px));
   pointer-events: none;
 }
-.stick-label {
+.stick-center {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 50%;
   top: 50%;
-  transform: translateY(-50%);
+  z-index: 1;
+  width: var(--center);
+  height: var(--center);
+  min-width: 0;
+  min-height: 0;
+  margin: calc(var(--center) / -2) 0 0 calc(var(--center) / -2);
+  padding: 0;
+  border: 2px solid #6a7684;
+  border-radius: 50%;
+  background: #2c343f;
+  color: #e3e8ed;
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 8px #000a;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.stick-aim .stick-ring { border-color: #8a6a3f; background: radial-gradient(circle, #2a2218 0 40%, #17140f 41% 100%); }
+.stick-aim .ring-mark { border-color: #8a6a3f; }
+.stick-aim .stick-center { background: #4a3826; border-color: var(--amber); color: #ffe2b8; }
+.stick[data-ring="true"] .stick-ring { border-color: var(--cyan); }
+.stick[data-ring="true"] .ring-mark { border-color: var(--cyan); }
+.stick-move[data-center="true"] .stick-center { background: #35555c; border-color: var(--cyan); color: #fff; }
+.stick-aim[data-ring="true"] .stick-ring, .stick-aim[data-ring="true"] .ring-mark { border-color: var(--amber-strong); }
+.stick-aim[data-center="true"] .stick-center { background: #7a5a33; border-color: var(--amber-strong); color: #fff; }
+/* The SPACE-style Jump bar, centred between the sticks. */
+.jump-bar {
+  position: absolute;
+  left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2);
+  bottom: var(--bar-bottom);
+  width: var(--bar-w);
+  height: var(--bar-h);
+  min-height: 44px;
+  margin-left: calc(var(--bar-w) / -2);
+  padding: 0;
+  border: 1px solid #5d6976;
+  border-bottom-width: 3px;
+  border-radius: 9px;
+  background: linear-gradient(#232a33, #171c23);
+  color: #d6dde4;
   font-family: var(--display);
   font-weight: 700;
   font-size: 14px;
-  letter-spacing: .1em;
+  letter-spacing: .22em;
   text-transform: uppercase;
-  color: #d6dde4;
+  box-shadow: 0 3px 10px #000b;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.jump-bar.pressed { border-color: var(--cyan); border-bottom-width: 1px; background: #26424a; color: #fff; }
+/* Pressed and held states change shape, not only colour: centre buttons
+   shrink inside an outer ring, a dragged ring thickens, and pill buttons
+   and the bar sink with an inner ring. */
+.stick[data-center="true"] .stick-center { transform: scale(.9); outline: 3px solid currentColor; outline-offset: 3px; }
+.stick[data-ring="true"] .ring-mark { border-width: 6px; }
+.jump-bar.pressed { transform: translateY(2px); box-shadow: inset 0 0 0 2px currentColor; }
+.control-btn.pressed { transform: translateY(2px) scale(.96); box-shadow: inset 0 0 0 2px currentColor; }
+/* The Grenade button: beside the bar in landscape, above it in portrait. */
+.touch-slot-grenade {
+  position: absolute;
+  width: var(--grenade-w);
+  height: var(--grenade);
+  left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 + var(--bar-w) / 2 + 12px);
+  bottom: calc(var(--bar-bottom) + (var(--bar-h) - var(--grenade)) / 2);
   pointer-events: none;
 }
-.stick-aim { border-color: #8a6a3f; background: radial-gradient(circle, #2a2218 0 33%, #17140f 34% 100%); }
-.stick-aim .stick-knob { background: #4a3826; border-color: var(--amber); }
-.stick-aim .stick-label { color: #ffe2b8; }
-.stick[data-active="true"] { border-color: var(--cyan); }
-.stick-move[data-jump="true"] .stick-knob { background: #35555c; border-color: var(--cyan); }
-.stick-aim[data-active="true"] { border-color: var(--amber-strong); }
-.stick-aim[data-active="true"] .stick-knob { background: #7a5a33; }
 .touch-buttons {
   position: absolute;
   display: flex;
@@ -651,15 +719,63 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 .control-btn.pressed, .control-btn:active { background: #2a3440; border-color: var(--cyan); color: #fff; }
 .control-btn[data-key="p"] { border-color: #8a6a3f; color: #ffe2b8; }
 .interact-btn { border-color: var(--cyan); background: #13282c; color: #e6fdff; }
+.grenade-btn {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: #7d8a5e;
+  background: #1a1f16;
+  color: #e9eedb;
+  font-family: var(--display);
+  font-size: 12px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.grenade-count {
+  min-width: 20px;
+  padding: 1px 4px;
+  border-radius: 9px;
+  background: #e9eedb;
+  color: #141810;
+  font-family: var(--data);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+/* Out: a hollow amber count, not only a colour change. */
+.grenade-btn[data-empty] { border-color: #8a6a3f; color: #cbb89a; }
+.grenade-btn[data-empty] .grenade-count { background: transparent; color: var(--amber); box-shadow: inset 0 0 0 1.5px var(--amber); }
 
 /* Short landscape: slightly smaller sticks. */
 @media (orientation: landscape) and (max-height: 420px) {
   .touch-controls { --stick: clamp(92px, 30vh, 118px); --gap: max(8px, 1.2vw); }
+  /* The bar sits low, under the deck line, to keep the player in view. */
+  .touch-controls { --bar-h: 44px; --bar-bottom: calc(var(--safe-bottom) + 2px); }
+  /* The bar leaves room for the Grenade button on each side. */
+  .touch-controls { --bar-w: clamp(92px, calc(var(--between) - 2 * (var(--grenade-w) + 14px)), 220px); }
+}
+/* Very short landscape (iPhone SE): the bar draws 36 px tall so it stays
+   under the player's feet, and an invisible strip above it keeps the touch
+   target 44 px. */
+@media (orientation: landscape) and (max-height: 340px) {
+  .touch-controls { --bar-h: 36px; }
+  .jump-bar { min-height: 0; }
+  .jump-bar::before { content: ""; position: absolute; left: 0; right: 0; top: -9px; height: 9px; }
 }
 /* Portrait: the sticks sit in the space below the playfield. */
 @media (orientation: portrait) {
   .touch-controls { --stick: clamp(104px, 30vw, 140px); --gap: max(14px, 4vw); }
+  /* Grenade above the bar, between the sticks. */
+  .touch-slot-grenade { left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 - var(--grenade-w) / 2); bottom: calc(var(--bar-bottom) + var(--bar-h) + 8px); }
   body[data-touch] .game-shell { padding-bottom: calc(var(--safe-bottom) + 30vw + 72px); }
+}
+/* Narrow portrait (320–360 px): slightly smaller sticks so the bar fits
+   between them, and the Grenade slot above it stays under Use. */
+@media (orientation: portrait) and (max-width: 360px) {
+  .touch-controls { --stick: 96px; --gap: 10px; }
 }
 /* On touch screens menus and scenes cover the whole screen; the controls
    are hidden outside play, so nothing is reserved for them there. */
@@ -834,6 +950,7 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .shop-row[data-state="equipped"] .menu-detail::before { content: "● "; }
 .shop-row[data-state="owned"] .menu-detail { color: #e3e8ed; font-size: .95em; }
 .shop-row[data-state="short"] .menu-detail { color: #8a929b; }
+.shop-row[data-state="full"] .menu-detail { color: var(--cyan); font-size: .95em; }
 .shop-row[data-state="short"] .menu-detail::after { content: " · need gold"; font-family: var(--body); font-weight: 600; font-size: .6em; letter-spacing: 0; text-transform: none; }
 .shop-gold { padding: 2px 10px; border: 1px solid #6a5636; border-radius: 4px; background: #1d1810; }
 

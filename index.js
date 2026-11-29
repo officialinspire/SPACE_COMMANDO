@@ -25,6 +25,13 @@
   const manifestURL = new URL('assets/sprites/manifest.json', document.baseURI);
   let artReady = false;
 
+  // Runs fn once the boot screen is done, including when that happened
+  // before this script arrived (the splash and intro don't wait for it).
+  function onReady(fn) {
+    if (document.body.dataset.boot === 'ready') queueMicrotask(fn);
+    else document.addEventListener('commando-ready', fn, { once: true });
+  }
+
   function loadSpriteImage(url) {
     const image = new Image();
     const ready = new Promise((resolve, reject) => {
@@ -42,10 +49,9 @@
   legacySprites.ready.then(() => { legacyReady = true; }, () => {});
 
   async function preloadAtlases() {
-    const controller = new AbortController();
     let timeout;
     const load = async () => {
-      const response = await fetch(manifestURL, { signal: controller.signal });
+      const response = await fetch(manifestURL);
       if (!response.ok) throw new Error('Sprite manifest unavailable');
       const manifest = await response.json();
       await Promise.allSettled(['player', 'enemies', 'pickups'].map(async name => {
@@ -53,12 +59,16 @@
         if (entry?.image !== name + '.webp' || !entry.clips) return;
         const asset = loadSpriteImage(new URL(entry.image, manifestURL));
         await asset.ready;
-        if (!artReady) atlases[name] = { image: asset.image, clips: entry.clips };
+        // A sheet that arrives after the title's wait still replaces the
+        // fallback art (lookups happen per frame), rather than being dropped.
+        atlases[name] = { image: asset.image, clips: entry.clips };
       }));
     };
+    const loading = load();
+    atlasesLoaded = loading.catch(() => {});
     try {
       await Promise.race([
-        load(),
+        loading,
         new Promise(resolve => { timeout = setTimeout(resolve, 3500); })
       ]);
     } catch {
@@ -66,19 +76,29 @@
     } finally {
       artReady = true;
       clearTimeout(timeout);
-      controller.abort();
     }
   }
 
+  // The title waits up to 3.5 s for the atlases (artReady); the first
+  // stage's art and the warm-up wait for them to finish (up to 12 s).
+  let atlasesLoaded = null;
   preloadAtlases();
+  const atlasesSettled = Promise.race([atlasesLoaded, new Promise(r => setTimeout(r, 12000))]);
 
   // Load the parallax background. This large image is drawn behind
   // everything else and scrolls slower than the foreground to give a
   // sense of depth.  If it fails to load, the game falls back to a
   // simple dark starfield.
-  const legacyBackground = loadSpriteImage(new URL('space_station_parallax.png', document.baseURI));
+  // It is 4.5 MB, so it is requested only if the station's own distant
+  // layer fails to load.
+  const legacyBackground = { image: null };
   let bgLoaded = false;
-  legacyBackground.ready.then(() => { bgLoaded = true; }, () => {});
+  function loadLegacyBackground() {
+    if (legacyBackground.image) return;
+    const asset = loadSpriteImage(new URL('space_station_parallax.png', document.baseURI));
+    legacyBackground.image = asset.image;
+    asset.ready.then(() => { bgLoaded = true; }, () => {});
+  }
 
   // Tile indexes are used only for the original atlas fallback.
   const LEGACY = {
@@ -96,11 +116,15 @@
   };
   const TERRAIN_COLOR = { crate: '#544939', platform: '#2c3b51', shield: '#325b6b', barricade: '#514d43' };
   const AMMO_COLOR = { pistol: '#eccc87', rifle: '#c3cfe4', shotgun: '#e7a07d', laser: '#8ddfff' };
+  // The first stage's art follows the sprite atlases (which the title waits
+  // for), so the two don't compete for a slow connection.
   const station = {};
-  for (const name of [...STATION_LAYERS.map(([key]) => key), 'terrain']) {
-    const asset = loadSpriteImage(new URL(`assets/station/${name}.webp`, document.baseURI));
-    asset.ready.then(() => { station[name] = asset.image; }, () => {});
-  }
+  atlasesSettled.then(() => {
+    for (const name of [...STATION_LAYERS.map(([key]) => key), 'terrain']) {
+      const asset = loadSpriteImage(new URL(`assets/station/${name}.webp`, document.baseURI));
+      asset.ready.then(() => { station[name] = asset.image; }, () => { if (name === 'distant') loadLegacyBackground(); });
+    }
+  });
 
   // The campaign route, in order, keyed by stable stage IDs (see the story
   // draft): Space Station, Jungle Planet, CyberCity, then the Ancient Planet
@@ -157,7 +181,7 @@
       'Robot hurt: “videogame sci-fi metalish damage efect” by saangosu (Freesound)',
       'Robot movement: “MnG - Mech Step” by SergeyIonov (Freesound)',
       'Zombie hurt: Monster Sound Effects Pack, “monster-3” by Ogrebane (OpenGameArt)',
-      'Station blasts: “Explosion / Gun” by SamsterBirdies (Freesound)',
+      'Grenade and station blasts: “Explosion / Gun” by SamsterBirdies (Freesound)',
       'Radio, alarm, ignition and archive cues: synthesized for SPACE COMMANDO']],
     ['Typefaces', ['Barlow Condensed and Barlow by The Barlow Project Authors, SIL Open Font License 1.1, packaged by Fontsource (@fontsource/barlow-condensed and @fontsource/barlow 5.1.0).']],
     ['Software', ['No third-party code libraries ship with the game.']],
@@ -199,17 +223,25 @@
     const data = STORY.STAGES[stageId];
     if (!data || !raw || typeof raw !== 'object') return null;
     const step = raw.step;
-    if (!Number.isInteger(step) || step < 1 || step >= data.steps.length || !data.steps[step - 1].checkpoint) return null;
+    // A checkpoint mark (a trigger's `checkpoint`) may stand within any step;
+    // otherwise the checkpoint follows a finished checkpoint step.
+    const mark = data.triggers.find(t => t.checkpoint && t.checkpoint === raw.at);
+    if (!Number.isInteger(step) || step < 0 || step >= data.steps.length) return null;
+    if (!mark && (step < 1 || !data.steps[step - 1].checkpoint)) return null;
     const loadout = sanitizeLoadout(raw.loadout);
-    if (!loadout || !(raw.at in data.anchors)) return null;
+    if (!loadout || !(mark || raw.at in data.anchors)) return null;
     const list = (value, allowed) => Array.isArray(value) ? [...new Set(value.filter(v => allowed.includes(v)))] : [];
     const done = list(raw.done, Object.keys(data.anchors));
     // Every anchor of the finished steps must be done.
     const needed = data.steps.slice(0, step).flatMap(s => s.anchors || []);
     if (!needed.every(id => done.includes(id))) return null;
     const fired = list(raw.fired, data.triggers.map(t => t.id));
+    if (mark && !fired.includes(mark.id)) return null;
     const elapsed = Number.isFinite(raw.elapsed) && raw.elapsed >= 0 ? Math.min(raw.elapsed, 3.6e7) : 0;
-    return { step, at: raw.at, done, fired, loadout, elapsed };
+    // An authored checkpoint names its layout (mission@version); older
+    // checkpoints have none and are checked against the current layout.
+    const layout = typeof raw.layout === 'string' && /^[\w-]+@\d+$/.test(raw.layout) ? raw.layout : null;
+    return { step, at: raw.at, done, fired, loadout, elapsed, ...(layout ? { layout } : {}) };
   }
 
   function freshCampaign() {
@@ -231,7 +263,10 @@
       clip[key] = has ? int(raw.clip?.[key], 0, WEAPONS[key].magazine, 0) : 0;
       reserve[key] = has ? int(raw.reserve?.[key], 0, 9999, 0) : 0;
     }
-    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve };
+    // Grenades are optional: older saves without the field get the starting
+    // stock; a saved zero stays zero.
+    const grenades = int(raw.grenades, 0, GRENADE_MAX, GRENADE_START);
+    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve, grenades };
   }
 
   function loadCampaign() {
@@ -340,17 +375,32 @@
   // missing draws with the station terrain or flat colours instead.
   const envArt = {};
   const envManifestURL = new URL('assets/environments/manifest.json', document.baseURI);
-  fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+  // The manifests are small and read at once; each stage's images are
+  // requested by warmStageArt(): when that stage is entered or picked on the
+  // Star Map, and otherwise one stage at a time once play has started.
+  const envLevels = fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+    const levels = {};
     for (const [id, level] of Object.entries(manifest?.levels || {})) {
       if (!ENV_ART[id]) continue;
-      const entry = { rects: level.sprites || {} };
-      envArt[id] = entry;
-      const bg = loadSpriteImage(new URL(level.background, envManifestURL));
-      bg.ready.then(() => { entry.background = bg.image; }, () => {});
-      const objects = loadSpriteImage(new URL(level.objects, envManifestURL));
-      objects.ready.then(() => { entry.objects = objects.image; }, () => {});
+      envArt[id] = { rects: level.sprites || {} };
+      levels[id] = level;
     }
-  }).catch(() => {});
+    return levels;
+  }).catch(() => ({}));
+  function warmEnvArt(id) {
+    return envLevels.then(levels => {
+      const level = levels[id];
+      const entry = envArt[id];
+      if (!level || !entry || entry.requested) return entry?.requested;
+      const bg = loadSpriteImage(new URL(level.background, envManifestURL));
+      const objects = loadSpriteImage(new URL(level.objects, envManifestURL));
+      entry.requested = Promise.allSettled([
+        bg.ready.then(() => { entry.background = bg.image; }),
+        objects.ready.then(() => { entry.objects = objects.image; })
+      ]);
+      return entry.requested;
+    });
+  }
 
   const ACTOR_SCALE = 0.5;
   const ENEMY_COLOR = { zombie: '#00aa00', ghost: '#aaaaff', robot: '#ff8844', alien: '#55ff55' };
@@ -367,32 +417,52 @@
   //   cues      per-event cue names: field-sfx clips where a recording fits the
   //             attack (carbine, laser, armour damage), bank cues otherwise
   const EXPANSION = {
-    'cybercity-police': { stages: ['cyber'], kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 4, speed: 0.9,
+    'cybercity-police': { kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 4, speed: 0.9,
       preferredRange: 230, reach: 520, damage: 7, shotSpeed: 4.6, firstDelay: [1200, 700], cooldown: [1900, 900],
       economy: 'robot', audio: 'robot', climbs: true,
       cues: { Warn: 'robotWarn', Attack: 'rifleFire', Hurt: 'robotHurt', Down: 'robotDown' } },
-    'cybercity-thug': { stages: ['cyber'], kind: 'dash', body: [32, 32], hurt: [30, 52], health: 4, speed: 1.15,
+    'cybercity-thug': { kind: 'dash', body: [32, 32], hurt: [30, 52], health: 4, speed: 1.15,
       preferredRange: 36, reach: 70, damage: 7, dashSpeed: 8.5, firstDelay: [600, 600], cooldown: [1400, 600],
       economy: 'zombie', audio: 'zombie', climbs: true, hops: true,
       cues: { Warn: 'zombieWarn', Attack: 'robotAttack', Impact: 'robotDown', Hurt: 'zombieHurt', Down: 'zombieDown' } },
-    'jungle-dinosaur': { stages: ['jungle'], kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260,
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260,
       preferredRange: 40, reach: 190, damage: 9, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
       vulnerable: 2, economy: 'alien', audio: 'alien', climbs: false, hops: true,
       cues: { Warn: 'alienWarn', Attack: 'alienAttack', Land: 'robotMove', Impact: 'robotMove', Hurt: 'alienHurt', Down: 'alienDown' } },
     // Laser rangers lead the jungle roster and return as guests at the ruins.
-    'jungle-dark-elf': { stages: ['jungle'], guestStages: ['desert'], guestWeight: [0.2, 0.12], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05,
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
       economy: 'robot', audio: 'alien', climbs: true,
       cues: { Warn: 'ghostWarn', Attack: 'laserFire', Hurt: 'ghostHurt', Down: 'ghostDown' } }
   };
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
+  // Which enemies each stage may field: the registry in story.js.
+  const ORIGINAL_ENEMIES = ['zombie', 'ghost', 'robot', 'alien'];
+  const stageEnemies = stageId => STORY.ENEMIES?.[stageId] || (stageId === 'station' ? ORIGINAL_ENEMIES : []);
+  function enemyEligible(stageId, type) {
+    return stageEnemies(stageId).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
+  }
   const expansionArt = {};
   const expansionManifestURL = new URL('assets/sprites/expansion-enemies/manifest.json', document.baseURI);
-  fetch(expansionManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
-    for (const [type, entry] of Object.entries(manifest?.enemies || {})) {
-      if (!EXPANSION[type] || !entry.clips?.special || !entry.specialAttack) continue;
+  const expansionEntries = fetch(expansionManifestURL).then(r => r.ok ? r.json() : null)
+    .then(manifest => Object.entries(manifest?.enemies || {}).filter(([type, entry]) => EXPANSION[type] && entry.clips?.special && entry.specialAttack))
+    .catch(() => []);
+  const expansionRequested = {};
+  // A stage's expansion enemies (its own and its guests). Until a sheet has
+  // loaded, that stage fields the original four, as before.
+  // A sheet that failed (or has no manifest entry) is 'failed'; encounters
+  // then field the stage's other family instead of waiting for it.
+  const expansionFailed = {};
+  function warmExpansionArt(stageId) {
+    return expansionEntries.then(list => {
+      for (const type of stageEnemies(stageId)) {
+        if (EXPANSION[type] && !list.some(([t]) => t === type)) expansionFailed[type] = true;
+      }
+      return list;
+    }).then(list => Promise.allSettled(list.filter(([type]) => stageEnemies(stageId).includes(type)).map(([type, entry]) => {
+      if (expansionRequested[type]) return expansionRequested[type];
       const sheet = loadSpriteImage(new URL(entry.sheet, expansionManifestURL));
-      sheet.ready.then(() => {
+      return (expansionRequested[type] = sheet.ready.then(() => {
         const special = entry.clips.special;
         const trigger = entry.specialAttack.triggerFrame;
         const at = special.slice(0, trigger).reduce((sum, f) => sum + f.ms, 0);
@@ -402,9 +472,33 @@
           triggerAt: at, triggerEnd: at + special[trigger].ms,
           total: special.reduce((sum, f) => sum + f.ms, 0)
         };
-      }, () => {});
-    }
-  }).catch(() => {});
+      }, () => { expansionFailed[type] = true; }));
+    })));
+  }
+  // Everything a stage draws beyond the shared atlases.
+  const warmedStages = {};
+  function warmStageArt(stageId) {
+    if (warmedStages[stageId]) return warmedStages[stageId];
+    const stage = STAGES.find(s => s.id === stageId);
+    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId)]));
+  }
+  // After the title screen is up, later stages warm one at a time in
+  // route order, so they never compete with the first screen or each other.
+  // Once the title is up and its sprite atlases have settled, combat audio
+  // (combat-audio.js listens) and the HTML clips load. Later stages wait
+  // until play has started, so they never hold up the Star Map, the
+  // approach film or the first stage.
+  onReady(() => {
+    // The Star Map is the next screen: its art (28 KB) is requested now.
+    loadSpriteImage(new URL('assets/ui/star-map-campaign.webp', document.baseURI)).ready.catch(() => {});
+    atlasesSettled.then(() => new Promise(r => setTimeout(r, 300))).then(() => {
+      document.body.dataset.warm = '';
+      document.dispatchEvent(new Event('commando-warm'));
+    });
+  });
+  document.addEventListener('commando-play', () => {
+    setTimeout(async () => { for (const stage of STAGES) await warmStageArt(stage.id); }, 2500);
+  }, { once: true });
 
 
   // Packed records contain x, y, width, height, origin x/y, duration, and optional muzzle x/y.
@@ -562,6 +656,12 @@
    * ammo purchases.  Weapons refer back to the WEAPONS object for
    * magazine sizes and other stats.
    */
+  // Grenade stock and price, shared by saves, the Armory and the GRENADE
+  // tuning in the game.
+  const GRENADE_START = 2;
+  const GRENADE_MAX = 4;
+  const GRENADE_PRICE = 40;
+
   const SHOP_ITEMS = [
     // Weapons – names and costs are pulled from WEAPONS
     { type: 'weapon', key: 'pistol' },
@@ -576,7 +676,9 @@
     { type: 'ammo', ammoType: 'pistol', name: 'Pistol ammo', cost: 5, qty: 1 },
     { type: 'ammo', ammoType: 'rifle', name: 'Rifle ammo', cost: 10, qty: 10 },
     { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 5, qty: 5 },
-    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 }
+    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 },
+    // One grenade per purchase, up to the carry cap.
+    { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 }
   ];
 
   /**
@@ -667,21 +769,33 @@
   // these objects defined avoids errors when attempting to call .play().  All
   // clips are set to not loop and a modest volume by default.  Volume can be
   // tweaked here if needed.
-  const jumpSfx    = new Audio('player_jump.mp3');
-  const pistolSfx  = new Audio('pistol_shoot.mp3');
-  const rifleSfx   = new Audio('rifle_shoot.mp3');
-  const shotgunSfx = new Audio('shotgun_shoot.mp3');
-  const laserSfx   = new Audio('laser_shoot.mp3');
-  const selectSfx  = new Audio('select_sfx.mp3');
+  // Created with preload 'none' before the source is set, so nothing is
+  // fetched (or aborted) until the title is up; a play before then still works.
+  function quietAudio(src) {
+    const a = new Audio();
+    a.preload = 'none';
+    a.src = src;
+    return a;
+  }
+  const jumpSfx    = quietAudio('player_jump.mp3');
+  const pistolSfx  = quietAudio('pistol_shoot.mp3');
+  const rifleSfx   = quietAudio('rifle_shoot.mp3');
+  const shotgunSfx = quietAudio('shotgun_shoot.mp3');
+  const laserSfx   = quietAudio('laser_shoot.mp3');
+  const selectSfx  = quietAudio('select_sfx.mp3');
   // Additional sound effects for damage and death.  These clips play when
   // the player is hit or when an enemy dies.  They are initialised here
   // to share the same default volume and looping configuration as the
   // other effects.  If the files are missing, playback is simply
   // ignored without throwing an error.
-  const playerDamageSfx = new Audio('player_damage.mp3');
-  const enemyDeathSfx   = new Audio('enemy_death.mp3');
+  const playerDamageSfx = quietAudio('player_damage.mp3');
+  const enemyDeathSfx   = quietAudio('enemy_death.mp3');
   [jumpSfx, pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
     if (a) {
+      // Fetched once the title and its sprites are up; never interrupts a play.
+      // (Raising preload starts the fetch by itself; an extra load() would
+      // abort and restart it.)
+      document.addEventListener('commando-warm', () => { a.preload = 'auto'; }, { once: true });
       a.loop = false;
       a.volume = 0.6;
       a.baseVolume = 0.6;
@@ -794,7 +908,10 @@
     }
     const width = canvas.width;
     const height = canvas.height;
-    const worldWidth = 5000; // world extends horizontally
+    // The procedural stages are 5000 wide; an authored mission sets its own
+    // width (camera, physics, projectiles and rendering all read this).
+    const DEFAULT_WORLD_WIDTH = 5000;
+    let worldWidth = DEFAULT_WORLD_WIDTH;
     // Three decks: lower (the continuous station floor), middle and upper.
     // Deck spacing exceeds jump height, so ladders are the way up.
     const worldHeight = 560;
@@ -807,6 +924,8 @@
     // Unshaken view in world units. Gameplay checks read this directly.
     // Canvas px from the top covered by screen-space UI over the playfield.
     let screenBandPx = CAMERA.hudPx;
+    // Canvas px covered by the HUD band (0 when it sits above the playfield).
+    let hudBandPx = CAMERA.hudPx;
     const camera = { x: 0, y: maxViewY, look: 1, lookVelocity: 0, lead: 0, yVelocity: 0, support: groundY, facing: 1, facingFor: 0 };
 
     // ---------------------------------------------------------------------
@@ -1258,6 +1377,15 @@
               player.reloadTimer = 0;
               player.reloadWeaponKey = null;
             }
+          } else if (item.type === 'grenade') {
+            if (player.grenades >= GRENADE_MAX) shopNotice = `Grenade pouch full (${GRENADE_MAX})`;
+            else if (player.gold >= item.cost) {
+              player.gold -= item.cost;
+              player.grenades = Math.min(GRENADE_MAX, player.grenades + item.qty);
+              shopNotice = `Grenade added (${player.grenades}/${GRENADE_MAX})`;
+            } else {
+              shopNotice = `Requires ${item.cost} gold`;
+            }
           } else if (item.type === 'ammo') {
             // purchase ammunition
             if (player.gold >= item.cost) {
@@ -1414,8 +1542,8 @@
         if (e.key === 'Escape') closeScene(true);
         else if (e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') advanceScene();
       } else if (gameState === 'map') {
-        // Rows: the four waypoints, then Continue, Quickplay and Back.
-        const rows = STAGES.length + 3;
+        // Rows: the four waypoints, then Continue, Quickplay, FIREFIGHT and Back.
+        const rows = STAGES.length + 4;
         if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') mapRow = (mapRow + rows - 1) % rows;
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') mapRow = (mapRow + 1) % rows;
         if (mapRow < STAGES.length && e.key.startsWith('Arrow')) mapPick = mapRow;
@@ -1424,6 +1552,7 @@
           if (mapRow < STAGES.length) mapPick = mapRow;
           else if (mapRow === STAGES.length) continueCampaign();
           else if (mapRow === STAGES.length + 1) startQuickplay(STAGES[mapPick].id);
+          else if (mapRow === STAGES.length + 2) startFirefight(STAGES[mapPick].id);
           else { gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           gameState = 'start';
@@ -1432,6 +1561,9 @@
       }
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
+        // Story cues (the self-destruct alarm, door seals) stop with play
+        // rather than sounding over the pause menu or the shop.
+        if (previousState === 'play') stopStorySfx();
       }
       syncMenu(e.key.startsWith('Arrow'));
     }
@@ -1462,6 +1594,7 @@
       if (gameState === 'play' && document.body.dataset.boot === 'ready') {
         gameState = 'menu';
         mainMenuSelection = 0;
+        stopStorySfx();
         syncMenu();
       }
     }
@@ -1553,111 +1686,170 @@
       }
 
       // ------------------------------------------------------- thumb sticks
-      // Positions are measured from the stick's centre as a fraction of its
-      // radius. Inside the dead zone nothing is held. Horizontal input needs
-      // HORIZONTAL; up and down need VERTICAL and an angle within 55° of
-      // straight up or down, so a sideways drag never crouches or climbs.
-      const STICK = { dead: 0.24, horizontal: 0.3, vertical: 0.5, verticalSlope: Math.tan(55 * Math.PI / 180), jumpZone: 0.36, travel: 0.55 };
+      // Each stick is a ring you drag and a fixed centre button, siblings in
+      // one assembly. Positions are measured from the assembly's centre as a
+      // fraction of its radius. Inside the dead zone nothing is held.
+      // Horizontal input needs HORIZONTAL; up and down need VERTICAL and an
+      // angle within 55° of straight up or down, so a sideways drag never
+      // crouches or climbs.
+      //   move ring    ArrowLeft/Right, ArrowUp/Down (climb, crouch)
+      //   Jump centre  Space; the same touch can drag into movement
+      //   aim ring     AimUp/AimDown: aim high or low without firing
+      //   Fire centre  z (one round, held for automatics); dragging from it
+      //                aims too, for one-thumb aim and fire
+      // Every contact owns the keys it holds, by pointer ID, through the
+      // counted touchKeys, so letting go of one never drops another's (or a
+      // keyboard key).
+      const STICK = { dead: 0.24, horizontal: 0.3, vertical: 0.5, verticalSlope: Math.tan(55 * Math.PI / 180), travel: 0.42 };
+      const contacts = new Map();
       const sticks = [];
+      const holdKeys = (contact, next) => {
+        for (const k of contact.keys) if (!next.has(k)) releaseGameplayKey(touchKeys, k);
+        for (const k of next) if (!contact.keys.has(k)) pressGameplayKey(touchKeys, k);
+        contact.keys = next;
+      };
+      function endContact(pointerId) {
+        const contact = contacts.get(pointerId);
+        if (!contact) return;
+        contacts.delete(pointerId);
+        holdKeys(contact, new Set());
+        try { if (contact.target.hasPointerCapture?.(pointerId)) contact.target.releasePointerCapture(pointerId); } catch {}
+        pointerActivity.set(contact.target, performance.now());
+        contact.stick?.sync();
+      }
+      // A contact on `target` holding `base` keys, plus drag directions when
+      // it belongs to a stick.
+      function startContact(event, target, base, stick = null) {
+        if (event.cancelable) event.preventDefault();
+        event.stopPropagation();
+        if (contacts.has(event.pointerId)) return null;
+        const contact = { pointerId: event.pointerId, target, base, stick, keys: new Set(), v: null };
+        contacts.set(event.pointerId, contact);
+        pointerActivity.set(target, performance.now());
+        try { target.setPointerCapture(event.pointerId); } catch {}
+        if (base.size) vibrate(event.pointerType);
+        moveContact(contact, event);
+        return contact;
+      }
+      function moveContact(contact, event) {
+        const next = new Set(contact.base);
+        if (contact.stick) {
+          contact.v = contact.stick.vector(event);
+          for (const k of contact.stick.directions(contact.v)) next.add(k);
+          contact.stick.last = contact;
+        }
+        holdKeys(contact, next);
+        contact.stick?.sync();
+      }
+      function watchContact(target) {
+        target.addEventListener('pointermove', event => {
+          const contact = contacts.get(event.pointerId);
+          if (!contact || contact.target !== target) return;
+          if (event.cancelable) event.preventDefault();
+          moveContact(contact, event);
+        }, { passive: false });
+        // Lifting, a cancel (system gesture, palm) or losing capture ends
+        // that one contact only.
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+          target.addEventListener(type, event => {
+            const contact = contacts.get(event.pointerId);
+            if (contact && contact.target === target) endContact(event.pointerId);
+          });
+        }
+        target.addEventListener('contextmenu', event => event.preventDefault());
+      }
+      // Wherever a pointer's end lands (its control hidden mid-press, or
+      // capture taken by another element), it ends that pointer's contact.
+      for (const type of ['pointerup', 'pointercancel']) {
+        document.addEventListener(type, event => endContact(event.pointerId), true);
+      }
+      // Keyboard and assistive activation of a native button: one press of
+      // its key. The compatibility click after a pointer press is ignored.
+      function nativeActivation(btn, key) {
+        btn.addEventListener('click', event => {
+          event.stopPropagation();
+          if (performance.now() - (pointerActivity.get(btn) ?? -Infinity) < POINTER_CLICK_WINDOW) return;
+          pressGameplayKey(touchKeys, key);
+          releaseGameplayKey(touchKeys, key);
+        });
+      }
+
       function makeStick(el, kind) {
-        const stick = { el, kind, knob: el.querySelector('.stick-knob'), pointerId: null, keys: new Set(), lastPointer: -Infinity };
-        const setKeys = next => {
-          for (const k of stick.keys) if (!next.has(k)) releaseGameplayKey(touchKeys, k);
-          for (const k of next) if (!stick.keys.has(k)) pressGameplayKey(touchKeys, k);
-          stick.keys = next;
-        };
-        const vector = event => {
+        const ring = el.querySelector('.stick-ring');
+        const center = el.querySelector('.stick-center');
+        const stick = { el, kind, ring, center, last: null };
+        stick.vector = event => {
           const box = el.getBoundingClientRect();
           const r = box.width / 2;
           return { x: (event.clientX - box.left - r) / r, y: (event.clientY - box.top - r) / r, r };
         };
-        const directions = (v, keys) => {
-          const d = Math.hypot(v.x, v.y);
-          if (d < STICK.dead) return keys;
-          if (kind === 'move' && Math.abs(v.x) >= STICK.horizontal) keys.add(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
-          if (Math.abs(v.y) >= STICK.vertical && Math.abs(v.x) <= Math.abs(v.y) * STICK.verticalSlope) keys.add(v.y < 0 ? 'ArrowUp' : 'ArrowDown');
+        stick.directions = v => {
+          const keys = [];
+          if (Math.hypot(v.x, v.y) < STICK.dead) return keys;
+          const vertical = Math.abs(v.y) >= STICK.vertical && Math.abs(v.x) <= Math.abs(v.y) * STICK.verticalSlope;
+          if (kind === 'move') {
+            if (Math.abs(v.x) >= STICK.horizontal) keys.push(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
+            if (vertical) keys.push(v.y < 0 ? 'ArrowUp' : 'ArrowDown');
+          } else if (vertical) keys.push(v.y < 0 ? 'AimUp' : 'AimDown');
           return keys;
         };
-        const show = v => {
-          const d = Math.min(1, Math.hypot(v.x, v.y));
-          const angle = Math.atan2(v.y, v.x);
-          el.style.setProperty('--kx', `${Math.cos(angle) * d * STICK.travel * v.r}px`);
-          el.style.setProperty('--ky', `${Math.sin(angle) * d * STICK.travel * v.r}px`);
+        // The ring follows the contact that moved last; the centre stays put.
+        stick.sync = () => {
+          const mine = [...contacts.values()].filter(c => c.stick === stick);
+          const shown = mine.includes(stick.last) ? stick.last : mine.at(-1);
+          const v = shown?.v;
+          const d = v ? Math.min(1, Math.hypot(v.x, v.y)) : 0;
+          const angle = v ? Math.atan2(v.y, v.x) : 0;
+          el.style.setProperty('--kx', `${(Math.cos(angle) * d * STICK.travel * (v?.r || 0)).toFixed(1)}px`);
+          el.style.setProperty('--ky', `${(Math.sin(angle) * d * STICK.travel * (v?.r || 0)).toFixed(1)}px`);
+          el.dataset.ring = String(mine.some(c => c.target === ring));
+          el.dataset.center = String(mine.some(c => c.target === center));
+          el.dataset.active = String(mine.length > 0);
         };
-        stick.release = () => {
-          if (stick.pointerId !== null) {
-            try { el.releasePointerCapture(stick.pointerId); } catch {}
-          }
-          stick.pointerId = null;
-          setKeys(new Set());
-          el.dataset.active = 'false';
-          el.dataset.jump = 'false';
-          el.style.setProperty('--kx', '0px');
-          el.style.setProperty('--ky', '0px');
-        };
-        el.addEventListener('pointerdown', event => {
-          if (event.cancelable) event.preventDefault();
-          event.stopPropagation();
-          if (stick.pointerId !== null) return;
-          stick.pointerId = event.pointerId;
-          stick.lastPointer = performance.now();
-          try { el.setPointerCapture(event.pointerId); } catch {}
-          const v = vector(event);
-          const keys = new Set();
-          if (kind === 'move') {
-            // A deliberate press in the centre jumps once; the same touch can
-            // then drag into movement. A press on the ring only moves.
-            if (Math.hypot(v.x, v.y) <= STICK.jumpZone) {
-              keys.add('Space');
-              el.dataset.jump = 'true';
-              vibrate(event.pointerType);
-            }
-          } else {
-            // Fire: one round on the press, sustained while held for automatics.
-            keys.add('z');
-          }
-          setKeys(directions(v, keys));
-          el.dataset.active = 'true';
-          show(v);
+        // The ring takes one contact at a time; a second finger is ignored.
+        ring.addEventListener('pointerdown', event => {
+          if ([...contacts.values()].some(c => c.target === ring)) { event.stopPropagation(); if (event.cancelable) event.preventDefault(); return; }
+          startContact(event, ring, new Set(), stick);
         }, { passive: false });
-        el.addEventListener('pointermove', event => {
-          if (event.pointerId !== stick.pointerId) return;
-          if (event.cancelable) event.preventDefault();
-          const v = vector(event);
-          const keys = new Set([...stick.keys].filter(k => k === 'Space' || k === 'z'));
-          setKeys(directions(v, keys));
-          show(v);
+        center.addEventListener('pointerdown', event => {
+          startContact(event, center, new Set([center.dataset.key]), stick);
         }, { passive: false });
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-          el.addEventListener(type, event => {
-            if (event.pointerId !== stick.pointerId) return;
-            stick.lastPointer = performance.now();
-            stick.release();
-          });
-        }
-        el.addEventListener('contextmenu', event => event.preventDefault());
-        // Keyboard and assistive activation: the move stick jumps, the fire stick fires once.
-        el.addEventListener('click', event => {
-          event.stopPropagation();
-          if (performance.now() - stick.lastPointer < POINTER_CLICK_WINDOW) return;
-          const k = kind === 'move' ? 'Space' : 'z';
-          pressGameplayKey(touchKeys, k);
-          releaseGameplayKey(touchKeys, k);
-        });
+        watchContact(ring);
+        watchContact(center);
+        nativeActivation(center, center.dataset.key);
+        stick.sync();
         sticks.push(stick);
         return stick;
       }
       makeStick(document.getElementById('stick-move'), 'move');
       makeStick(document.getElementById('stick-aim'), 'aim');
 
+      // The Jump bar: the same buffered Space as the Jump centre. Holding
+      // both is one held Space, so it never jumps twice.
+      const jumpBar = document.getElementById('jump-bar');
+      jumpBar.addEventListener('pointerdown', event => {
+        const contact = startContact(event, jumpBar, new Set(['Space']));
+        if (contact) jumpBar.classList.add('pressed');
+      }, { passive: false });
+      watchContact(jumpBar);
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        jumpBar.addEventListener(type, () => {
+          if (![...contacts.values()].some(c => c.target === jumpBar)) jumpBar.classList.remove('pressed');
+        });
+      }
+      nativeActivation(jumpBar, 'Space');
+
       // Called on blur, hidden tab, pause and other state changes, rotation
       // and fullscreen changes: every held control lets go.
       clearTouchInputs = () => {
-        for (const stick of sticks) stick.release();
+        for (const pointerId of [...contacts.keys()]) endContact(pointerId);
+        for (const stick of sticks) { stick.last = null; stick.sync(); }
+        jumpBar.classList.remove('pressed');
         for (const pointerId of [...buttonPointers.keys()]) releaseButton(pointerId);
         for (const btn of buttons) btn.classList.remove('pressed');
         touchKeys.clear();
       };
+      window.commandoTouch = { contacts, touchKeys };
     }
 
     // Collections for dynamic entities
@@ -1730,7 +1922,8 @@
     let runComplete = false;
     let decorations = [];
     const EXIT_WIDTH = 46;
-    // 'campaign' or 'quickplay'. Quickplay never reads or writes campaign data.
+    // 'campaign', 'quickplay' or 'firefight'. Quickplay and FIREFIGHT never
+    // read or write campaign data.
     let playMode = 'campaign';
     let campaign = loadCampaign();
     // How the current stage was entered, for Retry: { stage, seed, loadout, elapsed }.
@@ -1764,14 +1957,14 @@
     function defaultLoadout() {
       return { health: 100, gold: 0, weapon: 'pistol', owned: ['pistol'],
         clip: { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 },
-        reserve: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 } };
+        reserve: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 }, grenades: GRENADE_START };
     }
 
     function captureLoadout() {
       return sanitizeLoadout({
         health: Math.max(1, Math.min(100, Math.ceil(player.health))), gold: player.gold, weapon: player.weapon,
         owned: WEAPON_KEYS.filter(key => player.ownedWeapons[key]),
-        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }
+        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }, grenades: player.grenades
       });
     }
 
@@ -1783,6 +1976,7 @@
       player.ownedWeapons = Object.fromEntries(WEAPON_KEYS.map(key => [key, l.owned.includes(key)]));
       player.ammoInClip = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.clip };
       player.reserveAmmo = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.reserve };
+      player.grenades = l.grenades;
     }
 
     // Begin a stage in either mode from a known seed and loadout. Campaign
@@ -1802,11 +1996,47 @@
         saveCampaign(campaign);
       }
       enterStage(stageOrder(id), seed);
+      // A checkpoint from another layout version (or from before the
+      // authored mission) is kept only if its objective state, anchor and
+      // position still hold here; otherwise the mission resumes from its
+      // entry with the checkpoint's loadout and every earlier clear.
+      if (sessionEntry.checkpoint && !checkpointFits(sessionEntry.checkpoint)) {
+        const loadout = sessionEntry.checkpoint.loadout;
+        sessionEntry = { ...sessionEntry, loadout, checkpoint: null };
+        campaign.entry = sessionEntry;
+        saveCampaign(campaign);
+        applyLoadout(loadout);
+        elapsedTime = sessionEntry.elapsed;
+        checkpointReset = true;
+      }
       // A fresh campaign entry plays the stage's film first; the opening
       // (its scene, if any) runs once the film ends, is skipped or fails.
-      const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !retry && STORY.FILMS?.[id]?.src);
+      const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !checkpointReset && !retry && STORY.FILMS?.[id]?.src);
       setupStory(sessionEntry.checkpoint, withFilm);
+      if (checkpointReset && story) {
+        checkpointReset = false;
+        story.queue.unshift({ speaker: 'narration', text: STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.' });
+      }
       if (withFilm) openFilm(id, openStageOpening);
+    }
+
+    let checkpointReset = false;
+    function checkpointFits(cp) {
+      // On the generated fallback a checkpoint holds only at an anchor it places (not a mission mark).
+      if (!layout.authored || !storyPlan) return !storyPlan || Boolean(storyPlan.anchors[cp.at]);
+      if (cp.layout === `${layout.mission}@${layout.version}`) return true;
+      const data = STORY.STAGES[STAGES[stageIndex].id];
+      const anchor = storyPlan.anchors[cp.at] || layout.anchors?.[cp.at];
+      // Objective state: the anchor exists here and belongs to a finished
+      // step, or it is a checkpoint mark whose trigger had fired.
+      const stepMark = data.steps.slice(0, cp.step).some(st => (st.anchors || [st.anchor]).includes(cp.at));
+      const triggerMark = data.triggers.some(t => t.checkpoint === cp.at && cp.fired.includes(t.id));
+      if (!anchor || !(stepMark || triggerMark)) return false;
+      // Position: the anchor stands on a surface, clear of every solid and of the doors still shut at that point.
+      const surface = window.SpaceStation.surfaceUnder(layout.surfaces, anchor.x, 32, anchor.y);
+      const shut = storyPlan.doors.filter(d => !d.until.every(id => cp.done.includes(id))).map(d => d.solid);
+      const body = { x: anchor.x, y: anchor.y - 32, width: 32, height: 32 };
+      return Boolean(surface) && ![...layout.solids, ...shut].some(o => rectIntersect(body, o));
     }
 
     function continueCampaign() {
@@ -1826,6 +2056,23 @@
       const entry = sessionEntry;
       if (!entry?.checkpoint) { retryStage(); return; }
       startStage(playMode, entry.stage, entry.seed, entry.loadout, entry.elapsed, entry.checkpoint, true);
+    }
+
+    // FIREFIGHT: a destination is open only once its campaign stage is
+    // cleared (unlocked is not enough). Each run starts from the
+    // destination's own kit on a seeded arena.
+    const FF = window.SpaceFirefight;
+    function firefightOpen(id) { return Boolean(FF) && campaign.cleared.includes(id); }
+    function startFirefight(id, seed = freshSeed(id)) {
+      if (!firefightOpen(id)) return;
+      startStage('firefight', id, seed >>> 0, FF.KITS[id]);
+    }
+    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed); }
+    function newFirefightMap() {
+      const id = STAGES[stageIndex].id;
+      let seed = freshSeed(id);
+      if (seed === ff.seed) seed = (seed + 0x9E3779B9) >>> 0;
+      startFirefight(id, seed);
     }
 
     function startQuickplay(id) {
@@ -1887,6 +2134,7 @@
         dead: checkpoint ? [['Retry from checkpoint', retryCheckpoint], ['Restart stage', retryStage], ['Star map', openStarMap]]
           : [['Retry stage', retryStage], ['Star map', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
+        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
@@ -1906,6 +2154,64 @@
 
     function generateEnvironment() {
       const stage = STAGES[stageIndex];
+      if (playMode === 'firefight') { buildArena(stage); return; }
+      const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
+      const mission = data?.mission && window.SpaceMissions?.[data.mission];
+      if (mission) {
+        try { buildMission(stage, data, mission); return; } catch (error) {
+          // Bad mission data at runtime: the stage still plays, on the
+          // established procedural path, from its entry.
+          console.warn(`SPACE COMMANDO: mission ${data.mission} could not be built (${error.message}); using the generated stage.`);
+          layoutFallback = data.mission;
+        }
+      }
+      buildGenerated(stage, data);
+    }
+
+    // The hand-authored campaign mission (Quickplay keeps the generated
+    // path). Every required story anchor must be placed by name, or this
+    // throws rather than moving the story anywhere else.
+    let layoutFallback = null;
+    function buildMission(stage, data, mission) {
+      {
+        const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
+        layout = window.SpaceStation.buildAuthored(mission, config);
+        worldWidth = layout.world.width;
+        physicsWorld.width = worldWidth;
+        obstacles = layout.solids;
+        ladders = layout.ladders;
+        // Floor props stay outdoors and well clear of cover, so they never read as solids.
+        decorations = stage.env ? placeDecorations(stage.env).filter(d => {
+          if (!d.floor) return true;
+          const room = roomAt(d.x + d.w / 2, d.y + d.h);
+          return room?.style === 'open' && !layout.solids.some(o => (o.role === 'cover' || o.role === 'block') && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60);
+        }).map(d => ({ ...d, dim: true })) : [];
+        const plan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
+        const missing = Object.keys(data.anchors).filter(id => !data.anchors[id].optional && !plan.anchors[id]);
+        if (missing.length) throw new Error(`required anchors not in the mission: ${missing.join(', ')}`);
+        storyPlan = plan;
+        obstacles = [...layout.solids, ...storyPlan.doors.map(door => door.solid)];
+      }
+    }
+
+    // A FIREFIGHT arena: the seed's arena, a bounded retry or the
+    // destination's known-safe arena (see firefight.js).
+    function buildArena(stage) {
+      const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
+      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config);
+      layout = built.layout;
+      layout.arena = built;
+      worldWidth = layout.world.width;
+      physicsWorld.width = worldWidth;
+      obstacles = layout.solids;
+      ladders = layout.ladders;
+      storyPlan = null;
+      decorations = stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
+    }
+
+    function buildGenerated(stage, data) {
+      worldWidth = DEFAULT_WORLD_WIDTH;
+      physicsWorld.width = worldWidth;
       layout = window.SpaceStation.build({
         seed: levelSeed, stage: stage.id, coverAspect: stage.env ? ENV_ART[stage.env].coverAspect : null,
         worldWidth, worldHeight, deckY: DECK_Y,
@@ -1915,7 +2221,6 @@
       ladders = layout.ladders;
       decorations = stage.env ? placeDecorations(stage.env) : [];
       // Story anchors and doors exist only in the campaign.
-      const data = playMode === 'campaign' ? STORY.STAGES[stage.id] : null;
       storyPlan = data ? window.SpaceStation.placeStory(layout, {
         worldWidth, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 }
       }, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) }) : null;
@@ -1954,10 +2259,15 @@
     // place the player at the start. Health, gold, weapons, ammo and
     // difficulty carry over.
     function enterStage(index, seed = stageSeed(STAGES[index].id, runSeed)) {
+      // Its art jumps the queue (a no-op once requested).
+      warmStageArt(STAGES[index].id);
       stageIndex = index;
       levelSeed = seed >>> 0;
       bullets = [];
       enemyBullets = [];
+      // Active throws and blasts never carry into another stage or attempt.
+      grenades = [];
+      blasts = [];
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -1986,14 +2296,26 @@
       lastLanding = -Infinity;
       resetGameplayInput();
       story = null;
+      encounterState = {};
       generateEnvironment();
+      if (layout.authored) {
+        const start = layout.arena ? layout.arena.mission.start : window.SpaceMissions[layout.mission].start;
+        player.x = start.x;
+        player.y = start.y - player.height;
+        placeSupplies();
+      }
       snapCamera();
-      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      ff = playMode === 'firefight' ? newFirefightRun() : null;
     }
 
     // The exit sits at the end of the upper deck on the stage's right edge.
     function atStageExit() {
       const goal = layout.goal;
+      if (layout.exit) {
+        const cx = player.x + player.width / 2;
+        return player.onGround && !player.isClimbing && Math.abs(player.y + player.height - layout.exit.y) < 1 && cx >= layout.exit.x0 && cx <= layout.exit.x1;
+      }
       return player.onGround && !player.isClimbing && Math.abs(player.y + player.height - goal.y) < 1 &&
         player.x + player.width >= worldWidth - EXIT_WIDTH;
     }
@@ -2195,7 +2517,7 @@
         return;
       }
       story = { data, step: 0, done: new Set(), fired: new Set(), timer: null, hold: 0, cues: new Set(), warned: new Set(),
-        queue: [], caption: null, near: null, announcedNear: null, exitHintAt: -Infinity, closedDoors: [], heard: new Set() };
+        queue: [], caption: null, near: null, announcedNear: null, exitHintAt: -Infinity, closedDoors: [], locks: [], heard: new Set() };
       if (checkpoint) {
         story.step = checkpoint.step;
         checkpoint.done.forEach(id => story.done.add(id));
@@ -2205,7 +2527,7 @@
           for (const id of [...(step.done?.lines || []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
         }
         for (const trigger of data.triggers) if (story.fired.has(trigger.id)) [...trigger.lines, ...(trigger.then || [])].forEach(id => story.heard.add(id));
-        const at = storyPlan.anchors[checkpoint.at];
+        const at = storyPlan.anchors[checkpoint.at] || layout.anchors?.[checkpoint.at];
         if (at) {
           player.x = at.x;
           player.y = at.y - player.height;
@@ -2237,19 +2559,28 @@
     // attempt (including a checkpoint reload) only records what is open.
     function syncDoors(initial = false) {
       const wasClosed = new Set((story.closedDoors || []).map(door => door.id));
-      story.closedDoors = storyPlan.doors.filter(door => !door.until.every(id => story.done.has(id)));
-      obstacles = [...layout.solids, ...story.closedDoors.map(door => door.solid)];
+      // `untilStep`: also shut until that step is complete (the extraction
+      // passage after the uplink, not just the archive's activation).
+      const stepDone = id => { const i = story.data.steps.findIndex(st => st.id === id); return i >= 0 && story.step > i; };
+      story.closedDoors = storyPlan.doors.filter(door => !door.until.every(id => story.done.has(id)) || (door.untilStep && !stepDone(door.untilStep)));
+      // Encounter locks (authored) are doors too while they hold.
+      const shut = [...story.closedDoors, ...(story.locks || [])];
+      obstacles = [...layout.solids, ...shut.map(door => door.solid)];
+      // Authored doors fill their connector; enemy navigation sees the same
+      // solid, so walkers never route through a shut door.
+      if (layout.authored) Object.assign(layout, window.SpaceStation.authoredNavigation(layout, shut.map(door => door.solid)));
       if (initial) return;
       const nowClosed = new Set(story.closedDoors.map(door => door.id));
       for (const id of wasClosed) if (!nowClosed.has(id)) storySfx(STORY.DOOR_SFX);
     }
 
     function closedDoorX() {
+      if (layout.authored) return Infinity;
       return story?.closedDoors.length ? Math.min(...story.closedDoors.map(door => door.solid.x)) : Infinity;
     }
 
     function storyExitOpen() {
-      return !story || story.data.steps[story.step]?.type === 'reach';
+      return !story || (story.data.steps[story.step]?.type === 'reach' && !roomSecured(layout.exit?.clearOf));
     }
 
     function anchorInRange(a) {
@@ -2265,11 +2596,30 @@
 
     // Anchors the player can use right now: the current step's unfinished
     // ones, plus optional extras such as the jungle recorder.
+    // `clearOf: room` (authored missions): the anchor stays locked out while
+    // that room's encounter for the current step is still under way.
+    function anchorSecured(id, step = story.data.steps[story.step]) {
+      return roomSecured(story.data.anchors[id].clearOf, step);
+    }
+    // The same rule for an authored exit (`clearOf` on the mission's exit).
+    function roomSecured(room, step = story?.data.steps[story.step]) {
+      if (!room || !layout.authored || !step) return false;
+      const def = layout.rooms.find(r => r.id === room);
+      // As with room locks, the lockout lifts after the room's lock limit from the
+      // first spawn, or when the player has nothing left to fight with.
+      if (playerOutOfAmmo()) return false;
+      return (def?.encounters || []).some((set, i) => {
+        const st = set.steps.includes(step.id) && encounterState[`${room}#${i}`];
+        if (st?.startedAt != null && elapsedTime - st.startedAt > lockLimit(def, step.id)) return false;
+        return st && (st.left > 0 || enemies.some(e => e.encounter === `${room}#${i}`));
+      });
+    }
+
     function activeAnchors() {
       const step = story.data.steps[story.step];
       // An anchor with `after` waits until that line has played (or was
       // already behind a checkpoint).
-      const ready = id => !story.data.anchors[id].after || story.heard.has(story.data.anchors[id].after);
+      const ready = id => (!story.data.anchors[id].after || story.heard.has(story.data.anchors[id].after)) && !anchorSecured(id, step);
       const ids = step?.type === 'interact' ? step.anchors.filter(id => !story.done.has(id) && ready(id)) : [];
       for (const [id, a] of Object.entries(story.data.anchors)) {
         if (a.optional && !story.done.has(id) && storyPlan.anchors[id]) ids.push(id);
@@ -2281,16 +2631,38 @@
       const data = story.data;
       for (const trigger of data.triggers) {
         if (story.fired.has(trigger.id)) continue;
-        const chunk = layout.chunks[trigger.at.chunk];
-        if (player.x + player.width / 2 >= chunk.x0 + trigger.at.f * (chunk.x1 - chunk.x0)) {
-          story.fired.add(trigger.id);
+        let fire, staleX = null;
+        const zone = trigger.zone && layout.zones?.[trigger.zone];
+        // Zone-only triggers (checkpoint marks) exist only on an authored mission.
+        if (trigger.authored && !zone) continue;
+        if (zone) {
+          // Authored: the player's centre inside the named zone.
+          const cx = player.x + player.width / 2, cy = player.y + player.height / 2;
+          fire = cx >= zone.x0 && cx <= zone.x1 && cy >= zone.y0 && cy <= zone.y1;
+          const until = trigger.untilZone && layout.zones[trigger.untilZone];
+          staleX = until ? until.x0 : null;
+        } else {
+          const chunk = layout.chunks[trigger.at.chunk];
+          fire = player.x + player.width / 2 >= chunk.x0 + trigger.at.f * (chunk.x1 - chunk.x0);
           const until = trigger.until && layout.chunks[trigger.until.chunk];
-          const staleX = until ? until.x0 + trigger.until.f * (until.x1 - until.x0) : null;
+          staleX = until ? until.x0 + trigger.until.f * (until.x1 - until.x0) : null;
+        }
+        if (fire) {
+          story.fired.add(trigger.id);
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
+          // A checkpoint mark: saved at a mission anchor on the way between
+          // objectives, unless a later checkpoint already stands.
+          if (trigger.checkpoint && layout.anchors?.[trigger.checkpoint] && !(sessionEntry?.checkpoint?.step > story.step)) saveCheckpoint(trigger.checkpoint);
         }
       }
       story.near = activeAnchors().find(id => anchorInRange(storyPlan.anchors[id])) || null;
+      // At a locked-out anchor: say why, now and then.
+      const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
+      if (lockedOut && elapsedTime - (story.securedHintAt ?? -Infinity) > 5000) {
+        story.securedHintAt = elapsedTime;
+        announce(data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.');
+      }
       if (story.near && story.announcedNear !== story.near) announce(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
       if (interactTap && story.near) {
@@ -2369,17 +2741,27 @@
       if (playMode !== 'campaign' || !sessionEntry) return;
       const required = [...story.done].filter(id => !story.data.anchors[id].optional);
       sessionEntry.checkpoint = { step: story.step, at, done: required, fired: [...story.fired], loadout: captureLoadout(), elapsed: elapsedTime };
+      // Which authored layout the checkpoint belongs to (mission@version).
+      if (layout.authored) sessionEntry.checkpoint.layout = `${layout.mission}@${layout.version}`;
       campaign.entry = sessionEntry;
       saveCampaign(campaign);
     }
 
     // An exit that isn't open yet holds the player back and says why.
     function blockExit() {
-      player.x = Math.min(player.x, worldWidth - EXIT_WIDTH - player.width - 2);
-      player.vx = Math.min(0, player.vx);
+      if (layout.exit) {
+        // An authored exit holds the player just outside it, on the side they came from.
+        const left = (layout.exit.x0 + layout.exit.x1) / 2 < worldWidth / 2;
+        if (left) { player.x = Math.max(player.x, layout.exit.x1 - player.width / 2 + 2); player.vx = Math.max(0, player.vx); }
+        else { player.x = Math.min(player.x, layout.exit.x0 - player.width / 2 - 2); player.vx = Math.min(0, player.vx); }
+      } else {
+        player.x = Math.min(player.x, worldWidth - EXIT_WIDTH - player.width - 2);
+        player.vx = Math.min(0, player.vx);
+      }
       if (elapsedTime - story.exitHintAt > 4500) {
         story.exitHintAt = elapsedTime;
-        story.queue.unshift({ speaker: 'narration', text: story.data.exitLocked });
+        const reach = story.data.steps[story.step]?.type === 'reach';
+        story.queue.unshift({ speaker: 'narration', text: reach && layout.exit?.clearHint ? layout.exit.clearHint : story.data.exitLocked });
       }
     }
 
@@ -2387,21 +2769,24 @@
     function syncStoryHud() {
       // Story cues sit lower while a radio caption or scene caption is up.
       window.combatAudio?.duckStory(Boolean(scene) || (Boolean(story) && !captionBox.hidden));
-      const show = Boolean(story) && gameState === 'play';
+      const show = (Boolean(story) || Boolean(ff)) && gameState === 'play';
       setCached('show', show, v => { storyHud.hidden = !v; });
       setCached('motion', effectsReduced(), v => { storyHud.classList.toggle('reduce-motion', v); });
-      const prompt = show && story.near ? story.data.anchors[story.near].prompt : '';
+      const prompt = show && story?.near ? story.data.anchors[story.near].prompt : '';
       setCached('interact', prompt, v => {
         interactButton.hidden = !v;
-        interactButton.setAttribute('aria-label', v ? `Interact: ${v}` : 'Interact');
+        interactButton.setAttribute('aria-label', v ? `Use: ${v}` : 'Use');
       });
-      if (!show) { screenBandPx = CAMERA.hudPx; return; }
+      const band = Math.max(CAMERA.hudPx, hudBandPx);
+      if (!show) { screenBandPx = band; return; }
       // When the objective panel covers the top of the playfield (it sits
       // above it in portrait), the camera keeps the player's head below it.
       const canvasBox = canvas.getBoundingClientRect();
       const panelBox = objectivePanel.getBoundingClientRect();
       const panelBottom = (panelBox.bottom - canvasBox.top) * height / canvasBox.height;
-      screenBandPx = panelBox.top >= canvasBox.top && panelBottom > CAMERA.hudPx ? Math.min(height * 0.4, panelBottom) : CAMERA.hudPx;
+      screenBandPx = panelBox.top >= canvasBox.top && panelBottom > band ? Math.min(height * 0.4, panelBottom) : band;
+      setCached('label', ff ? 'FIREFIGHT' : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
+      if (ff) { syncFirefightHud(); return; }
       const step = story.data.steps[story.step];
       setCached('objective', step?.text || '', v => { objectiveText.textContent = v; });
       const parts = [];
@@ -2422,6 +2807,32 @@
       setCached('meta', parts.join(' · '), v => { objectiveMeta.textContent = v; });
       setCached('urgent', urgent, v => { objectivePanel.dataset.urgent = String(v); });
       setCached('bar', progress === null ? -1 : Math.round(progress * 100), v => {
+        objectiveBar.hidden = v < 0;
+        objectiveBar.firstElementChild.style.width = `${Math.max(0, v)}%`;
+      });
+    }
+
+    // FIREFIGHT's panel: the wave, what is left of it, and the next wave.
+    function syncFirefightHud() {
+      const run = ff;
+      const wave = run.waves[Math.min(run.wave, FF.WAVE_COUNT - 1)];
+      const n = Math.min(run.wave + 1, FF.WAVE_COUNT);
+      let title, meta, bar = -1;
+      if (run.phase === 'intro') { title = `Wave 1 of ${FF.WAVE_COUNT} · ${wave.label}`; meta = `Hostiles inbound in ${Math.ceil(run.timer / 1000)}`; }
+      else if (run.phase === 'intermission') {
+        title = `Wave ${run.wave} of ${FF.WAVE_COUNT} cleared`;
+        meta = `Restocked · ${wave.final ? 'final wave' : `wave ${n}`} in ${Math.ceil(run.timer / 1000)} s`;
+        bar = Math.round((1 - run.timer / FF.INTERMISSION_MS) * 100);
+      } else {
+        title = wave.final ? `Final wave · ${wave.label}` : `Wave ${n} of ${FF.WAVE_COUNT} · ${wave.label}`;
+        const left = firefightRemaining();
+        meta = `${left} ${left === 1 ? 'hostile' : 'hostiles'} left · ${clockText(run.time)}`;
+        bar = Math.round((1 - left / Math.max(1, wave.list.length)) * 100);
+      }
+      setCached('objective', title, v => { objectiveText.textContent = v; });
+      setCached('meta', meta, v => { objectiveMeta.textContent = v; });
+      setCached('urgent', Boolean(wave.final && run.phase === 'active'), v => { objectivePanel.dataset.urgent = String(v); });
+      setCached('bar', bar, v => {
         objectiveBar.hidden = v < 0;
         objectiveBar.firstElementChild.style.width = `${Math.max(0, v)}%`;
       });
@@ -2544,6 +2955,7 @@
     const FILM_STALL_MS = 5000;
     const FILM_HANDOFF_GUARD_MS = 400;
     let film = null;
+    let playStarted = false;
     let filmClosedAt = -Infinity;
     const filmLog = [];
 
@@ -2664,8 +3076,23 @@
         ctx.fillRect(s.x, s.y, s.width, s.height);
         ctx.fillStyle = 'rgba(244,195,123,0.55)';
         for (let y = s.y + 10; y < s.y + s.height; y += 30) ctx.fillRect(s.x + 2, y, s.width - 4, 6);
+        // Status lights at each deck the door spans.
         ctx.fillStyle = '#ff9f86';
-        for (const deck of DECK_Y) ctx.fillRect(s.x + s.width / 2 - 2, deck - 52, 4, 4);
+        for (const deck of [...DECK_Y, 108]) if (deck - 52 >= s.y && deck <= s.y + s.height + 1) ctx.fillRect(s.x + s.width / 2 - 2, deck - 52, 4, 4);
+      }
+      // Encounter locks read differently from story doors: a red energy
+      // barrier between two posts that fades out when the fight is over.
+      for (const door of story.locks || []) {
+        const s = door.solid;
+        if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
+        const pulse = effectsReduced() ? 0.6 : 0.5 + 0.25 * Math.sin(performance.now() / 180);
+        ctx.fillStyle = `rgba(255,96,76,${0.22 + pulse * 0.25})`;
+        ctx.fillRect(s.x + 3, s.y, s.width - 6, s.height);
+        ctx.fillStyle = `rgba(255,170,150,${0.5 + pulse * 0.4})`;
+        for (let y = s.y + 6; y < s.y + s.height; y += 14) ctx.fillRect(s.x + 3, y, s.width - 6, 2);
+        ctx.fillStyle = '#2a1416';
+        ctx.fillRect(s.x, s.y, 3, s.height);
+        ctx.fillRect(s.x + s.width - 3, s.y, 3, s.height);
       }
       const step = story.data.steps[story.step];
       const active = new Set(activeAnchors());
@@ -2786,6 +3213,7 @@
       weapon: 'pistol',
       ammoInClip: { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 },
       reserveAmmo: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 },
+      grenades: GRENADE_START,
       reloading: false,
       reloadTimer: 0,
       reloadWeaponKey: null,
@@ -2844,6 +3272,9 @@
       playerShot = null;
       bullets = [];
       enemyBullets = [];
+      // Active throws and blasts never carry into another stage or attempt.
+      grenades = [];
+      blasts = [];
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -2903,7 +3334,9 @@
      * attack behaviour. Returns false when no fair position exists so the
      * caller can retry shortly instead.
      */
-    function spawnEnemy() {
+    // `opts` (authored encounters): { type, points } fixes the family and the
+    // entry points; the procedural pacing below is skipped.
+    function spawnEnemy(opts = null) {
       // Choose enemy type from a smooth, time-based distribution so difficulty
       // ramps up steadily instead of jumping between hard thresholds.
       const minutes = elapsedTime / 60000;
@@ -2914,28 +3347,37 @@
         robot: 0.17 + progress * 0.18,
         alien: 0.11 + progress * 0.17
       };
-      const teach = openingEnemyPending && elapsedTime < 4000 && player.x < 464;
-      // CyberCity and Jungle Planet field their own pair once its art has
-      // loaded; the ramp shifts from the melee to the ranged member like the
-      // original roster. Station and Desert Temple Ruins keep the original four.
+      // Every spawn (the opening walk-in, authored encounters and the
+      // supplemental spawner) draws from the stage's allowlist, and an
+      // expansion enemy only once its sheet has loaded.
       const stageId = STAGES[stageIndex].id;
-      const local = Object.keys(EXPANSION).filter(t => EXPANSION[t].stages.includes(stageId) && expansionArt[t]);
+      const allowed = stageEnemies(stageId);
+      if (opts?.type && !enemyEligible(stageId, opts.type)) return false;
+      const ready = allowed.filter(t => enemyEligible(stageId, t));
+      if (!ready.length) return false;
+      const openingType = ready.includes('zombie') ? 'zombie' : ready.find(t => ['dash', 'pounce'].includes(EXPANSION[t]?.kind));
+      const teach = !opts && openingEnemyPending && elapsedTime < 4000 && player.x < 464 && Boolean(openingType);
+      // CyberCity and Jungle Planet field their own pair; the ramp shifts
+      // from the melee to the ranged member like the original roster. If one
+      // sheet failed, the other member fields alone. Station and Desert
+      // Temple Ruins keep the original four.
+      // With original families on the list, expansion families join them as
+      // guests (the rangers at the ruins); otherwise they are the local pair.
+      const originalsListed = allowed.some(t => !EXPANSION[t]);
+      const local = originalsListed ? [] : ready.filter(t => EXPANSION[t]);
       const melee = local.find(t => ['dash', 'pounce'].includes(EXPANSION[t].kind));
       const shooter = local.find(t => ['projectile', 'laser'].includes(EXPANSION[t].kind));
       // Guests (the returning elf rangers at the ruins) join that stage's
       // original roster with a small weight that grows with the ramp.
-      const guests = Object.keys(EXPANSION).filter(t => EXPANSION[t].guestStages?.includes(stageId) && expansionArt[t])
-        .map(t => ({ item: t, weight: EXPANSION[t].guestWeight[0] + progress * EXPANSION[t].guestWeight[1] }));
-      const type = teach ? 'zombie' : (melee && shooter ? weightedChoice([
-        { item: melee, weight: 0.6 - progress * 0.2 },
-        { item: shooter, weight: 0.4 + progress * 0.2 }
-      ]) : weightedChoice([
-        { item: 'zombie', weight: typeWeights.zombie },
-        { item: 'ghost', weight: typeWeights.ghost },
-        { item: 'robot', weight: typeWeights.robot },
-        { item: 'alien', weight: typeWeights.alien },
-        ...guests
-      ])) || 'zombie';
+      const guests = originalsListed ? ready.filter(t => EXPANSION[t])
+        .map(t => ({ item: t, weight: (EXPANSION[t].guestWeight || [0.2, 0.12])[0] + progress * (EXPANSION[t].guestWeight || [0.2, 0.12])[1] })) : [];
+      const originals = ORIGINAL_ENEMIES.filter(t => ready.includes(t)).map(t => ({ item: t, weight: typeWeights[t] }));
+      const type = opts?.type || (teach ? openingType : (originals.length ? weightedChoice([...originals, ...guests])
+        : (melee && shooter ? weightedChoice([
+          { item: melee, weight: 0.6 - progress * 0.2 },
+          { item: shooter, weight: 0.4 + progress * 0.2 }
+        ]) : (melee || shooter))));
+      if (!type) return false;
       const spawnDir = Math.random() < 0.65 ? 1 : -1;
       // Distances keep the gap beyond the view edge the zoom-1.40 camera had,
       // so enemies arrive on screen as quickly at any zoom.
@@ -3051,7 +3493,10 @@
       };
       const clearance = 16;
       const fair = (x, y) => {
-        if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
+        // Authored entries are vents and doorways: in a room narrower than
+        // the view an enemy may breach in on screen, but never close by.
+        if (opts) { if (Math.hypot(x - player.x, y - player.y) < 220) return false; }
+        else if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
         if (Math.abs(x - player.x) < 196) return false;
         const zone = { x: x - clearance, y, width: e.width + clearance * 2, height: e.height };
         return !obstacles.some(obstacle => rectIntersect(zone, obstacle)) &&
@@ -3082,7 +3527,7 @@
       const playerRegion = regionAt(player);
       let best = null;
       const barrier = closedDoorX();
-      for (const point of layout.encounters) {
+      for (const point of opts?.points || layout.encounters) {
         const dx = point.x - player.x;
         if (Math.abs(dx) > 1400 || point.x + e.width > barrier) continue;
         let y = point.y - e.height;
@@ -3100,10 +3545,308 @@
           if (!routeExists(region, playerRegion, EXPANSION[type]?.climbs ?? true)) continue;
         }
         if (!fair(point.x, y)) continue;
-        const score = Math.abs(dx - spawnDir * spawnOffset) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60;
+        // Authored entries prefer the nearest point that is out of view.
+        const score = opts ? Math.abs(dx) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60
+          : Math.abs(dx - spawnDir * spawnOffset) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60;
         if (!best || score < best.score) best = { x: point.x, y, score };
       }
       return best ? place(best.x, best.y) : false;
+    }
+
+
+    // ---------------------------------------------------------------------
+    // FIREFIGHT. The wave director alone spawns in this mode: five scheduled
+    // waves (firefight.js), each drawn from the stage's registry entry. A
+    // wave is over when nothing is pending and nothing it spawned is alive;
+    // living opponents are counted from `enemies`, so one that despawns is
+    // never waited for. A spawn that finds no fair lane retries the others,
+    // then waits, and after 15 s gives that opponent up. One lost from view
+    // for 20 s, or idle for 30 s (neither hit nor attacking), goes back to
+    // the queue to re-enter from a fair lane (twice), then is given up too.
+    let ff = null;
+    const FF_BEST_KEY = 'space-commando.firefight';
+    function newFirefightRun() {
+      const stageId = STAGES[stageIndex].id;
+      return {
+        seed: levelSeed, stage: stageId, difficulty: SETTINGS.difficulty, version: FF.VERSION,
+        waves: FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)),
+        wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
+        spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null,
+        fallback: Boolean(layout.arena?.fallback), attempt: layout.arena?.attempt ?? 0
+      };
+    }
+    // An opponent that left without a kill goes back to the queue (twice at most).
+    function firefightRequeue(e) {
+      if (!ff || ff.result) return;
+      if ((e.ffRequeue || 0) < 2) { ff.pending.unshift({ type: e.type, requeue: (e.ffRequeue || 0) + 1 }); ff.requeued++; } else ff.dropped++;
+    }
+    const firefightLiving = () => enemies.filter(e => e.firefight != null).length;
+    const firefightRemaining = () => ff ? ff.pending.length + firefightLiving() : 0;
+
+    function updateFirefight(dt) {
+      const run = ff;
+      if (!run || run.result) return;
+      run.time += dt;
+      if (run.phase !== 'active') {
+        run.timer -= dt;
+        if (run.timer <= 0) beginFirefightWave();
+        return;
+      }
+      const wave = run.waves[run.wave];
+      // Out of sight too long (stuck behind a ledge, wandered off): requeue.
+      const view = { x: camera.x - 40, y: camera.y - 40, width: viewWidth + 80, height: viewHeight + 80 };
+      for (const e of [...enemies]) {
+        if (e.firefight == null) continue;
+        e.ffHidden = rectIntersect(e, view) ? 0 : (e.ffHidden || 0) + dt;
+        // Idle: neither hit nor attacking (stranded on a ledge nobody can reach, say).
+        e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special ? 0 : (e.ffIdle || 0) + dt;
+        if (e.ffHidden < 20000 && e.ffIdle < 30000) continue;
+        enemies.splice(enemies.indexOf(e), 1);
+        firefightRequeue(e);
+      }
+      run.next -= dt;
+      const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
+      if (run.pending.length && run.next <= 0 && firefightLiving() < cap) spawnFirefightOpponent(run, wave);
+      if (!run.pending.length && firefightLiving() === 0) completeFirefightWave();
+    }
+
+    function spawnFirefightOpponent(run, wave) {
+      const stageId = run.stage;
+      const item = run.pending[0];
+      let type = item.type;
+      if (!enemyEligible(stageId, type)) {
+        // Its sheet is still loading: wait. Failed: another family of this
+        // wave (or of the stage) stands in. Nobody eligible: the wave shrinks.
+        if (EXPANSION[type] && !expansionArt[type] && !expansionFailed[type]) { run.next = 400; return; }
+        const alt = [...new Set(wave.list), ...stageEnemies(stageId)].find(t => enemyEligible(stageId, t));
+        if (!alt) { run.pending.shift(); run.dropped++; return; }
+        type = alt;
+        run.substituted++;
+      }
+      const lanes = layout.encounters || [];
+      const before = enemies.length;
+      for (let k = 0; k < lanes.length; k++) {
+        const lane = lanes[(wave.laneShift + run.laneIndex + k) % lanes.length];
+        if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
+        const e = enemies.at(-1);
+        e.firefight = run.wave;
+        e.ffRequeue = item.requeue || 0;
+        spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+        playEnemyCue(e, 'Warn');
+        run.pending.shift();
+        run.spawned++;
+        run.laneIndex = (run.laneIndex + k + 1) % lanes.length;
+        run.next = wave.every;
+        run.failSince = null;
+        return;
+      }
+      // No fair lane right now (all in view of the player, blocked or occupied).
+      run.next = 400;
+      run.failSince ??= run.time;
+      if (run.time - run.failSince > 15000) { run.pending.shift(); run.dropped++; run.failSince = null; }
+    }
+
+    function beginFirefightWave() {
+      const run = ff;
+      const wave = run.waves[run.wave];
+      run.phase = 'active';
+      run.pending = wave.list.map(type => ({ type }));
+      run.next = 600;
+      run.failSince = null;
+      const text = wave.final ? `Final wave · ${wave.label}` : `Wave ${run.wave + 1} · ${wave.label}`;
+      stageBanner = { text, at: performance.now() };
+      announce(`${text}. ${wave.list.length} hostiles.`);
+      if (wave.final) storySfx([['station-alarm', 0]]);
+    }
+
+    function completeFirefightWave() {
+      const run = ff;
+      run.wave++;
+      if (run.wave >= FF.WAVE_COUNT) { endFirefight(true); return; }
+      run.phase = 'intermission';
+      run.timer = FF.INTERMISSION_MS;
+      // A short restock: the kit's reserves, some health, a grenade, and a
+      // medkit at the start bay's recovery point.
+      const kit = FF.KITS[run.stage];
+      for (const key of WEAPON_KEYS) if (player.ownedWeapons[key]) player.reserveAmmo[key] = Math.max(player.reserveAmmo[key], kit.reserve[key] || 0);
+      player.health = Math.min(100, player.health + 30);
+      player.grenades = Math.min(GRENADE_MAX, player.grenades + 1);
+      const [rx, ry] = layout.arena.mission.recovery[0];
+      if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
+      addFloatingText(player.x + player.width / 2, player.y - 10, 'RESTOCK', '#8adddf');
+      announce(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
+    }
+
+    function loadFirefightBests() {
+      try { const raw = JSON.parse(localStorage.getItem(FF_BEST_KEY) || 'null'); return raw && raw.version === 1 && raw.stages && typeof raw.stages === 'object' ? raw : { version: 1, stages: {} }; }
+      catch { return { version: 1, stages: {} }; }
+    }
+    let firefightBests = loadFirefightBests();
+    function endFirefight(won) {
+      const run = ff;
+      if (!run || run.result) return;
+      run.result = won ? 'won' : 'lost';
+      run.cleared = won ? FF.WAVE_COUNT : run.wave;
+      // Local bests only, under their own key: the campaign save is never touched.
+      const best = firefightBests.stages[run.stage] ||= { runs: 0, wins: 0, bestWaves: 0, bestTime: null };
+      best.runs++;
+      run.newBest = run.cleared > best.bestWaves || (won && (best.bestTime === null || run.time < best.bestTime));
+      best.bestWaves = Math.max(best.bestWaves, run.cleared);
+      if (won) { best.wins++; best.bestTime = best.bestTime === null ? Math.round(run.time) : Math.min(best.bestTime, Math.round(run.time)); }
+      try { localStorage.setItem(FF_BEST_KEY, JSON.stringify(firefightBests)); } catch { /* bests stay for the session */ }
+      showEnd('firefight');
+    }
+    const clockText = ms => { const sec = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
+
+    // ---------------------------------------------------------------------
+    // Authored encounters: each room's budgets run only during their story
+    // steps and only while the player is in that room. A budget is finite,
+    // so a cleared room stays quiet; recovery rooms have none.
+    let encounterState = {};
+    const ENCOUNTER_SCALE = { easy: 0.8, normal: 1, hard: 1.25 };
+    function roomAt(x, y) {
+      let best = null;
+      for (const room of layout.rooms || []) {
+        if (x < room.x0 || x > room.x1 || y <= room.y0 || y > room.y1 + 1) continue;   // feet on a room's top edge stand in the room above
+        const area = (room.x1 - room.x0) * (room.y1 - room.y0);
+        if (!best || area < best.area) best = { room, area };
+      }
+      return best?.room || null;
+    }
+    function updateAuthoredEncounters(dt) {
+      const room = roomAt(player.x + player.width / 2, player.y + player.height);
+      const stepId = story?.data.steps[story.step]?.id;
+      if (!stepId) return;
+      if (!room) { syncLocks(null, stepId); return; }
+      const roster = window.SpaceMissions[layout.mission].roster;
+      const rate = story.data.steps[story.step]?.spawnRate || 1;
+      const maxEnemies = SETTINGS.difficulty === 'easy' ? 6 : (SETTINGS.difficulty === 'hard' ? 10 : 8);
+      const stageId = STAGES[stageIndex].id;
+      (room.encounters || []).forEach((set, i) => {
+        if (!set.steps.includes(stepId)) return;
+        // `after`: held until that story trigger has fired (the elves' first
+        // appearance waits for their confrontation).
+        if (set.after && !story.fired.has(set.after)) return;
+        const key = `${room.id}#${i}`;
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime };
+        st.next -= dt * rate;
+        if (st.left <= 0 || st.next > 0) return;
+        // A budget that can't find a fair entry for 6 s gives up one spawn,
+        // so a locked room always clears.
+        if (st.stalled > 6000) { st.left--; st.stalled = 0; return; }
+        const alive = enemies.filter(e => e.encounter === key).length;
+        if (alive >= set.cap || enemies.length >= maxEnemies) { st.next = 300; return; }
+        // The room's allowlist (roster ids) narrows the stage's; a family
+        // whose sheet failed to load drops out, and the rest of the roster
+        // stands in. With nobody eligible the budget is spent quietly, so a
+        // locked room still opens.
+        const allow = id => roster[id] && (!room.enemies || room.enemies.includes(id)) && enemyEligible(stageId, roster[id].base);
+        const options = Object.entries(set.roster).filter(([id]) => allow(id));
+        if (!options.length) {
+          const loading = Object.keys(set.roster).some(id => roster[id] && EXPANSION[roster[id].base] && !expansionArt[roster[id].base] && !expansionFailed[roster[id].base]);
+          if (loading) { st.next = 400; return; }
+          st.left = 0; st.reduced = true; return;
+        }
+        const pick = weightedChoice(options.map(([id, weight]) => ({ item: roster[id].base, weight })));
+        const points = layout.encounters.filter(p => p.room === room.id && set.entries.some(([x, y]) => x === p.x && y === p.y));
+        const before = enemies.length;
+        // The weighted pick first; if no entry suits it (a walker with no
+        // route to the player's catwalk, say), the rest of the roster.
+        const types = [pick, ...options.map(([id]) => roster[id].base)].filter((t, j, all) => all.indexOf(t) === j);
+        if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
+          const e = enemies.at(-1);
+          e.encounter = key;
+          // The breach is telegraphed: a burst at the entry, the family's warning cue.
+          spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+          spawnHitSparks(e.x + e.width / 2, e.y + e.height * 0.3, 'enemy');
+          playEnemyCue(e, 'Warn');
+          st.left--;
+          st.spawned++;
+          st.next = set.every * (0.85 + Math.random() * 0.3);
+          st.stalled = 0;
+        } else { st.next = 350; st.stalled += 350; }
+      });
+      syncLocks(room, stepId);
+    }
+
+    // Connectors with a `lock` seal while their room's encounter for the
+    // step is under way and the player is inside; cleared, they open with
+    // the door cue. A lock never closes on the player.
+    // A room locks once per attempt: from its first spawn while the player
+    // is inside until it's cleared; once released it never re-locks. As a
+    // safety it also opens after LOCK_MAX_MS, or when the player has nothing
+    // left to fight with (no rounds in any weapon, no grenades).
+    const LOCK_MAX_MS = 100000;
+    // The safety limit grows with the room's own fight: 1.5× its budgets at
+    // their cadence, plus 30 s, and never under LOCK_MAX_MS.
+    function lockLimit(room, stepId) {
+      const step = story.data.steps.find(st => st.id === stepId);
+      const scale = ENCOUNTER_SCALE[SETTINGS.difficulty] || 1;
+      const work = (room?.encounters || []).filter(set => set.steps.includes(stepId)).reduce((sum, set) => sum + set.budget * scale * set.every / (step?.spawnRate || 1), 0);
+      return Math.max(LOCK_MAX_MS, work * 1.5 + 30000);
+    }
+    function playerOutOfAmmo() {
+      return player.grenades === 0 && WEAPON_KEYS.every(k => !player.ownedWeapons[k] || (player.ammoInClip[k] === 0 && player.reserveAmmo[k] === 0));
+    }
+    function syncLocks(room, stepId) {
+      const want = [];
+      for (const conn of layout.connectors) {
+        if (!conn.lock || !conn.lock.steps.includes(stepId)) continue;
+        const lockRoom = layout.rooms.find(r => r.id === conn.lock.room);
+        const lockKey = `lock:${lockRoom.id}:${stepId}`;
+        const ls = encounterState[lockKey] ||= { state: 'idle', since: 0 };
+        if (ls.state === 'done') continue;
+        const busy = (lockRoom.encounters || []).some((set, i) => {
+          if (!set.steps.includes(stepId)) return false;
+          const key = `${lockRoom.id}#${i}`;
+          const st = encounterState[key];
+          return st && st.spawned > 0 && (st.left > 0 || enemies.some(e => e.encounter === key));
+        });
+        const inside = room?.id === lockRoom.id;
+        // Left by an unsealed way (a drop between catwalks, say): budgets only
+        // run where the player is, so a lock behind them would never clear.
+        if (ls.state === 'held') ls.outside = inside ? 0 : (ls.outside || 0) + STEP_MS;
+        const gone = ls.state === 'held' && ls.outside > 10000;
+        if (ls.state === 'held' && (!busy || gone || elapsedTime - ls.since > lockLimit(lockRoom, stepId) || playerOutOfAmmo())) {
+          ls.state = 'done';
+          ls.why = !busy ? 'cleared' : gone ? 'left' : (playerOutOfAmmo() ? 'no ammo' : 'timeout');
+          ls.at = elapsedTime;
+          continue;
+        }
+        if (ls.state === 'idle') {
+          if (!busy) continue;
+          // Started but the player already left: this room won't lock.
+          if (!inside) { ls.state = 'done'; ls.why = 'left before the first spawn'; ls.at = elapsedTime; continue; }
+        }
+        const [x, top, bottom] = conn.at;
+        const solid = { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: conn.id };
+        const held = story.locks.some(l => l.id === conn.id);
+        if (!held && rectIntersect(player, solid)) continue;
+        if (ls.state === 'idle') { ls.state = 'held'; ls.since = elapsedTime; }
+        want.push({ id: conn.id, label: conn.lock.label || 'Sector lockdown', solid, lock: true });
+      }
+      const before = story.locks.map(l => l.id).join();
+      if (before === want.map(l => l.id).join()) return;
+      const released = story.locks.length > want.length;
+      story.locks = want;
+      syncDoors(true);
+      if (released && !want.length) {
+        storySfx(STORY.DOOR_SFX);
+        addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
+      }
+    }
+
+    // Authored supply caches placed on stage entry: ['health', x, y, hp] or
+    // ['ammo', weapon, x, y, rounds] (a full magazine by default).
+    function placeSupplies() {
+      for (const room of layout.rooms || []) for (const item of room.supplies || []) {
+        const [kind] = item;
+        const [x, y] = kind === 'ammo' ? item.slice(2, 4) : item.slice(1, 3);
+        const pickup = kind === 'ammo'
+          ? { type: 'ammo', ammoType: item[1], value: item[4] || WEAPONS[item[1]].magazine }
+          : { type: 'health', value: item[3] || 15 };
+        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12 });
+      }
     }
 
     /**
@@ -3294,6 +4037,281 @@
       });
     }
 
+    // ---------------------------------------------------------------------
+    // Enemy hits. Shots and grenade blasts share one path, so a kill drops
+    // its pickups exactly once however many hits land on the same tick.
+    // Expansion enemies are hit on an area sized from their art; the
+    // original four keep their collision boxes.
+    // The original walkers' 32-unit physics boxes are shorter than their art
+    // (and than the production atlas's muzzle height, which put standing
+    // rounds over their heads). Their hit areas follow the art, anchored at
+    // the feet like the expansion enemies'. Ghosts float and keep their box.
+    const ORIGINAL_HURT = { zombie: [28, 42], robot: [30, 38], alien: [28, 42] };
+    function enemyTargets() {
+      return enemies.map(e => {
+        const def = EXPANSION[e.type];
+        if (!def && ORIGINAL_HURT[e.type]) {
+          const [w, h] = ORIGINAL_HURT[e.type];
+          return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
+        }
+        if (!def) return e;
+        const [w, h] = def.hurt;
+        return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
+      });
+    }
+
+    const HIT_FORCE = { shotgun: 4.2, laser: 2.8, grenade: 4.5 };
+    // Returns true when this hit defeats the enemy.
+    function damageEnemy(enemy, amount, weapon, direction) {
+      const index = enemies.indexOf(enemy);
+      if (index < 0 || enemy.defeated) return false;
+      // A dinosaur caught in its landing recovery takes extra damage.
+      const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
+      enemy.health -= amount * vulnerable;
+      enemy.hitTimer = 170;
+      if (enemy.health > 0) playEnemyHurt(enemy);
+      const force = HIT_FORCE[weapon] ?? 1.8;
+      enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
+      if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      if (weapon === 'shotgun') {
+        screenShakeTimer = Math.max(screenShakeTimer, 55);
+        screenShakeStrength = Math.max(screenShakeStrength, 2.2);
+      }
+      if (enemy.health > 0) return false;
+      enemy.defeated = true;
+      addFloatingText(enemy.x + enemy.width / 2, enemy.y - 8, '+DROP', '#ffd66b');
+      spawnParticles(enemy);
+      spawnPickups(enemy);
+      playEnemyCue(enemy, 'Down');
+      fallenSprites.push({
+        type: enemy.type, x: enemy.x, y: enemy.y, width: enemy.width, height: enemy.height,
+        facing: enemySprite(enemy).facing, at: elapsedTime
+      });
+      enemies.splice(index, 1);
+      return true;
+    }
+
+    // ---------------------------------------------------------------------
+    // Grenades: a limited throwable, one per new press of G (or the touch
+    // Grenade button). World units and simulation ticks throughout; the
+    // grenade is updated in the fixed step, so it pauses with gameplay.
+    const GRENADE = {
+      start: GRENADE_START, max: GRENADE_MAX, price: GRENADE_PRICE, // fresh-loadout stock, carry cap, Armory price each
+      size: 7,                      // collision box (world units)
+      gravity: 0.3,                 // per tick (the player's is 0.35)
+      // Launch velocity per tick by aim intent; the player's run adds a share.
+      throws: { level: [4.6, -4.2], high: [3.0, -6.6], low: [5.0, -1.7] },
+      carry: 0.4,
+      bounce: 0.45, wallBounce: 0.5, // restitution off floors/ceilings and walls
+      skid: 0.7, roll: 0.88,        // horizontal keep on each floor bounce, and per tick while rolling
+      settle: 0.9,                  // landing slower than this stops bouncing
+      maxStep: 2.5,                 // substep length: thinner than any solid (catwalks are 10)
+      fuseMs: 1600,
+      radius: 84,                   // blast radius to the nearest point of an enemy's hit area
+      damage: 7, edge: 0.4,         // centre damage; the share left at the edge of the radius
+      selfDamage: false             // off for mobile playability
+    };
+    let grenades = [];
+    let blasts = [];
+    const grenadeLog = [];
+
+    const solidAt = box => obstacles.some(ob => rectIntersect(box, ob));
+
+    // Where a grenade can start: just ahead of the player's hands, clear of
+    // the player's collider. Beside a wall the free gap is used; flush
+    // against one it starts above the head (or inside the player as a last
+    // resort, which it never collides with) and bounces back.
+    function grenadeSpawn(facing) {
+      const s = GRENADE.size;
+      const hand = player.y + (player.isDucking ? 4 : 9);
+      const ahead = { x: facing > 0 ? player.x + player.width + 1 : player.x - s - 1, y: hand, width: s, height: s };
+      if (!solidAt(ahead) && ahead.x >= 0 && ahead.x + s <= worldWidth) return { box: ahead, blocked: false };
+      const overhead = { x: player.x + player.width / 2 - s / 2, y: player.y - s - 1, width: s, height: s };
+      if (!solidAt(overhead) && overhead.y >= 0) return { box: overhead, blocked: true };
+      return { box: { x: player.x + player.width / 2 - s / 2, y: hand, width: s, height: s }, blocked: true };
+    }
+
+    function throwGrenade(aimUp, aimLow) {
+      if (player.grenades <= 0) {
+        addFloatingText(player.x + player.width / 2, player.y - 6, 'NO GRENADES', '#f4c37b');
+        const live = document.getElementById('hud-live');
+        if (live) live.textContent = live.textContent === 'No grenades.' ? 'No grenades.\u200b' : 'No grenades.';
+        if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+        grenadeLog.push({ t: elapsedTime, thrown: false });
+        return false;
+      }
+      player.grenades--;
+      const facing = player.facing || 1;
+      const [vx, vy] = GRENADE.throws[aimUp ? 'high' : (aimLow ? 'low' : 'level')];
+      const { box, blocked } = grenadeSpawn(facing);
+      const g = { ...box, vx: vx * facing + player.vx * GRENADE.carry, vy, fuse: GRENADE.fuseMs, resting: false, bounces: 0, id: (grenadeLog.length + 1) };
+      // Flush against a wall: it rebounds off it at once.
+      if (blocked) g.vx = -g.vx * GRENADE.wallBounce;
+      grenades.push(g);
+      grenadeLog.push({ t: elapsedTime, thrown: true, aim: aimUp ? 'high' : (aimLow ? 'low' : 'level'), blocked });
+      pulse(14);
+      return true;
+    }
+
+    // Move along one axis in substeps, stopping on the first solid; returns
+    // the solid hit (the grenade sits flush against it) or null.
+    function grenadeMoveAxis(g, axis, distance) {
+      const steps = Math.max(1, Math.ceil(Math.abs(distance) / GRENADE.maxStep));
+      const step = distance / steps;
+      for (let i = 0; i < steps; i++) {
+        g[axis] += step;
+        let hit = null;
+        for (const ob of obstacles) if (rectIntersect(g, ob)) { hit = ob; break; }
+        const out = axis === 'x' ? (g.x < 0 || g.x + g.width > worldWidth) : g.y < 0;
+        if (hit || out) {
+          g[axis] -= step;
+          // Close the remaining gap so it rests flush.
+          if (hit) {
+            if (axis === 'x') g.x = step > 0 ? hit.x - g.width : hit.x + hit.width;
+            else g.y = step > 0 ? hit.y - g.height : hit.y + hit.height;
+            if (rectIntersect(g, hit)) g[axis] -= step;
+          }
+          return hit || { wall: true };
+        }
+      }
+      return null;
+    }
+
+    function updateGrenades(dt) {
+      for (let i = grenades.length - 1; i >= 0; i--) {
+        const g = grenades[i];
+        g.fuse -= dt;
+        if (g.fuse <= 0) {
+          grenades.splice(i, 1);
+          detonate(g);
+          continue;
+        }
+        // A resting grenade wakes if what it rests on goes away.
+        if (g.resting && !solidAt({ x: g.x, y: g.y + g.height, width: g.width, height: 1 })) g.resting = false;
+        if (g.resting) { g.vx *= GRENADE.roll; if (Math.abs(g.vx) < 0.05) g.vx = 0; }
+        else g.vy += GRENADE.gravity;
+        if (g.vx && grenadeMoveAxis(g, 'x', g.vx)) { g.vx = -g.vx * GRENADE.wallBounce; g.bounces++; }
+        if (!g.resting) {
+          const hit = grenadeMoveAxis(g, 'y', g.vy);
+          if (hit) {
+            if (g.vy > 0) {
+              g.vx *= GRENADE.skid;
+              if (g.vy < GRENADE.settle) { g.vy = 0; g.resting = true; }
+              else { g.vy = -g.vy * GRENADE.bounce; g.bounces++; }
+            } else g.vy = -g.vy * GRENADE.bounce;
+          }
+        }
+      }
+    }
+
+    // Segment from (x0, y0) to (x1, y1) crosses a solid?
+    function sightBlocked(x0, y0, x1, y1) {
+      const ray = { width: 0, height: 0 };
+      return obstacles.some(ob => projectileEntry(x0, y0, x1 - x0, y1 - y0, ray, ob) < 1);
+    }
+
+    function detonate(g) {
+      const cx = g.x + g.width / 2;
+      // A grenade on a floor bursts a little above it, so the floor itself
+      // never blocks the blast's line of sight along the deck.
+      const cy = g.y + g.height / 2 - 4;
+      const hits = [];
+      for (const target of enemyTargets()) {
+        const enemy = target.enemy || target;
+        const nx = Math.max(target.x, Math.min(cx, target.x + target.width));
+        const ny = Math.max(target.y, Math.min(cy, target.y + target.height));
+        const distance = Math.hypot(nx - cx, ny - cy);
+        if (distance > GRENADE.radius) continue;
+        // Any clear line to the hit area's centre, head or nearest point counts; solid cover blocks.
+        const tx = target.x + target.width / 2;
+        const lines = [[tx, target.y + target.height / 2], [tx, target.y + 4], [nx, ny]];
+        if (lines.every(([x, y]) => sightBlocked(cx, cy, x, y))) { hits.push({ type: enemy.type, blocked: true }); continue; }
+        const damage = GRENADE.damage * (1 - (1 - GRENADE.edge) * distance / GRENADE.radius);
+        const direction = Math.sign(tx - cx) || 1;
+        const killed = damageEnemy(enemy, damage, 'grenade', direction);
+        hits.push({ type: enemy.type, damage: +damage.toFixed(2), killed });
+      }
+      const reduced = effectsReduced();
+      blasts.push({ x: cx, y: cy, at: elapsedTime, life: reduced ? 260 : 420, reduced });
+      if (!reduced) {
+        screenShakeTimer = Math.max(screenShakeTimer, 160);
+        screenShakeStrength = Math.max(screenShakeStrength, 4);
+      }
+      spawnBlastParticles(cx, cy, reduced);
+      pulse(45, true);
+      // The shared field recording, through the capped combat path. Story
+      // cues that reuse it play on their own bus and cap.
+      playCueAt(cx, cy, 'grenadeExplosion', 'Blast');
+      grenadeLog.push({ t: elapsedTime, blast: { x: Math.round(cx), y: Math.round(cy) }, hits });
+    }
+
+    function spawnBlastParticles(x, y, reduced) {
+      if (!SETTINGS.particles) return;
+      const count = reduced ? 8 : 18;
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 1.4 + Math.random() * (reduced ? 2 : 3.6);
+        const life = 220 + Math.random() * 200;
+        particles.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 0.8, drag: 0.93, gravity: 0.06,
+          life, maxLife: life, color: i % 3 ? '#ffcf8a' : '#8adddf', kind: 'spark', size: 1.4 + Math.random() * 1.6, glow: 0.4 });
+      }
+    }
+
+    // A grenade glyph: a body with a lever and pin ring. Filled or hollow.
+    function drawGrenadeGlyph(c, x, y, size, filled, color) {
+      const r = size * 0.36;
+      const cx = x + size / 2, cy = y + size * 0.6;
+      c.lineWidth = Math.max(1, size / 12);
+      c.strokeStyle = color;
+      c.fillStyle = color;
+      c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2);
+      if (filled) c.fill(); else c.stroke();
+      // Lever and cap.
+      c.fillRect(cx - r * 0.45, cy - r - size * 0.12, r * 0.9, size * 0.12);
+      c.beginPath(); c.moveTo(cx + r * 0.35, cy - r - size * 0.08); c.lineTo(cx + r * 1.05, cy - r * 0.2); c.stroke();
+      // Pin ring.
+      c.beginPath(); c.arc(cx - r * 0.75, cy - r - size * 0.06, size * 0.09, 0, Math.PI * 2); c.stroke();
+    }
+
+    function drawGrenades(view) {
+      const reduced = effectsReduced();
+      for (const g of grenades) {
+        if (!onScreen(view, g.x, g.y, g.width, g.height, 12)) continue;
+        const cx = g.x + g.width / 2, cy = g.y + g.height / 2;
+        ctx.fillStyle = 'rgba(8,14,26,0.85)';
+        ctx.beginPath(); ctx.arc(cx, cy, g.width / 2 + 1.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#5f6e54';
+        ctx.beginPath(); ctx.arc(cx, cy, g.width / 2, 0, Math.PI * 2); ctx.fill();
+        // The fuse light blinks faster as it burns down (steady when reduced).
+        const left = g.fuse / GRENADE.fuseMs;
+        const on = reduced || Math.floor(elapsedTime / (left > 0.4 ? 180 : 70)) % 2 === 0;
+        ctx.fillStyle = on ? '#ffcf8a' : '#7a5a33';
+        ctx.fillRect(cx - 1, g.y - 1.5, 2, 2);
+      }
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        const b = blasts[i];
+        const age = elapsedTime - b.at;
+        if (age > b.life) { blasts.splice(i, 1); continue; }
+        const t = age / b.life;
+        const r = GRENADE.radius * (b.reduced ? 0.55 + 0.45 * t : 0.25 + 0.75 * Math.sqrt(t));
+        // A hot core, then a ring that reads the blast radius.
+        if (age < 120) {
+          ctx.globalAlpha = (1 - age / 120) * (b.reduced ? 0.4 : 0.85);
+          ctx.fillStyle = '#ffe3b8';
+          ctx.beginPath(); ctx.arc(b.x, b.y, 14 + age / 8, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = (1 - t) * (b.reduced ? 0.45 : 0.8);
+        ctx.strokeStyle = '#f4c37b';
+        ctx.lineWidth = b.reduced ? 2 : 3;
+        ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#8adddf';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.72, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+    window.commandoGrenade = { tuning: GRENADE, log: grenadeLog, active: () => grenades, blasts: () => blasts };
+
     // Apply damage to the player while respecting invulnerability frames.
     function damagePlayer(amount) {
       if (player.invulnTimer > 0) return false;
@@ -3303,7 +4321,7 @@
       damageOverlayTimer = 120;
       screenShakeTimer = Math.max(screenShakeTimer, 130);
       screenShakeStrength = Math.max(screenShakeStrength, 5);
-      if (player.health <= 0) showEnd('dead');
+      if (player.health <= 0) { if (playMode === 'firefight') endFirefight(false); else showEnd('dead'); }
       playLegacyEffect(playerDamageSfx);
       return true;
     }
@@ -3421,9 +4439,13 @@
       const down = held('ArrowDown') || held('s');
       const left = held('ArrowLeft') || held('a');
       const right = held('ArrowRight') || held('d');
+      // The touch aim ring holds AimUp/AimDown: aim high or low without the
+      // ladder and crouch meanings of the arrows. Aiming low crouches.
+      const aimUp = held('AimUp');
+      const aimDown = held('AimDown');
       const shootTap = pressedKeys.has('z');
       const trigger = shootTap || (weapon.auto && held('z'));
-      const aimingUp = up && (shootTap || held('z'));
+      const aimingUp = (up || aimUp) && (shootTap || held('z'));
 
       if (pressedKeys.has('Space')) jumpBuffer = MOVEMENT.jumpBufferMs;
       if (wasGrounded) coyoteTime = MOVEMENT.coyoteMs;
@@ -3453,7 +4475,7 @@
         coyoteTime = 0;
       }
 
-      player.isDucking = !player.isClimbing && ((wasGrounded && down && !up) || !canStand);
+      player.isDucking = !player.isClimbing && ((wasGrounded && (down || aimDown) && !(up || aimUp)) || !canStand);
       player.height = player.isDucking ? Math.floor(player.baseHeight * 0.6) : player.baseHeight;
       player.y = bottom - player.height;
 
@@ -3531,6 +4553,9 @@
             player.reserveAmmo[key] ? 'RELOAD' : 'NO AMMO', '#ffd66b');
         }
       }
+      // One grenade per new press of G: high with Up (or the aim ring high),
+      // low and flat with Down or while crouched, otherwise a level lob.
+      if (pressedKeys.has('g')) throwGrenade(up || aimUp, !(up || aimUp) && (down || aimDown || player.isDucking));
       jumpBuffer = Math.max(0, jumpBuffer - dt);
       coyoteTime = Math.max(0, coyoteTime - dt);
       pressedKeys.clear();
@@ -3662,7 +4687,7 @@
         rect.y >= camera.y && rect.y + rect.height <= camera.y + viewHeight;
     }
 
-    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3 };
+    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
     // A tell that cancels and restarts quickly warns only once.
     const WARN_CUE_GAP_MS = 900;
     const HURT_CUE_GAP_MS = 260;
@@ -3687,7 +4712,7 @@
       if (!nearView && Math.abs(offset) > 420) return false;
       const pan = Math.max(-0.72, Math.min(0.72, offset / 330));
       const gain = (ENEMY_CUE_LEVEL[cue] ?? 0.42) / (1 + Math.abs(offset) / 720);
-      const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : 'enemy');
+      const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : (cue === 'Blast' ? 'blast' : 'enemy'));
       const played = Boolean(window.combatAudio?.play(name, group, gain, pan));
       if (!played && cue === 'Down') playLegacyEffect(enemyDeathSfx);
       return played;
@@ -3955,7 +4980,7 @@
       updateShotKicks(dt);
       updatePlayer(dt);
       updateCamera(dt);
-      if (atStageExit()) {
+      if (playMode !== 'firefight' && atStageExit()) {
         if (story && !storyExitOpen()) blockExit();
         else {
           const exitScene = story?.data.steps[story.step]?.exitScene;
@@ -4191,49 +5216,22 @@
         // Walkers with no route to the player's deck give up their slot once
         // they have been out of view for a while.
         e.offRouteTimer = e.offRoute && !e.ladder && !inCameraView(e) ? e.offRouteTimer + dt : 0;
-        if (e.x + e.width < player.x - width * 2 || e.x > player.x + width * 3 || e.offRouteTimer > 4000) {
+        // (A FIREFIGHT arena is small enough to keep everyone; its director
+        // requeues an opponent that gives up its slot.)
+        const far = playMode !== 'firefight' && (e.x + e.width < player.x - width * 2 || e.x > player.x + width * 3);
+        if (far || e.offRouteTimer > 4000) {
+          if (e.firefight != null) firefightRequeue(e);
           enemies.splice(i, 1);
           continue;
         }
       }
-      // Expansion enemies are hit on an area sized from their art; the
-      // original four keep their collision boxes.
-      const targets = enemies.map(e => {
-        const def = EXPANSION[e.type];
-        if (!def) return e;
-        const [w, h] = def.hurt;
-        return { x: e.x + e.width / 2 - w / 2, y: e.y + e.height - h, width: w, height: h, enemy: e };
-      });
-      advanceProjectiles(bullets, targets, (b, hit) => {
+      advanceProjectiles(bullets, enemyTargets(), (b, hit) => {
         spawnHitSparks(hit.x, hit.y, b.weapon);
         const enemy = hit.target.enemy || hit.target;
-        const index = enemies.indexOf(enemy);
-        if (index < 0) return;
-        // A dinosaur caught in its landing recovery takes extra damage.
-        const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
-        enemy.health -= b.damage * vulnerable;
-        enemy.hitTimer = 170;
-        if (enemy.health > 0) playEnemyHurt(enemy);
-        const direction = Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1);
-        const force = b.weapon === 'shotgun' ? 4.2 : (b.weapon === 'laser' ? 2.8 : 1.8);
-        enemy.x += direction * force;
-        if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * 0.15;
-        if (b.weapon === 'shotgun') {
-          screenShakeTimer = Math.max(screenShakeTimer, 55);
-          screenShakeStrength = Math.max(screenShakeStrength, 2.2);
-        }
-        if (enemy.health <= 0) {
-          addFloatingText(enemy.x + enemy.width / 2, enemy.y - 8, '+DROP', '#ffd66b');
-          spawnParticles(enemy);
-          spawnPickups(enemy);
-          playEnemyCue(enemy, 'Down');
-          fallenSprites.push({
-            type: enemy.type, x: enemy.x, y: enemy.y, width: enemy.width, height: enemy.height,
-            facing: enemySprite(enemy).facing, at: elapsedTime
-          });
-          enemies.splice(index, 1);
-        }
+        if (enemies.indexOf(enemy) < 0) return;
+        damageEnemy(enemy, b.damage, b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1));
       });
+      updateGrenades(dt);
       advanceProjectiles(enemyBullets, [player], (b, hit) => {
         spawnHitSparks(hit.x, hit.y, 'enemy');
         if (hit.target === player) damagePlayer(b.damage);
@@ -4349,8 +5347,13 @@
 
       // Spawn new enemies periodically with a smoother ramp and cap to avoid
       // sudden overcrowding.
-      spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
-      if (spawnCooldown <= 0 && gameState === 'play') {
+      // FIREFIGHT's wave director has the only say over spawns in that mode.
+      if (playMode === 'firefight') {
+        if (gameState === 'play') updateFirefight(dt);
+      } else if (layout.authored) {
+        if (gameState === 'play') updateAuthoredEncounters(dt);
+      } else spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
+      if (!layout.authored && spawnCooldown <= 0 && gameState === 'play') {
         const maxEnemies = SETTINGS.difficulty === 'easy' ? 8 : (SETTINGS.difficulty === 'hard' ? 14 : 11);
         const delayed = enemies.length < maxEnemies && !spawnEnemy();
         const difficultyScale = SETTINGS.difficulty === 'easy' ? 1.22 : (SETTINGS.difficulty === 'hard' ? 0.82 : 1);
@@ -4633,8 +5636,11 @@
       ctx.fillStyle = art.tint;
       ctx.fillRect(view.x - WORLD_OVERSCAN, groundY, viewWidth + WORLD_OVERSCAN * 2, deckDepth + WORLD_OVERSCAN);
       drawEnvBand(env, art.deck, floor, view);
+      // Walls and blocks (stone ledges, cabinet stacks) tile the wall art.
       for (const ob of layout.solids) {
-        if (ob.role !== 'wall' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        if ((ob.role !== 'wall' && ob.role !== 'block') || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        // A long block (a tunnel's roof walkway) reads as a deck, not a stack of tiles.
+        if (ob.role === 'block' && ob.width > ob.height * 3) { drawEnvBand(env, art.deck, ob, view); continue; }
         const src = envSource(env, art.wall);
         if (!src) continue;
         const tileH = src.sh * ob.width / src.sw;
@@ -4663,7 +5669,7 @@
         ctx.restore();
       }
       for (const ob of layout.solids) {
-        if (ob.role === 'wall' || ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height, 24)) continue;
+        if (ob.role === 'wall' || ob.role === 'block' || ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height, 24)) continue;
         if (ob.role === 'cover') {
           const def = art.cover[ob.type] || art.cover.crate;
           const src = envSource(env, def);
@@ -4679,34 +5685,149 @@
         if (!onScreen(view, d.x, d.y, d.w, d.h)) continue;
         const src = envSource(env, d.decor);
         if (!src) continue;
-        ctx.globalAlpha = d.floor ? 0.72 : 0.9;
+        ctx.globalAlpha = d.floor ? (d.dim ? 0.55 : 0.72) : 0.9;
         drawEnvImage(src, d.x, d.y, d.w, d.h, d.flip);
         ctx.globalAlpha = 1;
       }
     }
 
+    // An authored exit: the shuttle's hatch, lit once it will open.
+    function drawShuttleHatch(view) {
+      const { x0, x1, y } = layout.exit;
+      const top = y - 64;
+      if (!onScreen(view, x0 - 40, top - 30, x1 - x0 + 80, 94)) return;
+      const open = !story || storyExitOpen();
+      const pulse = 0.55 + Math.sin(performance.now() / 260) * (effectsReduced() ? 0 : 0.15);
+      // Hull, then the hatch frame.
+      ctx.fillStyle = '#1b2533';
+      ctx.fillRect(x0 - 26, top - 22, x1 - x0 + 52, 86);
+      ctx.fillStyle = '#2c3a4d';
+      ctx.fillRect(x0 - 26, top - 22, x1 - x0 + 52, 6);
+      ctx.fillStyle = open ? `rgba(244,195,123,${0.32 * pulse + 0.1})` : 'rgba(255,159,134,0.18)';
+      ctx.fillRect(x0, top, x1 - x0, 64);
+      ctx.fillStyle = '#3a4656';
+      ctx.fillRect(x0 - 4, top - 4, 4, 68); ctx.fillRect(x1, top - 4, 4, 68); ctx.fillRect(x0 - 4, top - 4, x1 - x0 + 8, 4);
+      ctx.font = font(700, 9, 'display');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = open ? '#ffe3b8' : '#ff9f86';
+      ctx.fillText(open ? layout.exit.label || 'EXIT' : 'SEALED', (x0 + x1) / 2, top - 9);
+      ctx.textAlign = 'left';
+    }
+
+    // Authored rooms: a back wall over the parallax (open where a room has
+    // glass), panel seams and bulkhead posts, then each room's shade, so the
+    // interior reads as enclosed while actors stay bright on top.
+    // Outdoor rooms (style 'open': the jungle basin, a CyberCity street)
+    // keep the parallax behind them and draw only their shade.
+    const ROOM_WALL = {
+      hangar: '#0c1522', deck: '#101925', duct: '#080d14', hold: '#0d1520', bay: '#0b1420', quarters: '#111924', gantry: '#0e1520', console: '#0d131d',
+      annex: '#0b1610', relay: '#0a1513', alley: '#0c0b18', tunnel: '#07070e', impound: '#0d0f1d', berth: '#0b0e19',
+      temple: '#1a1209', gallery: '#1c140a', archive: '#140e07', crypt: '#0e0a05', dig: '#0f0b06'
+    };
+    // Foreground struts take the room's material: sandstone in the temple.
+    const ROOM_FG = { temple: '#3a2914', gallery: '#3d2b15', archive: '#33240f', crypt: '#2a1d0e', dig: '#2a1d0e' };
+    function drawInteriors(view) {
+      for (const room of layout.rooms) {
+        const w = room.x1 - room.x0, h = room.y1 - room.y0;
+        if (!onScreen(view, room.x0, room.y0, w, h)) continue;
+        if (room.style === 'open') {
+          for (const [sx, sy, sw, sh, a] of room.shade || []) { ctx.fillStyle = `rgba(3,6,11,${a})`; ctx.fillRect(sx, sy, sw, sh); }
+          continue;
+        }
+        const glass = room.glass || [];
+        ctx.save();
+        // Cut the glass out of the back wall so space shows through.
+        ctx.beginPath();
+        ctx.rect(room.x0, room.y0, w, h);
+        for (const [gx, gy, gw, gh] of glass) ctx.rect(gx + gw, gy, -gw, gh);
+        ctx.clip('evenodd');
+        ctx.fillStyle = ROOM_WALL[room.style] || ROOM_WALL.deck;
+        ctx.globalAlpha = 0.93;
+        ctx.fillRect(room.x0, room.y0, w, h);
+        ctx.globalAlpha = 1;
+        // Panel seams every 96 units and a darker skirting above the floor.
+        ctx.fillStyle = 'rgba(150,180,205,0.06)';
+        for (let x = Math.ceil(room.x0 / 96) * 96; x < room.x1; x += 96) ctx.fillRect(x, room.y0, 1.2, h);
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillRect(room.x0, room.floor - 18, w, 18);
+        ctx.restore();
+        // Glass: a faint tint, a frame and mullions.
+        for (const [gx, gy, gw, gh] of glass) {
+          ctx.fillStyle = 'rgba(138,221,223,0.05)';
+          ctx.fillRect(gx, gy, gw, gh);
+          ctx.strokeStyle = '#2b394b';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(gx, gy, gw, gh);
+          ctx.fillStyle = '#2b394b';
+          for (let mx = gx + 120; mx < gx + gw - 20; mx += 120) ctx.fillRect(mx - 1.5, gy, 3, gh);
+          ctx.fillStyle = 'rgba(220,240,255,0.05)';
+          ctx.beginPath(); ctx.moveTo(gx + 20, gy + gh); ctx.lineTo(gx + 60, gy); ctx.lineTo(gx + 80, gy); ctx.lineTo(gx + 40, gy + gh); ctx.fill();
+        }
+        // Shade: darker interiors (the crawlway, the plenum).
+        for (const [sx, sy, sw, sh, a] of room.shade || []) {
+          ctx.fillStyle = `rgba(3,6,11,${a})`;
+          ctx.fillRect(sx, sy, sw, sh);
+        }
+      }
+    }
+
+    // Foreground struts and pipes in front of the actors. Where one covers
+    // the player it fades, so the player's silhouette always reads.
+    function drawForeground(view) {
+      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+      for (const room of layout.rooms) {
+        for (const [fx, fy, fw, fh, sprite] of room.foreground || []) {
+          if (!onScreen(view, fx, fy, fw, fh)) continue;
+          const covers = rectIntersect(body, { x: fx, y: fy, width: fw, height: fh });
+          // A named sprite from the stage's objects atlas (hanging vines,
+          // cables); without it, a plain strut.
+          const env = STAGES[stageIndex].env;
+          const src = sprite && env && envArt[env]?.objects ? envSource(env, { sprite, box: [0, 0, envArt[env].rects[sprite]?.[2] || 1, envArt[env].rects[sprite]?.[3] || 1] }) : null;
+          if (src) {
+            ctx.globalAlpha = covers ? 0.3 : 0.95;
+            drawEnvImage(src, fx, fy, fw, fh, false);
+            ctx.globalAlpha = 1;
+            continue;
+          }
+          ctx.globalAlpha = covers ? 0.28 : 0.92;
+          ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
+          ctx.fillRect(fx, fy, fw, fh);
+          ctx.fillStyle = 'rgba(150,180,205,0.22)';
+          ctx.fillRect(fx, fy, 1.2, fh);
+          ctx.fillStyle = 'rgba(0,0,0,0.35)';
+          ctx.fillRect(fx + fw - 2, fy, 2, fh);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
     // The stage exit: a lit gate at the right end of the final upper deck.
     function drawExitGate(view) {
-      const goal = layout.goal;
-      const x = worldWidth - EXIT_WIDTH;
-      const top = goal.y - 58;
-      if (!onScreen(view, x, top, EXIT_WIDTH, 58)) return;
+      if (layout.arena) return;   // a FIREFIGHT arena has no exit
+      if (layout.exit?.style === 'hatch') { drawShuttleHatch(view); return; }
+      // A lit gate: at the right end of the final upper deck, or an
+      // authored exit's span (the hauler's ramp, the courier berth).
+      const x = layout.exit ? layout.exit.x0 : worldWidth - EXIT_WIDTH;
+      const x1 = layout.exit ? layout.exit.x1 : worldWidth;
+      const w = x1 - x;
+      const top = (layout.exit ? layout.exit.y : layout.goal.y) - 58;
+      if (!onScreen(view, x, top, w, 58)) return;
       const pulse = 0.55 + Math.sin(performance.now() / 260) * 0.15;
-      const glow = ctx.createLinearGradient(x, 0, worldWidth, 0);
+      const glow = ctx.createLinearGradient(x, 0, x1, 0);
       glow.addColorStop(0, 'rgba(244,195,123,0)');
       glow.addColorStop(1, `rgba(244,195,123,${0.38 * pulse})`);
       ctx.fillStyle = glow;
-      ctx.fillRect(x, top, EXIT_WIDTH, 58);
+      ctx.fillRect(x, top, w, 58);
       ctx.fillStyle = '#2a2f3a';
       ctx.fillRect(x, top - 4, 4, 62);
-      ctx.fillRect(worldWidth - 6, top - 4, 6, 62);
-      ctx.fillRect(x, top - 6, EXIT_WIDTH, 5);
+      ctx.fillRect(x1 - 6, top - 4, 6, 62);
+      ctx.fillRect(x, top - 6, w, 5);
       ctx.fillStyle = `rgba(255,227,184,${0.75 + pulse * 0.25})`;
       ctx.font = font(700, 9, 'display');
       ctx.textAlign = 'center';
       const sealed = story && !storyExitOpen();
       if (sealed) ctx.fillStyle = '#ff9f86';
-      ctx.fillText(sealed ? 'SEALED' : (playMode === 'campaign' && stageIndex + 1 === STAGES.length ? 'EXTRACT' : 'EXIT'), x + EXIT_WIDTH / 2, top - 9);
+      ctx.fillText(sealed ? 'SEALED' : (layout.exit?.label || (playMode === 'campaign' && stageIndex + 1 === STAGES.length ? 'EXTRACT' : 'EXIT')), x + w / 2, top - 9);
       ctx.textAlign = 'left';
     }
 
@@ -4786,7 +5907,7 @@
       if (right > worldWidth - 51) drawTerrainTile('deckEnd', worldWidth - 51, groundY, 51, deckDepth);
 
       for (const ob of layout.solids) {
-        if (ob.role !== 'wall' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        if ((ob.role !== 'wall' && ob.role !== 'block') || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
         ctx.fillStyle = '#1a2738';
         ctx.fillRect(ob.x, ob.y, ob.width, ob.height);
         drawWall(ob);
@@ -4810,7 +5931,7 @@
         }
       }
       for (const obstacle of layout.solids) {
-        if (obstacle.role === 'wall' || obstacle.type === 'deck') continue;
+        if (obstacle.role === 'wall' || obstacle.role === 'block' || obstacle.type === 'deck') continue;
         if (!onScreen(view, obstacle.x, obstacle.y, obstacle.width, obstacle.height)) continue;
         const x = obstacle.x;
         ctx.fillStyle = TERRAIN_COLOR[obstacle.type] || TERRAIN_COLOR.platform;
@@ -4922,6 +6043,7 @@
       // world. The HUD and overlays below are drawn after it is removed.
       ctx.save();
       ctx.setTransform(zoom, 0, 0, zoom, offset.x - view.x * zoom, offset.y - view.y * zoom);
+      if (layout.authored) drawInteriors(view);
       drawTerrain(view);
       drawStory(view);
       // Draw pickups
@@ -5045,6 +6167,7 @@
         ctx.fillStyle = laser ? '#d1ffff' : '#fff6ce';
         ctx.fillRect(x - b.width / 2, y - b.height / 2, b.width, b.height);
       });
+      drawGrenades(view);
       // Draw muzzle/shot flashes
       shotFlashes.forEach(f => {
         if (!onScreen(view, f.x, f.y, 0, 0, 24)) return;
@@ -5093,6 +6216,7 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
+      if (layout.authored) drawForeground(view);
       ctx.restore();
 
       // Screen space from here on. Floating text keeps its canvas size and
@@ -5150,13 +6274,17 @@
     // one part-filled); the laser is a ten-segment energy cell. Filled marks
     // are solid and spent ones hollow; low ammo turns the marks amber and
     // adds a LOW tag; an empty magazine is struck through with an EMPTY tag.
-    const HUD_W = 372;
+    const HUD_W = 402;
     const HUD_H = 50;
     const HUD = {
       panel: 'rgba(13,16,20,0.9)', edge: '#3a424b', divider: '#272d34', text: '#eef1f4', muted: '#8f9aa6',
       cyan: '#8adddf', amber: '#f4c37b', amberInk: '#241805', danger: '#ff9f86', spent: '#5c6670', track: '#20262d',
       brass: '#c9a86a', gold: '#f3e7cf'
     };
+    // HUD type sizes in HUD units. The band is drawn at device resolution,
+    // and these keep the smallest label at about 9 CSS px on a 667 px
+    // landscape phone (11 × 0.83) and above 8.5 on a 568 px one.
+    const HUD_TYPE = { tag: 10.5, label: 11, name: 13.5, nameMin: 11, stage: 12, reserve: 14 };
     const MAG_KIND = { pistol: 'rounds', shotgun: 'shells', rifle: 'ticks', laser: 'cell' };
     const MAG_PER = { rounds: 1, shells: 1, ticks: 5, cell: 3 };
 
@@ -5180,7 +6308,8 @@
         reloading: Boolean(reloadKey), progress,
         health, healthStatus: health <= 30 ? 'low' : 'ok',
         gold: player.gold,
-        stage: playMode === 'quickplay' ? 'QUICKPLAY' : `STAGE ${stageIndex + 1}/${STAGES.length}`
+        grenades: player.grenades, grenadeMax: GRENADE_MAX,
+        stage: playMode === 'quickplay' ? 'QUICKPLAY' : playMode === 'firefight' ? `WAVE ${Math.min(FF.WAVE_COUNT, (ff?.wave ?? 0) + 1)}/${FF.WAVE_COUNT}` : `STAGE ${stageIndex + 1}/${STAGES.length}`
       };
     }
 
@@ -5269,15 +6398,15 @@
     }
 
     function drawHudTag(c, text, x, y, style) {
-      c.font = font(700, 9.5, 'display');
+      c.font = font(700, HUD_TYPE.tag, 'display');
       const w = c.measureText(text).width + 9;
       if (style === 'solid' || style === 'danger') {
         c.fillStyle = style === 'danger' ? HUD.danger : HUD.amber;
-        hudRoundRect(c, x - w, y - 9, w, 12, 2); c.fill();
+        hudRoundRect(c, x - w, y - 10, w, 13, 2); c.fill();
         c.fillStyle = HUD.amberInk;
       } else {
-        c.strokeStyle = HUD.amber; c.lineWidth = 1;
-        hudRoundRect(c, x - w + 0.5, y - 8.5, w - 1, 11, 2); c.stroke();
+        c.strokeStyle = HUD.amber; c.lineWidth = 1.2;
+        hudRoundRect(c, x - w + 0.5, y - 9.5, w - 1, 12, 2); c.stroke();
         c.fillStyle = HUD.amber;
       }
       c.textAlign = 'center';
@@ -5303,6 +6432,7 @@
       c.fillStyle = HUD.divider;
       c.fillRect(84, 7, 1, HUD_H - 14);
       c.fillRect(298, 7, 1, HUD_H - 14);
+      c.fillRect(328, 7, 1, HUD_H - 14);
 
       // Vitals: cross (warning triangle when low), value, ten segments.
       const lowHp = m.healthStatus === 'low';
@@ -5317,7 +6447,7 @@
       c.font = font(600, 19, 'data');
       c.fillStyle = hpColor;
       const hpW = fillData(c, m.health, 27, 22);
-      c.font = font(600, 10, 'display');
+      c.font = font(600, HUD_TYPE.label, 'display');
       c.fillStyle = HUD.muted;
       c.fillText('HP', 30 + hpW, 22);
       const segs = 10, segGap = 1.6, barX = 10, barW = 64, segW = (barW - segGap * (segs - 1)) / segs;
@@ -5331,10 +6461,19 @@
       // Weapon: silhouette, name, tag, magazine or reload, count, reserve.
       const wx = 84;
       const hasIcon = drawWeaponIcon(c, m.key, 'silhouette', wx + 8, 5, 32, 16);
-      c.font = font(700, 12.5, 'display');
+      // The name shares its row with a status tag: it steps down a size or
+      // two when both would not fit, never under HUD_TYPE.nameMin.
+      const tag = m.reloading ? null : (m.dry ? 'NO AMMO' : (m.status === 'empty' ? 'EMPTY' : (m.status === 'low' ? 'LOW' : null)));
+      c.font = font(700, HUD_TYPE.tag, 'display');
+      const tagW = tag ? c.measureText(tag).width + 9 + 5 : 0;
+      const nameX = wx + (hasIcon ? 46 : 9);
+      const name = m.name.toUpperCase();
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+      let size = HUD_TYPE.name;
+      c.font = font(700, size, 'display');
+      while (size > HUD_TYPE.nameMin && nameX + c.measureText(name).width > wx + 150 - tagW) { size -= 0.5; c.font = font(700, size, 'display'); }
       c.fillStyle = HUD.text;
-      c.fillText(m.name.toUpperCase(), wx + (hasIcon ? 46 : 9), 18);
+      c.fillText(name, nameX, 18);
       if ('letterSpacing' in c) c.letterSpacing = '0px';
       if (!m.reloading) {
         if (m.dry) drawHudTag(c, 'NO AMMO', wx + 150, 18, 'danger');
@@ -5345,12 +6484,12 @@
         } else if (m.status === 'low') drawHudTag(c, 'LOW', wx + 150, 18, 'outline');
       }
       if (m.reloading) {
-        c.font = font(700, 10, 'display');
-        if ('letterSpacing' in c) c.letterSpacing = '0.8px';
+        c.font = font(700, HUD_TYPE.label, 'display');
+        if ('letterSpacing' in c) c.letterSpacing = '0.6px';
         c.fillStyle = HUD.cyan;
         c.fillText('RELOADING', wx + 9, 39);
         if ('letterSpacing' in c) c.letterSpacing = '0px';
-        const bx = wx + 66, bw = 82;
+        const bx = wx + 72, bw = 76;
         c.fillStyle = HUD.track; c.fillRect(bx, 31, bw, 6);
         c.fillStyle = HUD.cyan; c.fillRect(bx, 31, bw * m.progress, 6);
         c.fillStyle = HUD.text; c.fillRect(bx + bw * m.progress - 1, 29, 2, 10);
@@ -5365,13 +6504,21 @@
       if (!drawWeaponIcon(c, m.key, glyph, wx + 160, 28, 8, 13)) {
         drawMagMark(c, m.kind === 'cell' ? 'ticks' : m.kind, wx + 161, 29, m.kind === 'shells' ? 7 : 5, 11, m.reserve > 0 ? 1 : 0, m.kind === 'cell' ? HUD.cyan : HUD.text);
       }
-      c.font = font(600, 13, 'data');
+      c.font = font(600, HUD_TYPE.reserve, 'data');
       c.fillStyle = m.reserve > 0 ? '#c9d2db' : HUD.amber;
       fillData(c, m.reserve, wx + 206, 40, 'right');
 
+      // Grenades: a glyph (hollow and amber when out) over the stock.
+      const gx = 298;
+      const out = m.grenades === 0;
+      drawGrenadeGlyph(c, gx + 6, 4, 18, !out, out ? HUD.amber : HUD.text);
+      c.font = font(600, 15, 'data');
+      c.fillStyle = out ? HUD.amber : HUD.text;
+      fillData(c, m.grenades, gx + 15, 40, 'center');
+
       // Status: stage, then gold.
-      const sx = 298;
-      c.font = font(700, 11, 'display');
+      const sx = 328;
+      c.font = font(700, HUD_TYPE.stage, 'display');
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
       c.fillStyle = HUD.cyan;
       c.fillText(m.stage, sx + 9, 18);
@@ -5397,12 +6544,29 @@
     const hudStrip = document.getElementById('hud-strip');
     const hudStripCtx = hudStrip.getContext('2d');
     const portraitView = window.matchMedia('(orientation: portrait)');
+    // The touch Grenade button shows the same stock.
+    const grenadeButton = document.getElementById('grenade-btn');
+    const grenadeCount = grenadeButton?.querySelector('.grenade-count');
+    let shownGrenades = null;
+    function syncGrenadeButton(n) {
+      if (!grenadeButton || n === shownGrenades) return;
+      shownGrenades = n;
+      grenadeCount.textContent = String(n);
+      grenadeButton.toggleAttribute('data-empty', n === 0);
+      grenadeButton.setAttribute('aria-label', n === 0 ? 'Grenade, none left' : `Grenade, ${n} left`);
+    }
     function renderHud() {
       const m = hudModel();
       syncHudReadout(m);
-      const strip = portraitView.matches;
-      if (hudStrip.hidden === strip) hudStrip.hidden = !strip;
-      if (!strip) { drawHUD(ctx, m, 8, 8, 1); return; }
+      syncGrenadeButton(m.grenades);
+      // Always the overlay canvas, at device resolution: over the playfield's
+      // top left in landscape, above the playfield in portrait.
+      if (hudStrip.hidden) hudStrip.hidden = false;
+      if (!portraitView.matches) {
+        const box = hudStrip.getBoundingClientRect();
+        const field = canvas.getBoundingClientRect();
+        hudBandPx = field.height ? Math.ceil((box.bottom - field.top) * height / field.height) + 2 : CAMERA.hudPx;
+      } else hudBandPx = 0;
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(hudStrip.clientWidth * dpr));
       const h = Math.max(1, Math.round(w * HUD_H / HUD_W));
@@ -5422,10 +6586,10 @@
     let hudLast = null;
     function syncHudReadout(m) {
       const text = `Health ${m.health} percent. ${m.name}: ${m.mag} of ${m.magazine} in the magazine, ${m.reserve} in reserve` +
-        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('/', ' of ')}.`;
+        `${m.reloading ? `, reloading ${Math.round(m.progress * 100)} percent` : ''}. ${m.grenades === 1 ? '1 grenade' : `${m.grenades} grenades`}. ${m.gold} gold. ${m.stage === 'QUICKPLAY' ? 'Quickplay' : m.stage.replace('STAGE ', 'Stage ').replace('WAVE ', 'FIREFIGHT wave ').replace('/', ' of ')}.`;
       if (hudReadout.textContent !== text) hudReadout.textContent = text;
       const prev = hudLast;
-      hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus };
+      hudLast = { key: m.key, status: m.status, reloading: m.reloading, dry: m.dry, low: m.healthStatus, grenades: m.grenades };
       if (!prev) return;
       let say = '';
       if (prev.key !== m.key) say = `${m.name}: ${m.mag} in the magazine, ${m.reserve} in reserve.`;
@@ -5434,9 +6598,11 @@
       else if (m.status !== prev.status && m.status === 'empty' && !m.reloading) say = 'Magazine empty. Reload.';
       else if (m.status !== prev.status && m.status === 'low') say = `Low ammo: ${m.mag} left.`;
       else if (m.healthStatus !== prev.low && m.healthStatus === 'low') say = `Health low: ${m.health} percent.`;
+      else if (m.grenades === 0 && prev.grenades > 0) say = 'Last grenade thrown.';
       if (say) hudLive.textContent = hudLive.textContent === say ? `${say}​` : say;
     }
-    window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT };
+    window.commandoHud = { model: hudModel, readout: () => hudReadout.textContent, live: () => hudLive.textContent, font: FONT,
+      fonts: () => ({ smallest: HUD_TYPE.tag, name: HUD_TYPE.name, reserve: HUD_TYPE.reserve, numbers: 19 }) };
 
     // Native menu controls sit over the Canvas, sharing the game's keyboard
     // selection indices and shop actions with the touch controls.
@@ -5555,7 +6721,9 @@
       // separate cyan-outlined run that never touches campaign progress.
       addMenuRow(actions, 'Continue', STAGES.length, true).classList.add('action-campaign');
       addMenuRow(actions, 'Quickplay', STAGES.length + 1, true).classList.add('action-quickplay');
-      addMenuRow(actions, 'Back', STAGES.length + 2, false).classList.add('action-back');
+      // FIREFIGHT: wave survival on a seeded arena, open once a destination's campaign stage is cleared.
+      addMenuRow(actions, 'FIREFIGHT', STAGES.length + 2, true).classList.add('action-firefight');
+      addMenuRow(actions, 'Back', STAGES.length + 3, false).classList.add('action-back');
       const notice = element('p', 'map-notice');
       notice.setAttribute('role', 'status');
       side.append(brief, actions, notice);
@@ -5565,6 +6733,10 @@
     }
 
     function syncStarMap() {
+      // The picked waypoint (and the campaign's next stage) warm first, so
+      // a Quickplay or Continue usually finds its art already loaded.
+      if (campaign.unlocked.includes(STAGES[mapPick]?.id)) warmStageArt(STAGES[mapPick].id);
+      if (campaign.entry?.stage) warmStageArt(campaign.entry.stage);
       const statusText = { cleared: 'Cleared', available: 'Available', locked: 'Locked' };
       STAGES.forEach((stage, i) => {
         const { row, value } = menuRows[i];
@@ -5601,6 +6773,12 @@
       quick.name.textContent = `Quickplay · ${picked.name}`;
       quick.value.textContent = locked ? 'Locked' : 'Standalone loadout';
       quick.row.setAttribute('aria-disabled', String(locked));
+      const fire = menuRows[STAGES.length + 2];
+      const fireOpen = firefightOpen(picked.id);
+      const best = firefightBests.stages[picked.id];
+      fire.name.textContent = `FIREFIGHT · ${picked.name}`;
+      fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
+      fire.row.setAttribute('aria-disabled', String(!fireOpen));
       mapParts.notice.textContent = storageNotice;
     }
 
@@ -5641,7 +6819,7 @@
       if (menuLayer.hidden) return;
 
       const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : 'menu-panel'));
-      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete' }[endKind] || 'Game over';
+      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ff?.result === 'won' ? 'Arena held' : 'Overrun' }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
         start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', credits: 'Credits',
         gameover: endHeading
@@ -5652,7 +6830,7 @@
       // A short tactical label above each heading.
       const kicker = {
         menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', credits: 'Roll call',
-        gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete' }[endKind] || 'Mission report'
+        gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete', firefight: 'FIREFIGHT report' }[endKind] || 'Mission report'
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
       if (mode === 'start') {
@@ -5672,14 +6850,25 @@
           const group = element('section', 'shop-group');
           group.append(element('h3', '', title));
           const list = element('div', 'menu-options');
-          SHOP_ITEMS.slice(column * 4, (column + 1) * 4).forEach((item, i) => {
+          SHOP_ITEMS.filter(item => (item.type === 'weapon') === (column === 0)).forEach(item => {
             const weapon = WEAPONS[item.key];
-            const row = addMenuRow(list, weapon?.name || item.name, column * 4 + i, true);
+            const row = addMenuRow(list, weapon?.name || item.name, SHOP_ITEMS.indexOf(item), true);
             row.classList.add('shop-row');
             // Ammo shows its quantity as a chip beside the price.
             if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
             row.append(element('small', 'shop-stats', detail));
+            if (item.type === 'grenade') {
+              // Drawn, so it needs no icon art.
+              const icon = element('canvas', 'shop-icon');
+              icon.width = 64;
+              icon.height = 48;
+              icon.setAttribute('aria-hidden', 'true');
+              drawGrenadeGlyph(icon.getContext('2d'), 12, 2, 40, true, '#e3e8ed');
+              row.classList.add('has-icon');
+              row.append(icon);
+              return;
+            }
             weaponIconsReady.then(() => {
               if (!row.isConnected) return;
               const icon = element('canvas', 'shop-icon');
@@ -5738,11 +6927,21 @@
       const options = element('div', 'menu-options');
       const labels = {
         start: ['Star map', 'Settings', 'Credits'],
-        menu: ['Resume', 'Retry stage', 'Star map', 'Settings'],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', 'Star map', 'Settings'],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
         gameover: endOptions.map(([label]) => label)
       }[mode];
-      if (mode === 'gameover') {
+      if (mode === 'gameover' && endKind === 'firefight' && ff) {
+        const stage = STAGES[stageIndex];
+        const best = firefightBests.stages[ff.stage];
+        const lastWave = ff.waves[Math.min(ff.wave, FF.WAVE_COUNT - 1)];
+        panel.append(element('p', 'gameover-story', ff.result === 'won'
+          ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
+          : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}. The arena falls quiet without you.`));
+        panel.append(element('p', 'gameover-summary', `Waves cleared ${ff.cleared}/${FF.WAVE_COUNT} · Time ${clockText(ff.time)} · ${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`));
+        panel.append(element('p', 'gameover-summary', `Seed ${ff.seed} · Map v${ff.version}${ff.fallback ? ' · standby arena' : ''}`));
+        if (best) panel.append(element('p', 'gameover-summary', `${ff.newBest ? 'New best · ' : 'Best · '}${best.bestWaves}/${FF.WAVE_COUNT} waves${best.bestTime !== null ? ` · fastest clear ${clockText(best.bestTime)}` : ''} · campaign progress unchanged`));
+      } else if (mode === 'gameover') {
         const stage = STAGES[stageIndex];
         const next = STAGES[stageIndex + 1];
         const summary = {
@@ -5765,7 +6964,7 @@
       panel.append(options);
       if (mode === 'settings') addBackButton(panel, 'Back', 'system-button menu-back');
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Interact: E · Shop: P'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
     }
 
@@ -5801,12 +7000,14 @@
         SHOP_ITEMS.forEach((item, i) => {
           const owned = item.type === 'weapon' && player.ownedWeapons[item.key];
           const cost = item.cost ?? WEAPONS[item.key].cost;
-          const state = owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
-          const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : `${cost} G`);
+          const full = item.type === 'grenade' && player.grenades >= GRENADE_MAX;
+          const state = full ? 'full' : owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
+          const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : (state === 'full' ? 'Full' : `${cost} G`));
           const { row } = menuRows[i];
           row.dataset.state = state;
           menuRows[i].value.textContent = value;
           if (item.type === 'ammo') row.querySelector('.shop-stats').textContent = `In reserve ${player.reserveAmmo[item.ammoType]}`;
+          if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
         });
       }
       if (changed || moveFocus) {
@@ -5836,6 +7037,7 @@
         accumulator = 0;
       }
       if (gameState === 'cinematic' && film) updateFilm(now);
+      if (gameState === 'play' && !playStarted) { playStarted = true; document.dispatchEvent(new Event('commando-play')); }
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
         scene.left -= frameMs;
         if (scene.left <= 0) advanceScene();
@@ -5851,5 +7053,8 @@
     requestAnimationFrame(loop);
   }
   // Wait for DOM to be ready then initialize
-  window.addEventListener('load', init);
+  // The scripts sit at the end of the body, so the DOM is ready; images
+  // keep loading in the background (init used to wait for all of them).
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();

@@ -76,21 +76,29 @@
     </div>
 
     <div id="mobile-controls" class="touch-controls" role="group" aria-label="Touch controls" hidden>
-      <!-- Left stick: drag the ring to move, crouch or climb; press the centre to jump. -->
-      <button id="stick-move" class="stick stick-move" type="button" aria-label="Move stick. Drag to move, crouch or climb. Press the centre to jump.">
-        <span class="stick-knob"></span><span class="stick-label">Jump</span>
-      </button>
-      <!-- Right stick: press to fire, hold for automatic fire, drag up or down to aim. -->
-      <button id="stick-aim" class="stick stick-aim" type="button" aria-label="Fire stick. Press to fire, hold for automatic weapons, drag up to aim up or down to crouch-fire.">
-        <span class="stick-knob"></span><span class="stick-label">Fire</span>
-      </button>
+      <!-- Each stick: a ring you drag (pointer only) and a fixed centre button.
+           Left: the ring moves, crouches and climbs; the centre is Jump (a press
+           there can also drag into movement). Right: the ring aims high or low;
+           the centre is Fire (hold for automatics, drag to aim while firing). -->
+      <div id="stick-move" class="stick stick-move">
+        <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
+        <button class="stick-center" type="button" data-key="Space" aria-label="Jump">Jump</button>
+      </div>
+      <div id="stick-aim" class="stick stick-aim">
+        <div class="stick-ring" aria-hidden="true"><span class="ring-mark"></span></div>
+        <button class="stick-center" type="button" data-key="z" aria-label="Fire. Hold for automatic weapons; drag up or down to aim.">Fire</button>
+      </div>
+      <!-- A long Jump bar between the sticks; the same jump as the left centre. -->
+      <button id="jump-bar" class="jump-bar" type="button" data-key="Space" aria-label="Jump">Jump</button>
+      <!-- Grenade: one throw per press, with the stock shown. -->
+      <button id="grenade-btn" class="control-btn touch-slot-grenade grenade-btn" type="button" data-key="g" aria-label="Grenade, 2 left">Grenade <span class="grenade-count" aria-hidden="true">2</span></button>
       <div class="touch-buttons touch-left">
         <button class="control-btn" type="button" data-key="Escape" aria-label="Pause menu">Menu</button>
       </div>
       <div class="touch-buttons touch-right">
         <button class="control-btn" type="button" data-key="x">Reload</button>
         <button class="control-btn" type="button" data-key="p">Shop</button>
-        <button id="interact-btn" class="control-btn interact-btn" type="button" data-key="e" aria-label="Interact" hidden>Use</button>
+        <button id="interact-btn" class="control-btn interact-btn" type="button" data-key="e" aria-label="Use" hidden>Use</button>
       </div>
     </div>
   </main>
@@ -102,10 +110,8 @@
     </section>
   </div>
 
-  <script src="combat-audio.js"></script>
-  <script src="station-layout.js"></script>
-  <script src="story.js"></script>
-  <script src="index.js"></script>
+  <!-- The splash and intro are wired first, so a tap works before the game
+       scripts have downloaded; the game starts on the ready event. -->
   <script>
     (() => {
       const splash = document.getElementById('tap-to-start');
@@ -174,5 +180,11 @@
       });
     })();
   </script>
+  <script src="combat-audio.js"></script>
+  <script src="station-layout.js"></script>
+  <script src="missions.js"></script>
+  <script src="story.js"></script>
+  <script src="firefight.js"></script>
+  <script src="index.js"></script>
 </body>
 </html>
