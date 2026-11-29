@@ -223,15 +223,20 @@
     const data = STORY.STAGES[stageId];
     if (!data || !raw || typeof raw !== 'object') return null;
     const step = raw.step;
-    if (!Number.isInteger(step) || step < 1 || step >= data.steps.length || !data.steps[step - 1].checkpoint) return null;
+    // A checkpoint mark (a trigger's `checkpoint`) may stand within any step;
+    // otherwise the checkpoint follows a finished checkpoint step.
+    const mark = data.triggers.find(t => t.checkpoint && t.checkpoint === raw.at);
+    if (!Number.isInteger(step) || step < 0 || step >= data.steps.length) return null;
+    if (!mark && (step < 1 || !data.steps[step - 1].checkpoint)) return null;
     const loadout = sanitizeLoadout(raw.loadout);
-    if (!loadout || !(raw.at in data.anchors)) return null;
+    if (!loadout || !(mark || raw.at in data.anchors)) return null;
     const list = (value, allowed) => Array.isArray(value) ? [...new Set(value.filter(v => allowed.includes(v)))] : [];
     const done = list(raw.done, Object.keys(data.anchors));
     // Every anchor of the finished steps must be done.
     const needed = data.steps.slice(0, step).flatMap(s => s.anchors || []);
     if (!needed.every(id => done.includes(id))) return null;
     const fired = list(raw.fired, data.triggers.map(t => t.id));
+    if (mark && !fired.includes(mark.id)) return null;
     const elapsed = Number.isFinite(raw.elapsed) && raw.elapsed >= 0 ? Math.min(raw.elapsed, 3.6e7) : 0;
     // An authored checkpoint names its layout (mission@version); older
     // checkpoints have none and are checked against the current layout.
@@ -431,6 +436,20 @@
       cues: { Warn: 'ghostWarn', Attack: 'laserFire', Hurt: 'ghostHurt', Down: 'ghostDown' } }
   };
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
+  // Which enemies each stage may field, for every spawn path. Station and
+  // the ruins use the original four (the ruins with the returning elf
+  // rangers as guests); the jungle and CyberCity only their own pair, so a
+  // sheet still loading or failed never brings Station enemies there.
+  const ORIGINAL_ENEMIES = ['zombie', 'ghost', 'robot', 'alien'];
+  const STAGE_ENEMIES = {
+    station: ORIGINAL_ENEMIES,
+    jungle: ['jungle-dinosaur', 'jungle-dark-elf'],
+    cyber: ['cybercity-thug', 'cybercity-police'],
+    desert: [...ORIGINAL_ENEMIES, 'jungle-dark-elf']
+  };
+  function enemyEligible(stageId, type) {
+    return (STAGE_ENEMIES[stageId] || ORIGINAL_ENEMIES).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
+  }
   const expansionArt = {};
   const expansionManifestURL = new URL('assets/sprites/expansion-enemies/manifest.json', document.baseURI);
   const expansionEntries = fetch(expansionManifestURL).then(r => r.ok ? r.json() : null)
@@ -439,8 +458,17 @@
   const expansionRequested = {};
   // A stage's expansion enemies (its own and its guests). Until a sheet has
   // loaded, that stage fields the original four, as before.
+  // A sheet that failed (or has no manifest entry) is 'failed'; encounters
+  // then field the stage's other family instead of waiting for it.
+  const expansionFailed = {};
   function warmExpansionArt(stageId) {
-    return expansionEntries.then(list => Promise.allSettled(list.filter(([type]) =>
+    return expansionEntries.then(list => {
+      for (const type of Object.keys(EXPANSION)) {
+        const here = EXPANSION[type].stages.includes(stageId) || EXPANSION[type].guestStages?.includes(stageId);
+        if (here && !list.some(([t]) => t === type)) expansionFailed[type] = true;
+      }
+      return list;
+    }).then(list => Promise.allSettled(list.filter(([type]) =>
       EXPANSION[type].stages.includes(stageId) || EXPANSION[type].guestStages?.includes(stageId)).map(([type, entry]) => {
       if (expansionRequested[type]) return expansionRequested[type];
       const sheet = loadSpriteImage(new URL(entry.sheet, expansionManifestURL));
@@ -454,7 +482,7 @@
           triggerAt: at, triggerEnd: at + special[trigger].ms,
           total: special.reduce((sum, f) => sum + f.ms, 0)
         };
-      }, () => {}));
+      }, () => { expansionFailed[type] = true; }));
     })));
   }
   // Everything a stage draws beyond the shared atlases.
@@ -1995,7 +2023,7 @@
       setupStory(sessionEntry.checkpoint, withFilm);
       if (checkpointReset && story) {
         checkpointReset = false;
-        story.queue.unshift({ speaker: 'narration', text: 'The station’s layout changed since this save. Resuming from the docking collar.' });
+        story.queue.unshift({ speaker: 'narration', text: STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.' });
       }
       if (withFilm) openFilm(id, openStageOpening);
     }
@@ -2005,9 +2033,12 @@
       if (!layout.authored || !storyPlan) return true;
       if (cp.layout === `${layout.mission}@${layout.version}`) return true;
       const data = STORY.STAGES[STAGES[stageIndex].id];
-      const anchor = storyPlan.anchors[cp.at];
-      // Objective state: the anchor exists here and belongs to a finished step.
-      if (!anchor || !data.steps.slice(0, cp.step).some(st => (st.anchors || [st.anchor]).includes(cp.at))) return false;
+      const anchor = storyPlan.anchors[cp.at] || layout.anchors?.[cp.at];
+      // Objective state: the anchor exists here and belongs to a finished
+      // step, or it is a checkpoint mark whose trigger had fired.
+      const stepMark = data.steps.slice(0, cp.step).some(st => (st.anchors || [st.anchor]).includes(cp.at));
+      const triggerMark = data.triggers.some(t => t.checkpoint === cp.at && cp.fired.includes(t.id));
+      if (!anchor || !(stepMark || triggerMark)) return false;
       // Position: the anchor stands on a surface, clear of every solid and of the doors still shut at that point.
       const surface = window.SpaceStation.surfaceUnder(layout.surfaces, anchor.x, 32, anchor.y);
       const shut = storyPlan.doors.filter(d => !d.until.every(id => cp.done.includes(id))).map(d => d.solid);
@@ -2123,7 +2154,12 @@
         physicsWorld.width = worldWidth;
         obstacles = layout.solids;
         ladders = layout.ladders;
-        decorations = [];
+        // Floor props stay outdoors and well clear of cover, so they never read as solids.
+        decorations = stage.env ? placeDecorations(stage.env).filter(d => {
+          if (!d.floor) return true;
+          const room = roomAt(d.x + d.w / 2, d.y + d.h);
+          return room?.style === 'open' && !layout.solids.some(o => (o.role === 'cover' || o.role === 'block') && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60);
+        }).map(d => ({ ...d, dim: true })) : [];
         storyPlan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
         obstacles = [...layout.solids, ...storyPlan.doors.map(door => door.solid)];
         return;
@@ -2444,7 +2480,7 @@
           for (const id of [...(step.done?.lines || []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
         }
         for (const trigger of data.triggers) if (story.fired.has(trigger.id)) [...trigger.lines, ...(trigger.then || [])].forEach(id => story.heard.add(id));
-        const at = storyPlan.anchors[checkpoint.at];
+        const at = storyPlan.anchors[checkpoint.at] || layout.anchors?.[checkpoint.at];
         if (at) {
           player.x = at.x;
           player.y = at.y - player.height;
@@ -2494,7 +2530,7 @@
     }
 
     function storyExitOpen() {
-      return !story || story.data.steps[story.step]?.type === 'reach';
+      return !story || (story.data.steps[story.step]?.type === 'reach' && !roomSecured(layout.exit?.clearOf));
     }
 
     function anchorInRange(a) {
@@ -2510,11 +2546,30 @@
 
     // Anchors the player can use right now: the current step's unfinished
     // ones, plus optional extras such as the jungle recorder.
+    // `clearOf: room` (authored missions): the anchor stays locked out while
+    // that room's encounter for the current step is still under way.
+    function anchorSecured(id, step = story.data.steps[story.step]) {
+      return roomSecured(story.data.anchors[id].clearOf, step);
+    }
+    // The same rule for an authored exit (`clearOf` on the mission's exit).
+    function roomSecured(room, step = story?.data.steps[story.step]) {
+      if (!room || !layout.authored || !step) return false;
+      const def = layout.rooms.find(r => r.id === room);
+      // As with room locks, the lockout lifts after LOCK_MAX_MS from the
+      // first spawn, or when the player has nothing left to fight with.
+      if (playerOutOfAmmo()) return false;
+      return (def?.encounters || []).some((set, i) => {
+        const st = set.steps.includes(step.id) && encounterState[`${room}#${i}`];
+        if (st?.startedAt != null && elapsedTime - st.startedAt > LOCK_MAX_MS) return false;
+        return st && (st.left > 0 || enemies.some(e => e.encounter === `${room}#${i}`));
+      });
+    }
+
     function activeAnchors() {
       const step = story.data.steps[story.step];
       // An anchor with `after` waits until that line has played (or was
       // already behind a checkpoint).
-      const ready = id => !story.data.anchors[id].after || story.heard.has(story.data.anchors[id].after);
+      const ready = id => (!story.data.anchors[id].after || story.heard.has(story.data.anchors[id].after)) && !anchorSecured(id, step);
       const ids = step?.type === 'interact' ? step.anchors.filter(id => !story.done.has(id) && ready(id)) : [];
       for (const [id, a] of Object.entries(story.data.anchors)) {
         if (a.optional && !story.done.has(id) && storyPlan.anchors[id]) ids.push(id);
@@ -2528,6 +2583,8 @@
         if (story.fired.has(trigger.id)) continue;
         let fire, staleX = null;
         const zone = trigger.zone && layout.zones?.[trigger.zone];
+        // Zone-only triggers (checkpoint marks) exist only on an authored mission.
+        if (trigger.authored && !zone) continue;
         if (zone) {
           // Authored: the player's centre inside the named zone.
           const cx = player.x + player.width / 2, cy = player.y + player.height / 2;
@@ -2544,9 +2601,18 @@
           story.fired.add(trigger.id);
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
+          // A checkpoint mark: saved at a mission anchor on the way between
+          // objectives, unless a later checkpoint already stands.
+          if (trigger.checkpoint && layout.anchors?.[trigger.checkpoint] && !(sessionEntry?.checkpoint?.step > story.step)) saveCheckpoint(trigger.checkpoint);
         }
       }
       story.near = activeAnchors().find(id => anchorInRange(storyPlan.anchors[id])) || null;
+      // At a locked-out anchor: say why, now and then.
+      const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
+      if (lockedOut && elapsedTime - (story.securedHintAt ?? -Infinity) > 5000) {
+        story.securedHintAt = elapsedTime;
+        announce(data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.');
+      }
       if (story.near && story.announcedNear !== story.near) announce(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
       if (interactTap && story.near) {
@@ -2634,16 +2700,18 @@
     // An exit that isn't open yet holds the player back and says why.
     function blockExit() {
       if (layout.exit) {
-        // An authored exit (the shuttle hatch) holds the player just outside it.
-        player.x = Math.max(player.x, layout.exit.x1 - player.width / 2 + 2);
-        player.vx = Math.max(0, player.vx);
+        // An authored exit holds the player just outside it, on the side they came from.
+        const left = (layout.exit.x0 + layout.exit.x1) / 2 < worldWidth / 2;
+        if (left) { player.x = Math.max(player.x, layout.exit.x1 - player.width / 2 + 2); player.vx = Math.max(0, player.vx); }
+        else { player.x = Math.min(player.x, layout.exit.x0 - player.width / 2 - 2); player.vx = Math.min(0, player.vx); }
       } else {
         player.x = Math.min(player.x, worldWidth - EXIT_WIDTH - player.width - 2);
         player.vx = Math.min(0, player.vx);
       }
       if (elapsedTime - story.exitHintAt > 4500) {
         story.exitHintAt = elapsedTime;
-        story.queue.unshift({ speaker: 'narration', text: story.data.exitLocked });
+        const reach = story.data.steps[story.step]?.type === 'reach';
+        story.queue.unshift({ speaker: 'narration', text: reach && layout.exit?.clearHint ? layout.exit.clearHint : story.data.exitLocked });
       }
     }
 
@@ -2923,15 +2991,30 @@
       if (!story) return;
       const reduced = effectsReduced();
       const now = performance.now();
-      for (const door of [...story.closedDoors, ...(story.locks || [])]) {
+      for (const door of story.closedDoors) {
         const s = door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         ctx.fillStyle = '#18212d';
         ctx.fillRect(s.x, s.y, s.width, s.height);
         ctx.fillStyle = 'rgba(244,195,123,0.55)';
         for (let y = s.y + 10; y < s.y + s.height; y += 30) ctx.fillRect(s.x + 2, y, s.width - 4, 6);
+        // Status lights at each deck the door spans.
         ctx.fillStyle = '#ff9f86';
-        for (const deck of DECK_Y) ctx.fillRect(s.x + s.width / 2 - 2, deck - 52, 4, 4);
+        for (const deck of [...DECK_Y, 108]) if (deck - 52 >= s.y && deck <= s.y + s.height + 1) ctx.fillRect(s.x + s.width / 2 - 2, deck - 52, 4, 4);
+      }
+      // Encounter locks read differently from story doors: a red energy
+      // barrier between two posts that fades out when the fight is over.
+      for (const door of story.locks || []) {
+        const s = door.solid;
+        if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
+        const pulse = effectsReduced() ? 0.6 : 0.5 + 0.25 * Math.sin(performance.now() / 180);
+        ctx.fillStyle = `rgba(255,96,76,${0.22 + pulse * 0.25})`;
+        ctx.fillRect(s.x + 3, s.y, s.width - 6, s.height);
+        ctx.fillStyle = `rgba(255,170,150,${0.5 + pulse * 0.4})`;
+        for (let y = s.y + 6; y < s.y + s.height; y += 14) ctx.fillRect(s.x + 3, y, s.width - 6, 2);
+        ctx.fillStyle = '#2a1416';
+        ctx.fillRect(s.x, s.y, 3, s.height);
+        ctx.fillRect(s.x + s.width - 3, s.y, 3, s.height);
       }
       const step = story.data.steps[story.step];
       const active = new Set(activeAnchors());
@@ -3186,28 +3269,34 @@
         robot: 0.17 + progress * 0.18,
         alien: 0.11 + progress * 0.17
       };
-      const teach = !opts && openingEnemyPending && elapsedTime < 4000 && player.x < 464;
-      // CyberCity and Jungle Planet field their own pair once its art has
-      // loaded; the ramp shifts from the melee to the ranged member like the
-      // original roster. Station and Desert Temple Ruins keep the original four.
+      // Every spawn (the opening walk-in, authored encounters and the
+      // supplemental spawner) draws from the stage's allowlist, and an
+      // expansion enemy only once its sheet has loaded.
       const stageId = STAGES[stageIndex].id;
-      const local = Object.keys(EXPANSION).filter(t => EXPANSION[t].stages.includes(stageId) && expansionArt[t]);
+      const allowed = STAGE_ENEMIES[stageId] || ORIGINAL_ENEMIES;
+      if (opts?.type && !enemyEligible(stageId, opts.type)) return false;
+      const ready = allowed.filter(t => enemyEligible(stageId, t));
+      if (!ready.length) return false;
+      const openingType = ready.includes('zombie') ? 'zombie' : ready.find(t => ['dash', 'pounce'].includes(EXPANSION[t]?.kind));
+      const teach = !opts && openingEnemyPending && elapsedTime < 4000 && player.x < 464 && Boolean(openingType);
+      // CyberCity and Jungle Planet field their own pair; the ramp shifts
+      // from the melee to the ranged member like the original roster. If one
+      // sheet failed, the other member fields alone. Station and Desert
+      // Temple Ruins keep the original four.
+      const local = ready.filter(t => EXPANSION[t]?.stages.includes(stageId));
       const melee = local.find(t => ['dash', 'pounce'].includes(EXPANSION[t].kind));
       const shooter = local.find(t => ['projectile', 'laser'].includes(EXPANSION[t].kind));
       // Guests (the returning elf rangers at the ruins) join that stage's
       // original roster with a small weight that grows with the ramp.
-      const guests = Object.keys(EXPANSION).filter(t => EXPANSION[t].guestStages?.includes(stageId) && expansionArt[t])
+      const guests = ready.filter(t => EXPANSION[t]?.guestStages?.includes(stageId))
         .map(t => ({ item: t, weight: EXPANSION[t].guestWeight[0] + progress * EXPANSION[t].guestWeight[1] }));
-      const type = opts?.type || (teach ? 'zombie' : (melee && shooter ? weightedChoice([
-        { item: melee, weight: 0.6 - progress * 0.2 },
-        { item: shooter, weight: 0.4 + progress * 0.2 }
-      ]) : weightedChoice([
-        { item: 'zombie', weight: typeWeights.zombie },
-        { item: 'ghost', weight: typeWeights.ghost },
-        { item: 'robot', weight: typeWeights.robot },
-        { item: 'alien', weight: typeWeights.alien },
-        ...guests
-      ]))) || 'zombie';
+      const originals = ORIGINAL_ENEMIES.filter(t => ready.includes(t)).map(t => ({ item: t, weight: typeWeights[t] }));
+      const type = opts?.type || (teach ? openingType : (originals.length ? weightedChoice([...originals, ...guests])
+        : (melee && shooter ? weightedChoice([
+          { item: melee, weight: 0.6 - progress * 0.2 },
+          { item: shooter, weight: 0.4 + progress * 0.2 }
+        ]) : (melee || shooter))));
+      if (!type) return false;
       const spawnDir = Math.random() < 0.65 ? 1 : -1;
       // Distances keep the gap beyond the view edge the zoom-1.40 camera had,
       // so enemies arrive on screen as quickly at any zoom.
@@ -3406,8 +3495,12 @@
       const roster = window.SpaceMissions[layout.mission].roster;
       const rate = story.data.steps[story.step]?.spawnRate || 1;
       const maxEnemies = SETTINGS.difficulty === 'easy' ? 6 : (SETTINGS.difficulty === 'hard' ? 10 : 8);
+      const stageId = STAGES[stageIndex].id;
       (room.encounters || []).forEach((set, i) => {
         if (!set.steps.includes(stepId)) return;
+        // `after`: held until that story trigger has fired (the elves' first
+        // appearance waits for their confrontation).
+        if (set.after && !story.fired.has(set.after)) return;
         const key = `${room.id}#${i}`;
         const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0 };
         st.next -= dt * rate;
@@ -3417,12 +3510,23 @@
         if (st.stalled > 6000) { st.left--; st.stalled = 0; return; }
         const alive = enemies.filter(e => e.encounter === key).length;
         if (alive >= set.cap || enemies.length >= maxEnemies) { st.next = 300; return; }
-        const pick = weightedChoice(Object.entries(set.roster).map(([id, weight]) => ({ item: roster[id]?.base || 'zombie', weight })));
+        // The room's allowlist (roster ids) narrows the stage's; a family
+        // whose sheet failed to load drops out, and the rest of the roster
+        // stands in. With nobody eligible the budget is spent quietly, so a
+        // locked room still opens.
+        const allow = id => roster[id] && (!room.enemies || room.enemies.includes(id)) && enemyEligible(stageId, roster[id].base);
+        const options = Object.entries(set.roster).filter(([id]) => allow(id));
+        if (!options.length) {
+          const loading = Object.keys(set.roster).some(id => roster[id] && EXPANSION[roster[id].base] && !expansionArt[roster[id].base] && !expansionFailed[roster[id].base]);
+          if (loading) { st.next = 400; return; }
+          st.left = 0; st.reduced = true; return;
+        }
+        const pick = weightedChoice(options.map(([id, weight]) => ({ item: roster[id].base, weight })));
         const points = layout.encounters.filter(p => p.room === room.id && set.entries.some(([x, y]) => x === p.x && y === p.y));
         const before = enemies.length;
         // The weighted pick first; if no entry suits it (a walker with no
         // route to the player's catwalk, say), the rest of the roster.
-        const types = [pick, ...new Set(Object.keys(set.roster).map(id => roster[id]?.base || 'zombie'))].filter((t, j, all) => all.indexOf(t) === j);
+        const types = [pick, ...options.map(([id]) => roster[id].base)].filter((t, j, all) => all.indexOf(t) === j);
         if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
           const e = enemies.at(-1);
           e.encounter = key;
@@ -3432,6 +3536,7 @@
           playEnemyCue(e, 'Warn');
           st.left--;
           st.spawned++;
+          st.startedAt ??= elapsedTime;
           st.next = set.every * (0.85 + Math.random() * 0.3);
           st.stalled = 0;
         } else { st.next = 350; st.stalled += 350; }
@@ -3485,7 +3590,7 @@
         const held = story.locks.some(l => l.id === conn.id);
         if (!held && rectIntersect(player, solid)) continue;
         if (ls.state === 'idle') { ls.state = 'held'; ls.since = elapsedTime; }
-        want.push({ id: conn.id, label: 'Sector lockdown', solid });
+        want.push({ id: conn.id, label: conn.lock.label || 'Sector lockdown', solid, lock: true });
       }
       const before = story.locks.map(l => l.id).join();
       if (before === want.map(l => l.id).join()) return;
@@ -5291,8 +5396,11 @@
       ctx.fillStyle = art.tint;
       ctx.fillRect(view.x - WORLD_OVERSCAN, groundY, viewWidth + WORLD_OVERSCAN * 2, deckDepth + WORLD_OVERSCAN);
       drawEnvBand(env, art.deck, floor, view);
+      // Walls and blocks (stone ledges, cabinet stacks) tile the wall art.
       for (const ob of layout.solids) {
-        if (ob.role !== 'wall' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        if ((ob.role !== 'wall' && ob.role !== 'block') || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        // A long block (a tunnel's roof walkway) reads as a deck, not a stack of tiles.
+        if (ob.role === 'block' && ob.width > ob.height * 3) { drawEnvBand(env, art.deck, ob, view); continue; }
         const src = envSource(env, art.wall);
         if (!src) continue;
         const tileH = src.sh * ob.width / src.sw;
@@ -5321,7 +5429,7 @@
         ctx.restore();
       }
       for (const ob of layout.solids) {
-        if (ob.role === 'wall' || ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height, 24)) continue;
+        if (ob.role === 'wall' || ob.role === 'block' || ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height, 24)) continue;
         if (ob.role === 'cover') {
           const def = art.cover[ob.type] || art.cover.crate;
           const src = envSource(env, def);
@@ -5337,7 +5445,7 @@
         if (!onScreen(view, d.x, d.y, d.w, d.h)) continue;
         const src = envSource(env, d.decor);
         if (!src) continue;
-        ctx.globalAlpha = d.floor ? 0.72 : 0.9;
+        ctx.globalAlpha = d.floor ? (d.dim ? 0.55 : 0.72) : 0.9;
         drawEnvImage(src, d.x, d.y, d.w, d.h, d.flip);
         ctx.globalAlpha = 1;
       }
@@ -5369,11 +5477,20 @@
     // Authored rooms: a back wall over the parallax (open where a room has
     // glass), panel seams and bulkhead posts, then each room's shade, so the
     // interior reads as enclosed while actors stay bright on top.
-    const ROOM_WALL = { hangar: '#0c1522', deck: '#101925', duct: '#080d14', hold: '#0d1520', bay: '#0b1420', quarters: '#111924', gantry: '#0e1520', console: '#0d131d' };
+    // Outdoor rooms (style 'open': the jungle basin, a CyberCity street)
+    // keep the parallax behind them and draw only their shade.
+    const ROOM_WALL = {
+      hangar: '#0c1522', deck: '#101925', duct: '#080d14', hold: '#0d1520', bay: '#0b1420', quarters: '#111924', gantry: '#0e1520', console: '#0d131d',
+      annex: '#0b1610', relay: '#0a1513', alley: '#0c0b18', tunnel: '#07070e', impound: '#0d0f1d', berth: '#0b0e19'
+    };
     function drawInteriors(view) {
       for (const room of layout.rooms) {
         const w = room.x1 - room.x0, h = room.y1 - room.y0;
         if (!onScreen(view, room.x0, room.y0, w, h)) continue;
+        if (room.style === 'open') {
+          for (const [sx, sy, sw, sh, a] of room.shade || []) { ctx.fillStyle = `rgba(3,6,11,${a})`; ctx.fillRect(sx, sy, sw, sh); }
+          continue;
+        }
         const glass = room.glass || [];
         ctx.save();
         // Cut the glass out of the back wall so space shows through.
@@ -5416,9 +5533,19 @@
     function drawForeground(view) {
       const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
       for (const room of layout.rooms) {
-        for (const [fx, fy, fw, fh] of room.foreground || []) {
+        for (const [fx, fy, fw, fh, sprite] of room.foreground || []) {
           if (!onScreen(view, fx, fy, fw, fh)) continue;
           const covers = rectIntersect(body, { x: fx, y: fy, width: fw, height: fh });
+          // A named sprite from the stage's objects atlas (hanging vines,
+          // cables); without it, a plain strut.
+          const env = STAGES[stageIndex].env;
+          const src = sprite && env && envArt[env]?.objects ? envSource(env, { sprite, box: [0, 0, envArt[env].rects[sprite]?.[2] || 1, envArt[env].rects[sprite]?.[3] || 1] }) : null;
+          if (src) {
+            ctx.globalAlpha = covers ? 0.3 : 0.95;
+            drawEnvImage(src, fx, fy, fw, fh, false);
+            ctx.globalAlpha = 1;
+            continue;
+          }
           ctx.globalAlpha = covers ? 0.28 : 0.92;
           ctx.fillStyle = '#16202c';
           ctx.fillRect(fx, fy, fw, fh);
@@ -5433,27 +5560,30 @@
 
     // The stage exit: a lit gate at the right end of the final upper deck.
     function drawExitGate(view) {
-      if (layout.exit) { drawShuttleHatch(view); return; }
-      const goal = layout.goal;
-      const x = worldWidth - EXIT_WIDTH;
-      const top = goal.y - 58;
-      if (!onScreen(view, x, top, EXIT_WIDTH, 58)) return;
+      if (layout.exit?.style === 'hatch') { drawShuttleHatch(view); return; }
+      // A lit gate: at the right end of the final upper deck, or an
+      // authored exit's span (the hauler's ramp, the courier berth).
+      const x = layout.exit ? layout.exit.x0 : worldWidth - EXIT_WIDTH;
+      const x1 = layout.exit ? layout.exit.x1 : worldWidth;
+      const w = x1 - x;
+      const top = (layout.exit ? layout.exit.y : layout.goal.y) - 58;
+      if (!onScreen(view, x, top, w, 58)) return;
       const pulse = 0.55 + Math.sin(performance.now() / 260) * 0.15;
-      const glow = ctx.createLinearGradient(x, 0, worldWidth, 0);
+      const glow = ctx.createLinearGradient(x, 0, x1, 0);
       glow.addColorStop(0, 'rgba(244,195,123,0)');
       glow.addColorStop(1, `rgba(244,195,123,${0.38 * pulse})`);
       ctx.fillStyle = glow;
-      ctx.fillRect(x, top, EXIT_WIDTH, 58);
+      ctx.fillRect(x, top, w, 58);
       ctx.fillStyle = '#2a2f3a';
       ctx.fillRect(x, top - 4, 4, 62);
-      ctx.fillRect(worldWidth - 6, top - 4, 6, 62);
-      ctx.fillRect(x, top - 6, EXIT_WIDTH, 5);
+      ctx.fillRect(x1 - 6, top - 4, 6, 62);
+      ctx.fillRect(x, top - 6, w, 5);
       ctx.fillStyle = `rgba(255,227,184,${0.75 + pulse * 0.25})`;
       ctx.font = font(700, 9, 'display');
       ctx.textAlign = 'center';
       const sealed = story && !storyExitOpen();
       if (sealed) ctx.fillStyle = '#ff9f86';
-      ctx.fillText(sealed ? 'SEALED' : (playMode === 'campaign' && stageIndex + 1 === STAGES.length ? 'EXTRACT' : 'EXIT'), x + EXIT_WIDTH / 2, top - 9);
+      ctx.fillText(sealed ? 'SEALED' : (layout.exit?.label || (playMode === 'campaign' && stageIndex + 1 === STAGES.length ? 'EXTRACT' : 'EXIT')), x + w / 2, top - 9);
       ctx.textAlign = 'left';
     }
 
@@ -5533,7 +5663,7 @@
       if (right > worldWidth - 51) drawTerrainTile('deckEnd', worldWidth - 51, groundY, 51, deckDepth);
 
       for (const ob of layout.solids) {
-        if (ob.role !== 'wall' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        if ((ob.role !== 'wall' && ob.role !== 'block') || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
         ctx.fillStyle = '#1a2738';
         ctx.fillRect(ob.x, ob.y, ob.width, ob.height);
         drawWall(ob);
@@ -5557,7 +5687,7 @@
         }
       }
       for (const obstacle of layout.solids) {
-        if (obstacle.role === 'wall' || obstacle.type === 'deck') continue;
+        if (obstacle.role === 'wall' || obstacle.role === 'block' || obstacle.type === 'deck') continue;
         if (!onScreen(view, obstacle.x, obstacle.y, obstacle.width, obstacle.height)) continue;
         const x = obstacle.x;
         ctx.fillStyle = TERRAIN_COLOR[obstacle.type] || TERRAIN_COLOR.platform;

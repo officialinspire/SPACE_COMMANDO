@@ -17,6 +17,23 @@
  *
  * `version` changes whenever the geometry, anchors or doors change in a way
  * that could invalidate a saved checkpoint position.
+ *
+ * Per room, beyond the geometry:
+ *   enemies     the room's allowlist (roster ids). Encounters draw only from
+ *               it, and only families on the stage's allowlist in index.js
+ *               (STAGE_ENEMIES) whose sheets have loaded. If one family's
+ *               sheet fails, the rest of the set stands in; a set left with
+ *               nobody is spent quietly, so its lock never holds.
+ *   encounters  { steps, budget, cap, every, roster, entries, after? }.
+ *               `after` holds a set until that story trigger has fired.
+ *   anchors     story anchors and checkpoint marks (named by a trigger's
+ *               `checkpoint` in story.js).
+ *   foreground  [x, y, w, h, sprite?]: a sprite from the stage's objects
+ *               atlas (hanging vines, neon), faded where it covers the player.
+ * Connectors may carry `lock: { room, steps, label? }`. The exit may carry
+ * `clearOf: room` (held while that room's encounter runs). `branches` name
+ * each fork's routes (`closes`: the other route's entrance; `via`: points
+ * the playthrough bot follows). `pacing` is the design budget per segment.
  */
 (function (root) {
   'use strict';
@@ -36,9 +53,16 @@
     },
     start: { x: 300, y: L0 },
     // The emergency shuttle, docked in the collar the player arrives through.
-    exit: { x0: 30, x1: 190, y: L0, label: 'SHUTTLE' },
-    // Estimated active first-clear play on Normal, minutes (a design budget, not a measurement).
-    budget: { ingress: 3, investigation: 4, engineering: 5, extraction: 3 },
+    exit: { x0: 30, x1: 190, y: L0, label: 'SHUTTLE', style: 'hatch' },
+    // Estimated active first-clear play on Normal, minutes (a design budget,
+    // not a measurement). A segment starts when the player first enters one
+    // of its rooms, or when its story step begins.
+    pacing: [
+      { id: 'ingress', minutes: 3, from: { room: ['docking-collar'] } },
+      { id: 'investigation', minutes: 4, from: { room: ['bay-plenum', 'observation-bay'] } },
+      { id: 'engineering', minutes: 5, from: { room: ['engineering-entry'] } },
+      { id: 'extraction', minutes: 3, from: { step: 'escape' } }
+    ],
     rooms: [
       {
         id: 'docking-collar', label: 'Docking collar', style: 'hangar', bounds: [0, 248, 780, L0], floor: L0, ceiling: L2,
@@ -158,9 +182,10 @@
       }
     ],
     // The split: each route alone must reach the observation bay floor.
+    // `via`: points along the route (the playthrough bot follows them).
     branches: [
-      { id: 'service-crawlway', closes: ['quarantine-catwalk'], reach: [3560, L1], rejoin: 'observation-bay' },
-      { id: 'cargo-catwalk', closes: ['quarantine-crawlway'], reach: [3560, L1], rejoin: 'observation-bay' }
+      { id: 'service-crawlway', closes: ['quarantine-catwalk'], reach: [3560, L1], rejoin: 'observation-bay', via: [[2500, L0]] },
+      { id: 'cargo-catwalk', closes: ['quarantine-crawlway'], reach: [3560, L1], rejoin: 'observation-bay', via: [[2100, L1], [2700, L1]] }
     ],
     // The escape countdown starts at this anchor.
     escapeFrom: 'scuttle',
@@ -188,6 +213,260 @@
     ]
   };
 
-  root.SpaceMissions = { station };
+  // ------------------------------------------------------------ Jungle Planet
+  // Route shape: a long climb that dips into the facility and rises again.
+  // The ravine splits into a fast ground route (dinosaur fights on broad
+  // ground) and a slow canopy climb (vine ladders and ledge jumps, out of
+  // the dinosaurs' reach) that rejoin at the annex. Rhythm: open-field
+  // pounces, a quiet annex, then rangers sniping from stone ledges, the
+  // upload defense, and a climb under fire to the hauler. After the relay,
+  // the facility fence is the shortcut to the freight gantry; before it,
+  // the only way there is the long climb over the relay chamber's roof.
+  const jungle = {
+    id: 'jungle',
+    version: 1,
+    world: { width: 6600 },
+    roster: {
+      dinosaur: { base: 'jungle-dinosaur', label: 'Dinosaurs' },
+      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' }
+    },
+    start: { x: 150, y: L0 },
+    // The hauler's ramp holds until the gantry's last wave is down (with the room locks' safety timeout).
+    exit: { x0: 6440, x1: 6600, y: L2, label: 'HAULER', clearOf: 'freight-gantry', clearHint: 'The hauler won’t lower its ramp under fire. Clear the gantry.' },
+    pacing: [
+      { id: 'landing', minutes: 3, from: { room: ['crash-basin'] } },
+      { id: 'traversal', minutes: 4, from: { room: ['ravine-floor', 'canopy'] } },
+      { id: 'facility', minutes: 5, from: { room: ['research-annex', 'relay-perimeter'] } },
+      { id: 'extraction', minutes: 3, from: { step: 'hauler' } }
+    ],
+    rooms: [
+      {
+        // The crash site: broad, open ground for the first pounces, a wreck
+        // and a boulder ledge to get above them.
+        id: 'crash-basin', label: 'Crash basin', style: 'open', bounds: [0, L2, 1300, L0], floor: L0, ceiling: null,
+        enemies: ['dinosaur'],
+        // Boulders and the trunk are low cover the dinosaurs hop, so the basin
+        // and ravine stay one broad run; stone blocks stand only where rangers perch.
+        solids: [['barricade', 380, L0, 52, 26], ['shield', 960, L0, 84, 34], ['crate', 640, L0, 45, 22]],
+        supplies: [['ammo', 'pistol', 250, L0], ['health', 1100, L0, 15]],
+        zones: { mast: [260, 0, 620, L0] },
+        foreground: [[520, 300, 60, 120, 'hanging-vines']],
+        encounters: [
+          { steps: ['relay'], budget: 5, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+        ]
+      },
+      {
+        // The ground route: boulder ledges to hop and two dinosaur runs.
+        id: 'ravine-floor', label: 'Ravine floor', style: 'open', bounds: [1300, L1, 3000, L0], floor: L0, ceiling: null,
+        enemies: ['dinosaur'],
+        solids: [['shield', 1700, L0, 84, 34], ['barricade', 2010, L0, 52, 26], ['shield', 2350, L0, 84, 34]],
+        shade: [[1300, 402, 1700, 126, 0.16]],
+        foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
+        encounters: [
+          { steps: ['relay'], budget: 8, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
+        ]
+      },
+      {
+        // The canopy: vines and stone ledges over the ravine; no dinosaur
+        // reaches it, and its top ledge holds supplies.
+        id: 'canopy', label: 'Canopy', style: 'open', bounds: [1300, 0, 3000, L1], floor: L1, ceiling: null,
+        solids: [['catwalk', 1320, L1, 330], ['catwalk', 1760, L1, 260], ['catwalk', 1840, L2, 460], ['catwalk', 2420, L2, 280], ['catwalk', 2810, L2, 190]],
+        ladders: [[1380, L1, L0], [1960, L2, L1]],
+        supplies: [['ammo', 'rifle', 2500, L2], ['health', 2600, L2, 20]],
+        foreground: [[2200, 120, 80, 128, 'hanging-vines']]
+      },
+      {
+        // A quiet research annex; both routes rejoin here (ground door,
+        // roof hatch). The recorder is optional, on the mezzanine.
+        id: 'research-annex', label: 'Abandoned research annex', style: 'annex', bounds: [3000, L2, 4100, L0], floor: L0, ceiling: L2,
+        recovery: true,
+        solids: [['slab', 3000, L2, 1100], ['wall', 3000, 262, 438], ['wall', 4076, 262, 438], ['slab', 3600, L1, 476], ['crate', 3400, L0, 45, 22]],
+        ladders: [[3150, L2, L0], [3640, L1, L0]],
+        anchors: { recorder: [3950, L1], 'annex-door': [3060, L0] },
+        zones: { annex: [3024, 0, 3300, L0] },
+        supplies: [['ammo', 'pistol', 3500, L0], ['health', 3800, L0, 20], ['ammo', 'rifle', 3820, L1]],
+        glass: [[3300, 290, 260, 70]],
+        shade: [[3024, 402, 576, 126, 0.2]]
+      },
+      {
+        // The relay perimeter: the rangers' first appearance, from stone
+        // ledges, with boulders to break their line of sight.
+        id: 'relay-perimeter', label: 'Relay perimeter', style: 'open', bounds: [4100, 0, 5100, L0], floor: L0, ceiling: null,
+        enemies: ['ranger'],
+        solids: [['shield', 4380, L0, 74, 30], ['block', 4480, L0, 130, 48], ['shield', 4756, L0, 74, 30], ['block', 4830, L0, 130, 48],
+          ['catwalk', 4560, L1, 480], ['catwalk', 4900, L2, 200]],
+        ladders: [[4660, L1, L0], [4980, L2, L1]],
+        zones: { elves: [4110, 0, 4330, L0], 'relay-gate': [5060, 0, 5120, L0] },
+        foreground: [[4300, 300, 70, 120, 'hanging-vines']],
+        encounters: [
+          { steps: ['relay'], after: 'elves', budget: 8, cap: 2, every: 2800, roster: { ranger: 1 }, entries: [[4500, 480], [4860, 480], [4760, L1], [5020, L0]] }
+        ]
+      },
+      {
+        // The relay chamber: the upload defense. Dinosaurs on the floor,
+        // rangers on the corner ledges; the fence east is the shortcut.
+        id: 'relay-chamber', label: 'Relay chamber', style: 'relay', bounds: [5100, 262, 5920, L0], floor: L0, ceiling: L2,
+        enemies: ['dinosaur', 'ranger'],
+        solids: [['slab', 5100, L2, 820], ['wall', 5100, 262, 438], ['wall', 5896, 262, 438], ['block', 5180, L0, 110, 48], ['block', 5730, L0, 110, 48]],
+        anchors: { relay: [5480, L0] },
+        supplies: [['ammo', 'pistol', 5220, 480], ['health', 5780, 480, 15]],
+        glass: [[5300, 280, 420, 60]],
+        encounters: [
+          { steps: ['upload'], budget: 10, cap: 3, every: 2000, roster: { dinosaur: 1, ranger: 1 }, entries: [[5200, 480], [5760, 480], [5320, L0], [5660, L0]] }
+        ]
+      },
+      {
+        // The freight gantry: a climb to the hauler under ranger fire.
+        id: 'freight-gantry', label: 'Freight gantry', style: 'open', bounds: [5920, 0, 6600, L0], floor: L0, ceiling: null,
+        enemies: ['dinosaur', 'ranger'],
+        solids: [['catwalk', 5920, L2, 200], ['catwalk', 6000, L1, 380], ['slab', 6250, L2, 350], ['crate', 6150, L1, 45, 22], ['barricade', 6400, L0, 52, 26]],
+        ladders: [[6040, L1, L0], [6300, L2, L1]],
+        supplies: [['health', 6100, L0, 15]],
+        encounters: [
+          { steps: ['hauler'], budget: 9, cap: 3, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
+        ]
+      }
+    ],
+    branches: [
+      { id: 'ravine-floor', closes: ['canopy-roof'], reach: [3600, L0], rejoin: 'research-annex', via: [[1500, L0], [2150, L0], [2650, L0]] },
+      { id: 'canopy', closes: ['ravine-annex'], reach: [3600, L0], rejoin: 'research-annex', via: [[1500, L1], [2550, L2]] }
+    ],
+    connectors: [
+      // `lock`: as on the station, a room's way on seals while its encounter runs.
+      { id: 'basin-ravine', from: 'crash-basin', to: 'ravine-floor', kind: 'trail', at: [1300, 402, L0], lock: { room: 'crash-basin', steps: ['relay'], label: 'Root snare' } },
+      { id: 'basin-canopy', from: 'crash-basin', to: 'canopy', kind: 'ladder', at: [1380, L1, L0] },
+      { id: 'ravine-annex', from: 'ravine-floor', to: 'research-annex', kind: 'doorway', at: [3000, 438, L0], lock: { room: 'ravine-floor', steps: ['relay'], label: 'Annex shutter' } },
+      { id: 'canopy-roof', from: 'canopy', to: 'research-annex', kind: 'hatch', at: [2984, 0, L2], lock: { room: 'ravine-floor', steps: ['relay'], label: 'Annex shutter' } },
+      { id: 'annex-perimeter', from: 'research-annex', to: 'relay-perimeter', kind: 'doorway', at: [4076, 438, L0] },
+      { id: 'perimeter-chamber', from: 'relay-perimeter', to: 'relay-chamber', kind: 'doorway', at: [5100, 438, L0], lock: { room: 'relay-perimeter', steps: ['relay'], label: 'Perimeter gate' } },
+      { id: 'roof-gantry', from: 'relay-chamber', to: 'freight-gantry', kind: 'catwalk', at: [5920, 0, L2] },
+      // The facility fence: shut until the relay has power, then the freight shortcut.
+      { id: 'freight-fence', from: 'relay-chamber', to: 'freight-gantry', kind: 'shortcut', fromAnchor: 'relay', at: [5896, 438, L0] }
+    ]
+  };
+
+  // ---------------------------------------------------------------- CyberCity
+  // Route shape: a street that splits into a low, covered utility tunnel and
+  // an exposed roof walkway, then climbs inside the impound. The tunnel is
+  // tight cover and close thugs; the roof is long sight lines and police,
+  // but it returns the player onto a safe ledge high in the impound. After
+  // the terminal, the security chute is the shortcut down to the berth.
+  const cyber = {
+    id: 'cyber',
+    version: 1,
+    world: { width: 6600 },
+    roster: {
+      thug: { base: 'cybercity-thug', label: 'Toll thugs' },
+      police: { base: 'cybercity-police', label: 'Police' }
+    },
+    start: { x: 150, y: L0 },
+    exit: { x0: 6440, x1: 6600, y: L0, label: 'COURIER' },
+    pacing: [
+      { id: 'entry', minutes: 3, from: { room: ['scan-lane'] } },
+      { id: 'bypass', minutes: 4, from: { room: ['utility-tunnel', 'neon-roof'] } },
+      { id: 'impound', minutes: 5, from: { room: ['impound'] } },
+      { id: 'launch', minutes: 3, from: { step: 'courier' } }
+    ],
+    rooms: [
+      {
+        // The scan lane: a police checkpoint behind barricades.
+        id: 'scan-lane', label: 'Scan lane', style: 'open', bounds: [0, L2, 1250, L0], floor: L0, ceiling: null,
+        recovery: true,
+        enemies: ['police'],
+        solids: [['barricade', 780, L0, 64, 26], ['crate', 1000, L0, 41, 30]],
+        supplies: [['ammo', 'pistol', 260, L0]],
+        zones: { scan: [280, 0, 620, L0] },
+        foreground: [[560, 300, 70, 34, 'neon-fixture']],
+        encounters: [
+          { steps: ['terminal'], budget: 4, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+        ]
+      },
+      {
+        // The toll alley: an open floor so each thug's windup reads; the
+        // fork's two doorways east. It seals while the toll is collected.
+        id: 'toll-alley', label: 'Toll alley', style: 'alley', bounds: [1250, L2, 2324, L0], floor: L0, ceiling: L2,
+        enemies: ['thug'],
+        solids: [['slab', 1250, L2, 1074], ['wall', 1250, 262, 438], ['slab', 2050, L1, 250], ['wall', 2300, 262, 298], ['wall', 2300, 402, 438], ['crate', 1320, L0, 41, 30]],
+        ladders: [[2120, L1, L0]],
+        zones: { toll: [1280, 262, 1520, L0], bypass: [2240, 0, 2400, L0] },
+        anchors: { fork: [2340, L0] },
+        shade: [[1274, 262, 1026, 266, 0.12]],
+        encounters: [
+          { steps: ['terminal'], budget: 6, cap: 2, every: 2800, roster: { thug: 1 }, entries: [[1750, L0], [1950, L0], [1550, L0]] }
+        ]
+      },
+      {
+        // The lower bypass: a low utility tunnel, close crates, thugs and a
+        // patrol at the far end.
+        id: 'utility-tunnel', label: 'Utility tunnel', style: 'tunnel', bounds: [2324, 454, 3800, L0], floor: L0, ceiling: 454,
+        enemies: ['thug', 'police'],
+        solids: [['block', 2324, 454, 1476, 66], ['crate', 2620, L0, 30, 22], ['crate', 3020, L0, 30, 22], ['barricade', 3380, L0, 54, 22]],
+        supplies: [['ammo', 'pistol', 2800, L0]],
+        shade: [[2324, 454, 1476, 74, 0.32]],
+        encounters: [
+          { steps: ['terminal'], budget: 8, cap: 2, every: 2700, roster: { thug: 2, police: 1 }, entries: [[2900, L0], [3250, L0], [3650, L0]] }
+        ]
+      },
+      {
+        // The upper bypass: the tunnel's roof walkway, exposed, with a
+        // neon sign to climb over; it ends on a safe ledge inside the impound.
+        id: 'neon-roof', label: 'Neon roof', style: 'open', bounds: [2324, 0, 3800, L1], floor: L1, ceiling: null,
+        enemies: ['police'],
+        solids: [['wall', 3000, 258, L1], ['catwalk', 2860, L2, 360], ['catwalk', 3300, L2, 240]],
+        ladders: [[2920, L2, L1], [3140, L2, L1]],
+        supplies: [['ammo', 'rifle', 3400, L2], ['health', 3480, L2, 20]],
+        foreground: [[2700, 340, 80, 38, 'neon-fixture'], [3500, 330, 80, 40, 'cables-and-pipes']],
+        encounters: [
+          { steps: ['terminal'], budget: 7, cap: 2, every: 3000, roster: { police: 1 }, entries: [[2700, L1], [3060, L2], [3600, L1]] }
+        ]
+      },
+      {
+        // The impound security room: a climb to the terminal past police on
+        // the platforms. The gate east opens with the terminal; so does the
+        // security chute from the terminal deck down to the berth.
+        id: 'impound', label: 'Impound security', style: 'impound', bounds: [3800, 0, 5300, L0], floor: L0, ceiling: null,
+        enemies: ['police', 'thug'],
+        solids: [['slab', 3800, L1, 140], ['shield', 3900, L1, 40, 40], ['slab', 4000, L1, 480], ['slab', 4400, L2, 876],
+          ['wall', 5276, 0, 158], ['wall', 5276, L2, 438], ['crate', 4300, L0, 41, 30], ['crate', 4700, L0, 41, 30], ['shield', 4600, L2, 40, 40]],
+        ladders: [[3830, L1, L0], [4040, L1, L0], [4440, L2, L1]],
+        anchors: { terminal: [4950, L2], 'impound-door': [3860, L0] },
+        zones: { lockdown: [3810, 0, 4000, L0] },
+        supplies: [['health', 4100, L1, 20], ['ammo', 'pistol', 4500, L0]],
+        glass: [[4520, 40, 600, 120]],
+        encounters: [
+          { steps: ['terminal'], budget: 9, cap: 3, every: 2400, roster: { police: 2, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] },
+          // The response team, once the gate is open.
+          { steps: ['courier'], budget: 7, cap: 3, every: 2000, roster: { police: 1, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] }
+        ]
+      },
+      {
+        // The courier berth: the launch run past a last patrol.
+        id: 'courier-berth', label: 'Courier berth', style: 'open', bounds: [5300, 0, 6600, L0], floor: L0, ceiling: null,
+        enemies: ['police', 'thug'],
+        solids: [['catwalk', 5300, L2, 260], ['crate', 5800, L0, 41, 30], ['barricade', 6150, L0, 64, 26]],
+        foreground: [[6000, 300, 80, 38, 'neon-fixture']],
+        encounters: [
+          { steps: ['courier'], budget: 8, cap: 3, every: 2200, roster: { police: 1, thug: 1 }, entries: [[5700, L0], [6050, L0], [6350, L0], [5450, L2]] }
+        ]
+      }
+    ],
+    branches: [
+      { id: 'utility-tunnel', closes: ['alley-stair'], reach: [4150, L0], rejoin: 'impound', via: [[3100, L0]] },
+      { id: 'neon-roof', closes: ['alley-tunnel'], reach: [4150, L0], rejoin: 'impound', via: [[2600, L1], [3400, L2]] }
+    ],
+    connectors: [
+      { id: 'lane-alley', from: 'scan-lane', to: 'toll-alley', kind: 'doorway', at: [1250, 438, L0] },
+      { id: 'alley-tunnel', from: 'toll-alley', to: 'utility-tunnel', kind: 'doorway', at: [2300, 438, L0], lock: { room: 'toll-alley', steps: ['terminal'] } },
+      { id: 'alley-stair', from: 'toll-alley', to: 'neon-roof', kind: 'doorway', at: [2300, 298, L1], lock: { room: 'toll-alley', steps: ['terminal'] } },
+      { id: 'tunnel-impound', from: 'utility-tunnel', to: 'impound', kind: 'doorway', at: [3800, 454, L0], lock: { room: 'utility-tunnel', steps: ['terminal'], label: 'Tunnel shutter' } },
+      { id: 'roof-impound', from: 'neon-roof', to: 'impound', kind: 'ledge', at: [3800, 0, L1], lock: { room: 'neon-roof', steps: ['terminal'], label: 'Roof fence' } },
+      // After the terminal the impound locks down once more: both ways to the berth hold until the response team is down.
+      { id: 'impound-gate', from: 'impound', to: 'courier-berth', kind: 'doorway', at: [5276, 438, L0], lock: { room: 'impound', steps: ['courier'], label: 'Impound lockdown' } },
+      // The security chute: shut until the terminal, then the shortcut to the berth.
+      { id: 'terminal-chute', from: 'impound', to: 'courier-berth', kind: 'shortcut', fromAnchor: 'terminal', at: [5276, 158, L2], lock: { room: 'impound', steps: ['courier'], label: 'Impound lockdown' } }
+    ]
+  };
+
+  root.SpaceMissions = { station, jungle, cyber };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceMissions;
 })(typeof window !== 'undefined' ? window : globalThis);

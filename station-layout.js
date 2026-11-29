@@ -801,7 +801,8 @@
   function placeStory(layout, config, spec) {
     const c = { ...config, world: { width: config.worldWidth, groundY: config.deckY[0] } };
     const G = c.deckY[0];
-    const doors = (spec.doors || []).map(d => {
+    // Doors that exist only on an authored mission (`authored: true`) are skipped.
+    const doors = (spec.doors || []).filter(d => !d.authored).map(d => {
       const chunk = layout.chunks[d.chunk];
       return { ...d, solid: { type: 'door', role: 'door', x: chunk.x1 - 16, y: 0, width: 16, height: G, door: d.id } };
     });
@@ -897,7 +898,7 @@
   // physics, enemy navigation, projectiles and validation are shared:
   //
   //   solids   ['slab', x, y, w] · ['catwalk', x, y, w] · ['platform', x, y, w]
-  //            ['wall', x, top, bottom] · ['crate'|'shield'|'barricade', x, floorY, w, h]
+  //            ['wall', x, top, bottom] · ['crate'|'shield'|'barricade'|'block', x, floorY, w, h]
   //   ladders  [x, top, bottom]
   //   anchors  { storyAnchorId: [x, floorY] }         (x is the body's left edge)
   //   zones    { name: [x0, y0, x1, y1] }             (trigger areas)
@@ -914,7 +915,11 @@
     wall: ([x, top, bottom]) => wall(x, top, bottom),
     crate: ([x, y, w, h]) => cover('crate', x, y - h, w, h),
     shield: ([x, y, w, h]) => cover('shield', x, y - h, w, h),
-    barricade: ([x, y, w, h]) => cover('barricade', x, y - h, w, h)
+    barricade: ([x, y, w, h]) => cover('barricade', x, y - h, w, h),
+    // A structural block standing on a floor: a stone ledge, a utility
+    // cabinet stack. Unlike cover it splits the floor for enemy navigation,
+    // so its top is a region enemies can be placed on and drop from.
+    block: ([x, y, w, h]) => ({ type: 'block', role: 'block', x, y: y - h, width: w, height: h })
   };
 
   function compileMission(mission) {

@@ -246,6 +246,7 @@
       exitLocked: 'Shuttle locked. Recover the drive and arm the station first.',
       // The campaign plays the authored mission of this id.
       mission: 'station',
+      layoutChanged: 'The station’s layout changed since this save. Resuming from the docking collar.',
       clear: 'The shuttle clears the blast. Its damaged drive can only reach the nearest planet.',
       clearMusic: 'crash',
       clearSfx: [['station-blast', 0.5]]
@@ -255,8 +256,10 @@
         recorder: { kind: 'recorder', optional: true, chunks: [1], decks: [0], f: [0.3, 0.45, 0.6], prompt: 'Play the field recorder' },
         relay: { kind: 'switch', chunks: [4], decks: [2], f: [0.5, 0.35, 0.65, 0.25], prompt: 'Restore relay power', zone: 150 }
       },
+      // The fence is the freight shortcut on the authored mission: shut, the
+      // way to the gantry is the long climb over the facility roof.
       doors: [
-        { id: 'relay-fence', chunk: 4, until: ['relay'], label: 'Facility fence' }
+        { id: 'relay-fence', chunk: 4, connector: 'freight-fence', until: ['relay'], label: 'Facility fence' }
       ],
       steps: [
         { id: 'relay', type: 'interact', anchors: ['relay'], text: 'Reach the research facility and restore the relay’s power.',
@@ -269,20 +272,27 @@
         { id: 'hauler', type: 'reach', text: 'Board the CyberCity hauler before it lifts off.' }
       ],
       triggers: [
-        { id: 'mast', at: { chunk: 0, f: 0.3 }, until: { chunk: 3, f: 0.2 }, lines: ['jungle-mast', 'jungle-switch', 'jungle-why', 'jungle-nothing'] },
+        { id: 'mast', at: { chunk: 0, f: 0.3 }, until: { chunk: 3, f: 0.2 }, zone: 'mast', untilZone: 'annex', lines: ['jungle-mast', 'jungle-switch', 'jungle-why', 'jungle-nothing'] },
+        // Authored only: a checkpoint mark as the ravine routes rejoin at the annex.
+        { id: 'annex', authored: true, zone: 'annex', lines: [], checkpoint: 'annex-door' },
         // `lines` cut in; `then` follows as banter that expires at `until`.
-        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true }
+        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true }
       ],
       interactions: { recorder: { lines: ['recorder-log', 'recorder-still'] } },
       exitLocked: 'No hauler yet. Send the distress call first.',
+      mission: 'jungle',
+      layoutChanged: 'The landing zone changed since this save. Resuming from the crash basin.',
       clear: 'You ride out in the hauler’s cargo bay, under CyberCity’s scan line.'
     },
     cyber: {
       anchors: {
-        terminal: { kind: 'console', chunks: [4], decks: [2], f: [0.5, 0.35, 0.65, 0.25], prompt: 'Open the impound gate' }
+        // On the authored mission the terminal is locked out while impound security is still up.
+        terminal: { kind: 'console', chunks: [4], decks: [2], f: [0.5, 0.35, 0.65, 0.25], prompt: 'Open the impound gate', clearOf: 'impound', clearHint: 'Terminal locked out. Take down impound security.' }
       },
       doors: [
-        { id: 'impound', chunk: 4, until: ['terminal'], label: 'Impound gate' }
+        { id: 'impound', chunk: 4, connector: 'impound-gate', until: ['terminal'], label: 'Impound gate' },
+        // Authored only: the security chute from the terminal down to the berth.
+        { id: 'security-chute', authored: true, connector: 'terminal-chute', until: ['terminal'], label: 'Security chute' }
       ],
       steps: [
         { id: 'terminal', type: 'interact', anchors: ['terminal'], text: 'Climb to the impound control terminal.',
@@ -290,14 +300,16 @@
         { id: 'courier', type: 'reach', text: 'Reach the impounded courier and launch.', exitScene: 'escape' }
       ],
       triggers: [
-        { id: 'scan', at: { chunk: 0, f: 0.15 }, until: { chunk: 1, f: 0.15 }, lines: ['cyber-scan', 'cyber-smell'] },
+        { id: 'scan', at: { chunk: 0, f: 0.15 }, until: { chunk: 1, f: 0.15 }, zone: 'scan', untilZone: 'toll', lines: ['cyber-scan', 'cyber-smell'] },
         // The toll is a confrontation: it cuts in, and its banter ends at the shaft.
-        { id: 'toll', at: { chunk: 1, f: 0.15 }, until: { chunk: 2, f: 0 }, lines: ['cyber-toll'], then: ['cyber-rate', 'cyber-apology', 'cyber-long-way', 'cyber-teeth'], urgent: true },
-        // Past the toll: the route instruction, where it's needed.
-        { id: 'bypass', at: { chunk: 2, f: 0.05 }, lines: ['cyber-bypass'] },
-        { id: 'lockdown', at: { chunk: 3, f: 0.1 }, lines: ['cyber-lockdown'], duck: true, urgent: true }
+        { id: 'toll', at: { chunk: 1, f: 0.15 }, until: { chunk: 2, f: 0 }, zone: 'toll', untilZone: 'bypass', lines: ['cyber-toll'], then: ['cyber-rate', 'cyber-apology', 'cyber-long-way', 'cyber-teeth'], urgent: true },
+        // Past the toll: the route instruction, where it's needed (the fork, a checkpoint mark on the authored mission).
+        { id: 'bypass', at: { chunk: 2, f: 0.05 }, zone: 'bypass', lines: ['cyber-bypass'], checkpoint: 'fork' },
+        { id: 'lockdown', at: { chunk: 3, f: 0.1 }, zone: 'lockdown', lines: ['cyber-lockdown'], duck: true, urgent: true, checkpoint: 'impound-door' }
       ],
       exitLocked: 'The launch gate is sealed. Open the impound from the control terminal.',
+      mission: 'cyber',
+      layoutChanged: 'The district changed since this save. Resuming from the scan lane.',
       clear: 'Fleet decrypted coordinates from the drive. The courier diverts to a desert world.',
       // The launch cue carries on under the clear screen.
       clearMusic: 'escape'

@@ -72,8 +72,8 @@ const HELPERS = `
   window.tick = (n, key) => { for (let i = 0; i < n && gameState === 'play'; i++) { if (key) keyboardKeys.set(key, 1); updateGame(STEP_MS); } if (key) keyboardKeys.delete(key); return gameState; };
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
-  window.use = id => { tp(id); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); };
-  window.toExit = () => { const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
+  window.use = id => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS); tick(3); };
+  window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
   window.drive = () => { const seen = { timers: [], scenes: [], steps: [] }; let guard = 0;
     while (gameState === 'play' && guard++ < 40) {
@@ -243,6 +243,126 @@ const GROUPS = {
     await g.close();
   },
 
+  // ---------------------------------- the authored Jungle and CyberCity missions
+  async missions() {
+    const MH = `window.__frozen = true;
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.drain = () => { for (let i = 0; i < 60 * 90 && (story.caption || story.queue.length) && gameState === 'play'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); } };
+      window.shut = () => story.closedDoors.map(d => d.id);
+      window.blocks = id => { const d = storyPlan.doors.find(x => x.id === id); return obstacles.includes(d.solid); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.__die = () => { player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); return endKind + ':' + endOptions.map(o => o[0]).join('|'); };
+      window.__retryCp = () => { endSelection = 0; handleMenuInput({ key: 'Enter' }); if (scene) closeScene(true); return { step: story.step, x: Math.round(player.x), y: Math.round(player.y + player.height), fired: [...story.fired], gs: gameState }; };
+      1`;
+    for (const [label, opts] of [['desktop', {}], ['phone', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS); await g.ev(MH);
+      // ---- Jungle Planet
+      await g.ev(`campaignAt('jungle')`);
+      let s = await g.ev(`({ authored: layout.authored, mission: layout.mission, width: worldWidth, named: storyPlan.named, rooms: layout.rooms.length, shut: shut(), fence: blocks('relay-fence') })`);
+      check(`jungle ${label}: the campaign plays the authored mission (named anchors, 6600 wide); the facility fence starts shut and solid`, s.authored && s.mission === 'jungle' && s.named && s.width === 6600 && s.rooms >= 5 && s.shut.includes('relay-fence') && s.fence, JSON.stringify(s));
+      // The fork's far side: the canopy reaches the annex over its roof, and the mark saves a checkpoint.
+      await g.ev(`feet(400, 528); tick(3); drain(); quiet(); feet(3100, 248); tick(3); 1`);
+      s = await g.ev(`({ cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, step: sessionEntry.checkpoint && sessionEntry.checkpoint.step, saved: loadCampaign().entry?.checkpoint?.at })`);
+      check(`jungle ${label}: arriving over the annex roof (canopy route) saves the annex checkpoint`, s.cp === 'annex-door' && s.step === 0 && s.saved === 'annex-door', JSON.stringify(s));
+      await g.ev(`drain(); use('recorder'); drain(); feet(4200, 528); tick(3); drain(); quiet(); use('relay'); 1`);
+      s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), fence: blocks('relay-fence') })`);
+      check(`jungle ${label}: restoring the relay opens the facility fence (the freight shortcut)`, s.step === 'upload' && !s.shut.includes('relay-fence') && !s.fence, JSON.stringify(s));
+      // The upload: the reply is heard during the hold, before the hauler step.
+      s = await g.ev(`(() => { tp('relay'); let replyAt = null; for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'upload'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); if (replyAt === null && story.heard.has('relay-heard')) replyAt = story.hold / (story.data.steps[story.step].seconds * 1000); } drain(); return { step: story.data.steps[story.step].id, replyAt, heard: [...story.heard] }; })()`);
+      const at = id => s.heard.indexOf(id);
+      check(`jungle ${label}: order — mast, recorder, the elves, relay power, the reply during the upload, then the hauler`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-heard') && at('relay-heard') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler', JSON.stringify({ replyAt: s.replyAt, step: s.step, heard: s.heard }));
+      // The hauler holds its ramp while the gantry's wave is under way.
+      s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
+      check(`jungle ${label}: the hauler won't take the player while the gantry is under fire (and says why)`, s.gs === 'play' && s.x < 6440 && s.hint, JSON.stringify(s));
+      s = await g.ev(`(() => { quiet(); toExit(); tick(30); return { gs: gameState, end: endKind }; })()`);
+      check(`jungle ${label}: boarding the hauler clears the stage`, s.gs === 'gameover' && s.end === 'cleared', JSON.stringify(s));
+      // The fork's near side: the ground route's doorway; checkpoint, death, retry there.
+      await g.ev(`campaignAt('jungle'); feet(3040, 528); tick(3); 1`);
+      const opts1 = await g.ev(`__die()`); await wait(700);
+      s = await g.ev(`__retryCp()`);
+      check(`jungle ${label}: the ground route's annex doorway saves the same checkpoint; retry restores it (step, mark, position)`, opts1.startsWith('dead:Retry from checkpoint') && s.gs === 'play' && s.step === 0 && s.fired.includes('annex') && s.x === 3060 && s.y === 528, JSON.stringify({ opts1, ...s }));
+      // ---- CyberCity
+      await g.ev(`campaignAt('cyber')`);
+      s = await g.ev(`({ authored: layout.authored, width: worldWidth, shut: shut(), gate: blocks('impound'), chute: blocks('security-chute') })`);
+      check(`cyber ${label}: the campaign plays the authored mission; the impound gate and the security chute start shut and solid`, s.authored && s.width === 6600 && s.shut.includes('impound') && s.shut.includes('security-chute') && s.gate && s.chute, JSON.stringify(s));
+      // Scan, toll, then the fork from its upper side (the roof doorway), which saves a checkpoint.
+      await g.ev(`feet(400, 528); tick(3); drain(); feet(1350, 528); tick(3); drain(); quiet(); feet(2330, 388); tick(3); 1`);
+      s = await g.ev(`({ cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at })`);
+      check(`cyber ${label}: the bypass tip at the fork (roof side) saves a checkpoint`, s.cp === 'fork', JSON.stringify(s));
+      await g.ev(`drain(); feet(3880, 528); tick(3); drain(); 1`);
+      s = await g.ev(`({ cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at })`);
+      check(`cyber ${label}: entering the impound (lockdown) saves a checkpoint`, s.cp === 'impound-door', JSON.stringify(s));
+      // The terminal is locked out while impound security is up.
+      s = await g.ev(`(() => { encounterState['impound#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0 }; tp('terminal'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); return { step: story.step, near: story.near }; })()`);
+      check(`cyber ${label}: the terminal stays locked out while impound security is up`, s.step === 0 && s.near === null, JSON.stringify(s));
+      await g.ev(`quiet(); use('terminal'); drain(); 1`);
+      s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), gate: storyPlan.doors.find(d => d.id === 'impound').solid, heard: [...story.heard] })`);
+      const ca = id => s.heard.indexOf(id);
+      check(`cyber ${label}: order — scan, toll, bypass tip, lockdown, then the gate opens`, ca('cyber-scan') >= 0 && ca('cyber-scan') < ca('cyber-toll') && ca('cyber-toll') < ca('cyber-bypass') && ca('cyber-bypass') < ca('cyber-lockdown') && ca('cyber-lockdown') < ca('cyber-gate') && s.step === 'courier' && !s.shut.includes('impound') && !s.shut.includes('security-chute'), JSON.stringify(s.heard));
+      s = await g.ev(`(() => { quiet(); toExit(); tick(30); const sc = scene && scene.id; if (scene) closeScene(true); tick(5); return { sc, gs: gameState, end: endKind, desert: /desert/i.test(STORY.STAGES.cyber.clear) }; })()`);
+      check(`cyber ${label}: the courier launch plays its scene, clears the stage and diverts to the desert`, s.sc === 'escape' && s.gs === 'gameover' && s.end === 'cleared' && s.desert, JSON.stringify(s));
+      // The fork's lower side (the tunnel doorway): checkpoint, death, retry there.
+      await g.ev(`campaignAt('cyber'); feet(2330, 528); tick(3); 1`);
+      await g.ev(`__die()`); await wait(700);
+      s = await g.ev(`__retryCp()`);
+      check(`cyber ${label}: the tunnel side of the fork saves the same checkpoint; retry restores it`, s.gs === 'play' && s.step === 0 && s.fired.includes('bypass') && s.x === 2340 && s.y === 528, JSON.stringify(s));
+      check(`missions ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Checkpoint marks from saves; ranged cover; enemy eligibility.
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(MH);
+    const resume = (stage, cp) => g.ev(`(() => { campaign = { unlocked: ['station', 'jungle', 'cyber'], cleared: ['station', 'jungle'], entry: { stage: '${stage}', seed: 2024, loadout: { ...defaultLoadout(), gold: 321 }, elapsed: 0, checkpoint: ${cp} } }; saveCampaign(campaign);
+      continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+      return { step: story.step, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, gold: player.gold }; })()`);
+    const lo = `{ ...defaultLoadout(), gold: 654 }`;
+    let s = await resume('cyber', `{ step: 0, at: 'fork', done: [], fired: ['scan', 'toll', 'bypass'], loadout: ${lo}, elapsed: 0, layout: 'cyber@1' }`);
+    check('mission checkpoint: a saved mark mid-step (the fork) resumes there', s.step === 0 && s.cp === 'fork' && s.x === 2340 && s.gold === 654, JSON.stringify(s));
+    s = await resume('cyber', `{ step: 0, at: 'fork', done: [], fired: ['scan'], loadout: ${lo}, elapsed: 0 }`);
+    check('mission checkpoint: a mark whose trigger never fired is refused (the stage entry, with the saved loadout)', s.step === 0 && s.cp === null && s.x < 400, JSON.stringify(s));
+    s = await resume('jungle', `{ step: 0, at: 'annex-door', done: [], fired: ['mast', 'annex'], loadout: ${lo}, elapsed: 0, layout: 'jungle@0' }`);
+    check('mission checkpoint: an older-version mark that still fits is kept', s.step === 0 && s.cp === 'annex-door' && s.x === 3060, JSON.stringify(s));
+    // Ranged cover: with the crate between them a police officer never resolves a shot; without it, it does.
+    await g.page.waitForFunction(() => window.__ev(`!!expansionArt['cybercity-police'] && !!expansionArt['jungle-dark-elf']`), null, { timeout: 15000 }).catch(() => {});
+    const duel = (stage, type, px, ex, coverX, keep) => g.ev(`(() => { campaignAt('${stage}'); quiet(); layout.rooms.forEach(r => { r.encounters = []; }); for (const k of Object.keys(encounterState)) delete encounterState[k];
+      const cover = obstacles.find(o => o.role === 'cover' && o.x === ${coverX}); ${keep ? '' : 'layout.solids = layout.solids.filter(o => o !== cover); obstacles = obstacles.filter(o => o !== cover);'}
+      feet(${px}, 528); const region = layout.regions.find(r => Math.abs(r.y - 528) < 1 && r.x0 <= ${ex} && r.x1 >= ${ex} + 32);
+      if (!spawnEnemy({ type: '${type}', points: [{ x: ${ex}, y: 528, region: region.id, room: 'x' }] })) return { spawned: false };
+      const e = enemies.at(-1); e.spawnGrace = 0; e.shootTimer = 0; let fired = 0, hp0 = player.health; player.invulnTimer = 0;
+      for (let i = 0; i < 60 * 8; i++) { updateGame(STEP_MS); if (e.special && e.special.fired) { fired++; e.special = null; e.shootTimer = 0; } player.x = ${px}; player.health = 100; if (!enemies.includes(e)) break; }
+      return { spawned: true, fired, cover: !!cover, ex: Math.round(e.x) }; })()`);
+    for (const [stage, type, px, ex, coverX] of [['cyber', 'cybercity-police', 955, 1200, 1000], ['jungle', 'jungle-dark-elf', 870, 1200, 960]]) {
+      const behind = await duel(stage, type, px, ex, coverX, true);
+      const open = await duel(stage, type, px, ex, coverX, false);
+      check(`ranged cover (${type}): behind cover no shot resolves; in the open it does`, behind.spawned && behind.cover && behind.fired === 0 && open.spawned && open.fired > 0, JSON.stringify({ behind, open }));
+    }
+    // Eligibility with the sheets loaded: every spawn path fields only the stage's own pair.
+    s = await g.ev(`(() => { const out = {}; for (const id of ['jungle', 'cyber', 'station']) { campaign.unlocked = ['station','jungle','cyber','desert']; startQuickplay(id); const seen = new Set(); for (let k = 0; k < 40; k++) { enemies = []; openingEnemyPending = k === 0; if (spawnEnemy()) seen.add(enemies.at(-1).type); } out[id] = [...seen]; leaveStage(); } return out; })()`);
+    check('enemy eligibility: Quickplay spawns (opening included) stay on each stage\'s allowlist', s.jungle.length && s.jungle.every(t => ['jungle-dinosaur', 'jungle-dark-elf'].includes(t)) && s.cyber.length && s.cyber.every(t => ['cybercity-thug', 'cybercity-police'].includes(t)) && s.station.every(t => ['zombie', 'ghost', 'robot', 'alien'].includes(t)), JSON.stringify(s));
+    check('missions: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // Art failure: one family's sheet missing → the other stands in where the room allows; a room of only that family stays quiet and its lock never holds.
+    for (const [stage, missing, onlyRoom, onlyAt, mixedAt, mixedStep, other] of [
+      ['jungle', 'jungle-dinosaur', 'crash-basin', [600, 528], [5480, 528], 1, 'jungle-dark-elf'],
+      ['cyber', 'cybercity-thug', 'toll-alley', [1400, 528], [2700, 528], 0, 'cybercity-police']]) {
+      const g2 = await page({ films: false, block: [`**/expansion-enemies/${missing}.webp`] });
+      await g2.ev(HELPERS); await g2.ev(MH);
+      await g2.ev(`warmExpansionArt('${stage}'); 1`);
+      await g2.page.waitForFunction(([m, o]) => window.__ev(`!!expansionFailed['${m}'] && !!expansionArt['${o}']`), [missing, other], { timeout: 15000 }).catch(() => {});
+      const r = await g2.ev(`(() => { campaignAt('${stage}'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(${onlyAt[0]}, ${onlyAt[1]});
+        for (let i = 0; i < 60 * 8; i++) { player.health = 100; updateGame(STEP_MS); }
+        const only = { types: enemies.map(e => e.type), state: encounterState['${onlyRoom}#0'], lock: (encounterState['lock:${onlyRoom}:' + story.data.steps[story.step].id] || {}).state || 'none', locks: story.locks.length };
+        enemies = []; story.step = ${mixedStep}; ${mixedStep ? "story.timer = null; story.hold = 0;" : ''} feet(${mixedAt[0]}, ${mixedAt[1]}); const seen = new Set();
+        for (let i = 0; i < 60 * 12; i++) { player.health = 100; updateGame(STEP_MS); enemies.forEach(e => seen.add(e.type)); }
+        return { only, mixed: [...seen], gs: gameState }; })()`);
+      check(`art failure (${missing} sheet): the ${onlyRoom} encounter is reduced safely (no spawns, no lock); mixed rooms field ${other} instead`, r.gs === 'play' && !r.only.types.length && r.only.state && r.only.state.reduced && r.only.locks === 0 && r.mixed.length > 0 && r.mixed.every(t => t === other), JSON.stringify(r));
+      check(`art failure (${missing} sheet): no script errors`, !g2.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g2.errors.join(' | '));
+      await g2.close();
+    }
+  },
+
   // ------------------------------------------------------ story spot checks
   async story() {
     const g = await page({ films: false });
@@ -360,7 +480,8 @@ const GROUPS = {
       await t.up(2); await wait(60); s = await P();
       check(`${label}: lifting Jump keeps move and fire`, s.held === 'ArrowRight,z', s.held);
       // Centre-to-ring: Fire dragged up aims high while firing.
-      await g.ev(`__shots = []; 1`); await t.move(3, await t.at('#stick-aim', 0, -0.85)); await wait(250);
+      // (A round already in flight as the drag lands may still be level: count from just after.)
+      await t.move(3, await t.at('#stick-aim', 0, -0.85)); await wait(60); await g.ev(`__shots = []; 1`); await wait(250);
       const shots = await g.ev(`__shots.slice()`);
       check(`${label}: Fire dragged onto the ring aims high while firing`, shots.length >= 2 && shots.every(Boolean), JSON.stringify(shots));
       await t.up(3); await t.up(1); await wait(60);
@@ -406,7 +527,10 @@ const GROUPS = {
       ['station backdrop missing', ['**/assets/station/distant.webp'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); return 1; })()`).then(() => wait(1500)).then(() => g.ev(`({ gs: gameState, legacy: !!legacyBackground.image })`)), r => r.gs === 'play' && r.legacy],
       ['sprite manifest missing', ['**/assets/sprites/manifest.json'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); return { gs: gameState, atlases: Object.keys(atlases).length }; })()`), r => r.gs === 'play' && r.atlases === 0],
       ['sprite atlases missing', ['**/assets/sprites/*.webp'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); return { gs: gameState, atlases: Object.keys(atlases).length }; })()`), r => r.gs === 'play' && r.atlases === 0],
-      ['environment and expansion art missing', ['**/assets/environments/**', '**/assets/sprites/expansion-enemies/**'], g => g.ev(`(() => { campaign.unlocked = ['station','jungle']; startQuickplay('jungle'); for (let i = 0; i < 4; i++) spawnEnemy(); return { gs: gameState, kinds: enemies.map(e => e.type) }; })()`), r => r.gs === 'play' && r.kinds.every(k => ['zombie', 'ghost', 'robot', 'alien'].includes(k))],
+      // Without its own enemies' sheets the jungle fields nobody rather than Station enemies.
+      ['environment and expansion art missing', ['**/assets/environments/**', '**/assets/sprites/expansion-enemies/**'], g => g.ev(`(() => { campaign.unlocked = ['station','jungle']; startQuickplay('jungle'); for (let i = 0; i < 60; i++) updateGame(STEP_MS); for (let i = 0; i < 4; i++) spawnEnemy(); return { gs: gameState, kinds: enemies.map(e => e.type) }; })()`), r => r.gs === 'play' && r.kinds.length === 0],
+      // The authored missions' blocks and locks draw with the fallback terrain when their environment atlas is missing.
+      ['environment atlases missing on the authored missions', ['**/assets/environments/**'], g => g.ev(`(() => { campaign.unlocked = ['station','jungle','cyber']; campaign.cleared = ['station','jungle']; const out = []; for (const [id, x, y] of [['cyber', 2600, 528], ['jungle', 4540, 480]]) { startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); player.x = x; player.y = y - player.height; snapCamera(); renderView(); out.push(gameState); } return { gs: out, blocks: layout.solids.filter(o => o.role === 'block').length }; })()`), r => r.gs.every(x => x === 'play') && r.blocks > 0],
       ['all SFX missing', ['**/*.mp3'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); player.grenades = 1; pressedKeys.add('z'); updateGame(STEP_MS); pressedKeys.add('g'); updateGame(STEP_MS); return { gs: gameState, ammo: player.ammoInClip.pistol }; })()`), r => r.gs === 'play' && r.ammo === 11]
     ];
     for (const [label, block, act, ok] of scenarios) {

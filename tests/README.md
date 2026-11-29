@@ -9,7 +9,7 @@ and `/SPACE_COMMANDO/` (as on GitHub Pages).
 | `serve.mjs` | Static server mounting the repo at `/` and `/SPACE_COMMANDO/`, with Range support for media | Node 18+ |
 | `node-checks.mjs` | Manifests and image bounds, story data cross-references, media files, layouts and story anchors over edge and random seeds, and the authored campaign missions | Node 18+ |
 | `smoke.mjs` | Browser suite: entry paths, story, Armory, saves, keyboard, touch, asset failures, pause, optional throttled perf | Node 18+, Playwright + Chromium |
-| `playthrough.mjs` | A bot that plays the authored Station campaign from the normal entry point (splash, intro, Star Map, Continue, film and docking scene skipped) to extraction, and reports segment times | Node 18+, Playwright + Chromium |
+| `playthrough.mjs` | A bot that plays an authored campaign mission (Station, Jungle Planet, CyberCity) from the normal entry point (splash, intro, Star Map, Continue, film and opening scene skipped) to the clear, and reports times per room and per pacing segment | Node 18+, Playwright + Chromium |
 
 ## Run
 
@@ -38,26 +38,30 @@ node tests/serve.mjs 8080
 ```
 
 ```bash
-node tests/playthrough.mjs --route=crawlway,catwalk
+node tests/playthrough.mjs --stage=station
 ```
 
 ```bash
-node tests/playthrough.mjs --route=crawlway --phone --difficulty=hard
+node tests/playthrough.mjs --stage=jungle --route=canopy --phone
+```
+
+```bash
+node tests/playthrough.mjs --stage=cyber --difficulty=hard
 ```
 
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
-- `smoke.mjs` takes about 80 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
+- `smoke.mjs` takes about 65 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
 
 Both scripts exit non-zero on any failure. `smoke.mjs` starts its own server on a free port.
 
 The browser suite changes nothing on disk. It adds one test hook to the copy of `index.js` it serves to the browser, exposing the game's scope as `window.__ev` so it can set up states and read results.
 
-- `playthrough.mjs` takes about 2 minutes for the two routes. Add `--debug` for the bot's room trail and the final encounter state.
+- `playthrough.mjs` plays every branch of the stage's mission unless `--route=` names one (a `branches` id in missions.js); each run takes 1–3 minutes. It fails if a run doesn't clear, logs a script error, or meets an enemy off the stage's allowlist. Add `--debug` for the bot's room trail and the final encounter state.
 
 ## Authored missions (node checks)
 
-For each stage with a `mission` in story.js, the node checks build the mission from missions.js with full validation and check:
+Station, Jungle Planet and CyberCity each name a `mission` in story.js. For each one, the node checks build the mission from missions.js with full validation and check:
 
 - start → exit route, ladders, headroom, no softlocks, and every room, anchor and encounter entry reachable;
 - every story anchor placed by name and reachable in its phase;
@@ -65,21 +69,42 @@ For each stage with a `mission` in story.js, the node checks build the mission f
 - each story door blocking when shut and reaching when open, with the Station service shortcut shorter open than shut;
 - each room's encounter locks sealing the way on;
 - each branch alone reaching the rejoin room, and both branch entrances shut making it unreachable;
-- an idealized escape run from the console against the countdown, which must use under half of it.
+- an idealized escape run from the console against the countdown, which must use under half of it (Station);
+- enemy eligibility: every roster family is on the stage's allowlist, each encounter draws only from its room's list, and the dinosaurs get a run of their minimum length at an entry of every set they're in;
+- story wiring: trigger zones, checkpoint marks and the four pacing segments resolve.
 
-## Station playthrough times
+## Campaign playthrough times
 
-The estimated budget for an active first clear on Normal is about 15 minutes (12–18 is the playtest target). It splits into 3 minutes of ingress (collar, quarantine deck, either branch), 4 of investigation (the observation bay, analyst and lockdown), 5 of engineering (gantry to the upper console) and 3 of extraction (the 75 s countdown included).
+Each mission has a design budget of about 15 active minutes for a first clear on Normal (12–18 is the playtest target), in four segments of 3/4/5/3 minutes:
 
-Measured with `playthrough.mjs` on Normal (seed and spawns vary per run):
+| Mission | Segments |
+| --- | --- |
+| Station | ingress (collar, quarantine, a branch) · investigation (the bay, analyst, lockdown) · engineering (gantry to the console) · extraction (the 75 s countdown) |
+| Jungle Planet | landing (crash basin) · traversal (ravine floor or canopy) · facility and relay (annex, perimeter, upload) · extraction (freight gantry to the hauler) |
+| CyberCity | entry (scan lane, toll alley) · bypass (utility tunnel or neon roof) · impound (lockdown, climb, terminal, response team) · launch (the courier berth) |
 
-| Route | Entry | Ingress | Investigation | Engineering | Extraction | Total | Escape left |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Crawlway | desktop 1280×720 | 1:08 | 0:32 | 0:30 | 0:33 | 2:43 | 0:42 of 1:15 |
-| Crawlway | phone 844×390 | 1:07 | 0:33 | 0:28 | 0:34 | 2:42 | 0:41 of 1:15 |
-| Catwalk | desktop 1280×720 | 2:25 | 0:31 | 0:29 | 0:33 | 3:59 | 0:42 of 1:15 |
+A segment starts when the player first enters one of its rooms, or when its story step begins. Measured with `playthrough.mjs` on Normal:
 
-These are bot times: a lower bound, not a forecast of human play. The bot knows the route, never explores the crew quarters or reads a caption, aims instantly, and takes almost no damage. The idealized escape from the node checks is 33 s. The bot used 33–34 s, which leaves a margin of about 40 s for touch play. Human timings still need a playtest.
+| Mission · route | Entry | Segments (budget 3/4/5/3) | Total |
+| --- | --- | --- | --- |
+| Station · crawlway | desktop | 1:07 · 0:33 · 1:52 · 0:35 | 4:06 |
+| Station · catwalk | desktop | 2:25 · 0:32 · 0:28 · 0:34 | 4:00 |
+| Jungle · ravine floor | desktop | 1:46 · 1:50 · 2:20 · 1:44 | 7:40 |
+| Jungle · ravine floor | phone 844×390 | 1:24 · 1:49 · 2:20 · 1:44 | 7:18 |
+| Jungle · canopy | desktop | 1:48 · 0:16 · 1:04 · 1:44 | 4:51 |
+| Jungle · canopy | phone 844×390 | 1:46 · 0:16 · 1:05 · 1:44 | 4:50 |
+| CyberCity · utility tunnel | desktop | 0:26 · 1:49 · 1:41 · 0:20 | 4:16 |
+| CyberCity · utility tunnel | phone 844×390 | 0:26 · 1:49 · 1:41 · 0:20 | 4:16 |
+| CyberCity · neon roof | desktop | 0:28 · 0:33 · 1:41 · 1:48 | 4:30 |
+| CyberCity · neon roof | phone 844×390 | 0:28 · 0:32 · 1:41 · 1:48 | 4:29 |
+
+The Station escape left 0:40–0:41 of the 75 s countdown; the idealized run in the node checks uses 33 s.
+
+These are bot times, not a forecast of human play:
+
+- The bot knows the route, aims instantly, takes almost no damage, skips optional rooms (the Station crew quarters, the Jungle recorder) and ignores captions.
+- It also fights badly where humans fight well: dinosaurs, and rangers on ledges. Several Jungle rooms only opened on the lock's 100 s safety timeout (the `locks` line of each run), so Jungle times there measure that timeout, not a clear.
+- Human first-clear times still need a playtest.
 
 ## What the browser suite covers
 
@@ -103,6 +128,20 @@ These are bot times: a lower bound, not a forecast of human play. The bot knows 
     - A current-version checkpoint resumes.
     - An untagged older one whose anchor and state still hold is kept.
     - One that no longer fits resumes from the mission entry, keeping its loadout and earlier clears, with a note.
+- **Jungle Planet and CyberCity (authored missions), desktop and phone 844×390:**
+  - Each campaign plays its authored mission (6600 wide, named anchors), with its story doors starting shut and solid.
+  - Both sides of each fork save the same checkpoint mark, and a retry after death restores it. Jungle: the annex doorway (ground) and the annex roof (canopy). CyberCity: the tunnel doorway and the roof doorway.
+  - Jungle: the facility fence (the freight shortcut) opens with the relay. The order holds: mast, recorder, the elves, relay power, the reply during the upload, the hauler. The hauler holds its ramp while the gantry is under fire, and says why.
+  - CyberCity: entering the impound saves a checkpoint. The terminal stays locked out while impound security is up. The order holds: scan, toll, bypass tip, lockdown, gate, the courier launch scene, the desert diversion.
+  - Saved checkpoint marks:
+    - a mark mid-step resumes there;
+    - a mark whose trigger never fired is refused;
+    - an older-version mark that still fits is kept.
+  - Ranged cover: with a crate or boulder between them, a police officer or a ranger never resolves a shot; in the open, each does.
+  - Enemy eligibility: Quickplay spawns, the opening walk-in included, stay on each stage's allowlist.
+  - Art failure, with one family's sheet missing (dinosaurs, or thugs):
+    - a room of only that family stays quiet and never locks;
+    - mixed rooms field the other family instead.
 - **Story:** each stage played to its end.
   - Station: countdown, then extraction.
   - CyberCity: gate terminal, launch scene, cleared.
@@ -134,7 +173,8 @@ These are bot times: a lower bound, not a forecast of human play. The bot knows 
   - A Shop tap's follow-up click buys nothing.
   - Pause and stage clear hide the controls.
 - **Failing assets:**
-  - Missing station backdrop (falls back to the legacy parallax), sprite manifest, atlases, environment and expansion art, or every SFX file: the game stays playable with no script errors.
+  - Missing station backdrop (falls back to the legacy parallax), sprite manifest, atlases, environment and expansion art, the environment atlases on the authored missions (fallback terrain for blocks), or every SFX file: the game stays playable with no script errors.
+  - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
 - **Perf (`--perf`):** Pixel 5 profile at 1.6 Mbps / 150 ms RTT with 4× CPU throttling.

@@ -152,7 +152,7 @@ const LAYOUT = sandbox.SpaceStation;
         const layout = LAYOUT.build({ ...base, seed, stage, coverAspect: env ? cfg.ENV_ART[env].coverAspect : null });
         const plan = LAYOUT.placeStory(layout, base, { anchors: data.anchors, doors: data.doors, phases });
         const anchorsOk = Object.keys(data.anchors).every(id => { const a = plan.anchors[id]; return a && a.x >= 0 && a.x + 32 <= 5000 && DECK_Y.includes(a.y); });
-        const doorsOk = (data.doors || []).every(d => plan.doors.some(p => p.id === d.id));
+        const doorsOk = (data.doors || []).filter(d => !d.authored).every(d => plan.doors.some(p => p.id === d.id));
         const solidsOk = layout.solids.every(s => [s.x, s.y, s.width, s.height].every(Number.isFinite) && s.width > 0 && s.height > 0);
         if (!layout.report?.ok || !plan.ok || !anchorsOk || !doorsOk || !solidsOk || !layout.goal) bad.push(`${seed}:${[!layout.report?.ok && 'route', !plan.ok && 'plan', !anchorsOk && 'anchors', !doorsOk && 'doors', !solidsOk && 'solids'].filter(Boolean)}`);
         if (Object.values(plan.anchors).some(a => a.fallback)) fallbacks.push(seed);
@@ -173,6 +173,11 @@ const LAYOUT = sandbox.SpaceStation;
   const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
   const MOVEMENT = vm.runInNewContext(`${movSrc}\nMOVEMENT`);
   const config = { worldWidth: 5000, worldHeight: 560, deckY: [528, 388, 248], movement: MOVEMENT, body: { width: 32, height: 32 } };
+  // The stage allowlists and expansion minimum runs, as index.js defines them.
+  const listSrc = src.slice(src.indexOf('  const ORIGINAL_ENEMIES = '), src.indexOf('  function enemyEligible'));
+  const STAGE_ENEMIES = vm.runInNewContext(`${listSrc}\nSTAGE_ENEMIES`);
+  const minRun = Object.fromEntries([...src.matchAll(/'([\w-]+)': \{ stages: \[[^\]]*\],[^\n]*?minRun: (\d+)/g)].map(m => [m[1], Number(m[2])]));
+  check('index.js: stage allowlists and expansion minimum runs read', Boolean(STAGE_ENEMIES.jungle && STAGE_ENEMIES.cyber) && minRun['jungle-dinosaur'] > 0, JSON.stringify(minRun));
   for (const [stage, data] of Object.entries(STORY.STAGES)) {
     if (!data.mission) continue;
     const mission = sandbox.SpaceMissions[data.mission];
@@ -187,6 +192,36 @@ const LAYOUT = sandbox.SpaceStation;
     check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
     check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
     for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));
+    // Enemy eligibility: every roster family is on the stage's allowlist;
+    // each room's allowlist uses roster ids; each encounter draws only from
+    // its room's list; `after` names a trigger.
+    const allowed = STAGE_ENEMIES[stage] || [];
+    const rosterOk = Object.values(mission.roster).every(r => allowed.includes(r.base));
+    check(`mission ${data.mission}: roster families are all on the ${stage} allowlist (${allowed.join(', ')})`, rosterOk, JSON.stringify(mission.roster));
+    const badSets = [];
+    for (const room of mission.rooms) {
+      if (room.enemies && !room.enemies.every(id => mission.roster[id])) badSets.push(`${room.id}: enemies`);
+      for (const [i, set] of (room.encounters || []).entries()) {
+        if (!Object.keys(set.roster).every(id => mission.roster[id] && (!room.enemies || room.enemies.includes(id)))) badSets.push(`${room.id}#${i}: roster`);
+        if (set.after && !data.triggers.some(t => t.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        if (!set.steps.every(id => data.steps.some(st => st.id === id))) badSets.push(`${room.id}#${i}: steps`);
+      }
+    }
+    check(`mission ${data.mission}: every encounter draws from its room's allowlist and names real steps and triggers`, !badSets.length, badSets.join('; '));
+    // Wide bodies (the dinosaurs) need a long enough run at some entry of every set they're in.
+    const runs = [];
+    for (const room of mission.rooms) for (const [i, set] of (room.encounters || []).entries()) for (const id of Object.keys(set.roster)) {
+      const base = mission.roster[id].base;
+      if (!minRun[base]) continue;
+      const ok = set.entries.some(([x, y]) => layout.regions.some(r => Math.abs(r.y - y) < 0.6 && r.x0 <= x + 4 && r.x1 >= x + 64 && r.x1 - r.x0 >= minRun[base]));
+      if (!ok) runs.push(`${room.id}#${i}`);
+    }
+    check(`mission ${data.mission}: wide enemies have a run of their minimum length at an entry of every set`, !runs.length, runs.join(', '));
+    // Story wiring: trigger zones, checkpoint marks and pacing rooms exist.
+    const zonesOk = data.triggers.filter(t => t.zone).every(t => layout.zones[t.zone] && (!t.untilZone || layout.zones[t.untilZone]));
+    const marksOk = data.triggers.filter(t => t.checkpoint).every(t => layout.anchors[t.checkpoint]);
+    const pacingOk = (mission.pacing || []).every(seg => (seg.from.room || []).every(id => ids.includes(id)) && (!seg.from.step || data.steps.some(st => st.id === seg.from.step)));
+    check(`mission ${data.mission}: trigger zones, checkpoint marks and pacing segments resolve`, zonesOk && marksOk && pacingOk && (mission.pacing || []).length === 4);
     // Branches: each route alone reaches the rejoin room.
     const surfaces = LAYOUT.extractSurfaces(layout.solids);
     const graphWith = extra => LAYOUT.buildGraph({ ...config, worldWidth: layout.world.width, world: { width: layout.world.width, groundY: 528 }, _ladders: layout.ladders }, [...layout.solids, ...extra], layout.ladders, LAYOUT.extractSurfaces([...layout.solids, ...extra]), { x0: -Infinity, x1: Infinity });
