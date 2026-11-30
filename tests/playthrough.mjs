@@ -118,6 +118,8 @@ window.__bot = (opts) => {
   const kills0 = () => fallenSprites.length;
   const foeNear = () => enemies.some(e => Math.abs(e.x - player.x) < 260 && Math.abs(e.y - player.y) < 60);
   for (let t = 0; t < opts.maxTicks; t++) {
+    // A talk (press-paced dialogue over the frozen game): the bot reads on, one Next per line, as a player would.
+    if (story?.talk) { log.talkLines = (log.talkLines || 0) + 1; advanceTalk(); continue; }
     // A mid-stage film (the hauler reveal) is watched through to its still scene: the bot skips it, as a player might.
     if (gameState === 'cinematic' && window.commandoFilm.open()) { log.scenes.push('film:' + window.commandoFilm.open().id); finishFilm('skip'); continue; }
     if (gameState === 'scene') { log.scenes.push(scene.id); closeScene(false); continue; }
@@ -413,7 +415,7 @@ window.__bot = (opts) => {
     if (r.supply) console.log(`  supply in required fights (fewest rounds held · time dry): ${Object.entries(r.supply).map(([room, a]) => `${room} ${a.min}${a.dryMs ? ` · dry ${(a.dryMs / 1000).toFixed(1)}s from ${a.dryFrom}s into the fight at ${a.killsAtDry}` : ''}${a.caches && a.caches !== '0/0' ? ` · caches ${a.caches} taken/left` : ''}`).join(' · ')}`);
     if (r.econ) { const e = r.econ, k = Math.max(1, r.kills); console.log(`  economy: ${r.kills} kills · gold ${e.gold} (${(e.gold / k).toFixed(2)}/kill) · ammo drops ${e.ammoDrops}, usable ${e.usable} rds (${(e.usableDamage / k).toFixed(1)} dmg/kill), wasted ${e.wasted} rds · health ${e.health} · end gold ${r.gold} · end rounds ${JSON.stringify(e.reserve)} · buys ${e.buys} · lock releases: no-ammo ${e.noAmmoReleases}, timeout ${e.timeoutReleases}`); }
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
-    console.log(`  rough spots: unseen hits ${r.unseen.length}${r.unseen.length ? ' (' + r.unseen.slice(0, 8).join(', ') + (r.unseen.length > 8 ? ', …' : '') + ')' : ''} · backtracks ${r.backtracks.length ? r.backtracks.join(', ') : 'none'} · retry to play ${r.retryMs?.length ? r.retryMs.join('/') + ' ms' : '—'} · lockout hunts ${r.hunts || 0} · stall hints followed ${r.hints || 0} · feedback: ${r.feedback.landings} hard landings, ${r.feedback.doors} door hisses, ${r.feedback.lulls} lulls`);
+    console.log(`  rough spots: unseen hits ${r.unseen.length}${r.unseen.length ? ' (' + r.unseen.slice(0, 8).join(', ') + (r.unseen.length > 8 ? ', …' : '') + ')' : ''} · backtracks ${r.backtracks.length ? r.backtracks.join(', ') : 'none'} · retry to play ${r.retryMs?.length ? r.retryMs.join('/') + ' ms' : '—'} · talk lines ${r.talkLines || 0} · lockout hunts ${r.hunts || 0} · stall hints followed ${r.hints || 0} · feedback: ${r.feedback.landings} hard landings, ${r.feedback.doors} door hisses, ${r.feedback.lulls} lulls`);
     console.log(`  enemy types: ${Object.entries(r.types).map(([t, n]) => `${t} ×${n}`).join(', ')}`);
     if (r.locks.length) console.log(`  locks: ${r.locks.join(' · ')}`);
     console.log(`  spawned/budget: ${r.budgets.join(' · ')}`);

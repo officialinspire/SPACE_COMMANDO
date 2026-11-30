@@ -562,6 +562,14 @@ body[data-effects="reduced"] .title-light { display: none; }
 .story-hud.reduce-motion .story-caption.enter { animation: none; }
 @keyframes caption-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .story-caption p, .scene-caption p { margin: 0; }
+/* Press-paced dialogue: the panel takes the row of actions under the line;
+   the rest of the HUD stays put and nothing else takes a tap. */
+.story-caption .comms-actions { display: flex; gap: .5em; justify-content: flex-end; margin-top: .45em; pointer-events: auto; }
+.story-caption .comms-actions[hidden] { display: none; }
+.story-caption .comms-actions .system-button { min-height: 44px; min-width: 5.6em; padding: .35em .9em; font-size: .92em; }
+.story-caption:has(.comms-actions:not([hidden])) { flex-wrap: wrap; }
+.story-caption:has(.comms-actions:not([hidden])) .comms-actions { flex: 1 0 100%; }
+body[data-talk] .touch-controls { display: none; }
 .caption-speaker:empty { display: none; }
 .caption-portrait {
   flex: 0 0 auto;

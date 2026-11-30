@@ -56,8 +56,38 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
   });
   for (const pattern of block) await p.route(globPath(pattern), r => r.abort());
   await p.goto(ORIGIN + base);
-  const ev = s => p.evaluate(x => window.__ev(x), s);
+  // Story pacing in the game is press-paced (one line per Next). Most groups
+  // test other things, so the harness presses Next for them at the old
+  // reading pace (a line's duration, in simulation or scene time). A group
+  // that tests the pacing itself sets window.__autoTalk = false.
+  const AUTO_TALK = `(() => { if (window.__autoTalkOn) return 1; window.__autoTalkOn = true; window.__autoTalk = true;
+    // (A talk's open and close let go of held input; legacy tests hold keys across ticks, so not for them.)
+    { const rel = releaseHeldInput; releaseHeldInput = () => { if (!window.__autoTalk) rel(); }; }
+    // (Nor does a line on screen take the keys from them: in legacy pacing it is not modal.)
+    { const to = talkOpen; talkOpen = () => (window.__autoTalk ? false : to()); }
+    // (Legacy pacing: the line shows for its duration while the world runs under it; queued lines wait their turn.)
+    { const ug = updateGame; updateGame = dt => {
+        if (!(window.__autoTalk && story && story.talk && story.caption)) return ug(dt);
+        story.caption.left -= dt; if (story.caption.left <= 0) advanceTalk();
+        if (!(story && story.talk)) return ug(dt);
+        const t = story.talk, q = story.queue, cap = story.caption; story.talk = null; story.queue = [];
+        // (If the story closed the line meanwhile, a scene opening say, the talk stays closed.)
+        try { ug(dt); } finally { if (story) { const said = story.queue; if (story.caption === cap && cap) { story.queue = q.concat(said); if (!story.talk) story.talk = t; syncChannelBed(cap.line); } } }
+      }; }
+    { const sa = stageAdvance; stageAdvance = (ms, next) => { sa(ms, next); const st = scene && scene.stage; if (next || !window.__autoTalk || !st) return;
+        const b = st.def.beats[st.i]; if (b && b.do === 'say' && st.shown === st.i && st.t >= st.wait) { st.said.add(b.line); st.i++; st.t = 0; sa(0); } else if (!b && st.end) closeScene(false); }; }
+    // The audio group's caption stepper, at the old pace.
+    window.updateCaptions = dt => { if (!story) return; if (!story.talk) updateTalk(dt); if (story.talk && story.caption) { story.caption.left -= dt; if (story.caption.left <= 0) advanceTalk(); } };
+    // (Legacy pacing keeps the world running, so the touch controls stay up under a line.)
+    setInterval(() => { if (window.__autoTalk) document.body.removeAttribute('data-talk'); }, 30);
+    { const so = openTalk; openTalk = () => { so(); if (window.__autoTalk) document.body.removeAttribute('data-talk'); }; }
+    { const sl = showTalkLine; showTalkLine = line => { sl(line); if (window.__autoTalk) talkActions.hidden = true; }; }
+    setInterval(() => { if (window.__autoTalk && scene && !scene.stage && gameState === 'scene' && performance.now() - (scene.shownAt || 0) > scene.left) advanceScene(); }, 50);
+    return 1; })()`;
+  // Installed on the first evaluation of each page load (a reload resets it).
+  const ev = async s => { await p.evaluate(a => { if (window.__ev && !window.__autoTalkOn) window.__ev(a); }, AUTO_TALK).catch(() => {}); return p.evaluate(x => window.__ev(x), s); };
   const g = { context, page: p, ev, errors, requests, failed, close: () => context.close() };
+  g.autoTalk = () => ev(AUTO_TALK);
   if (boot) {
     await p.click('#launch-game');
     await p.waitForFunction(() => !document.getElementById('skip-intro').closest('[hidden]') || document.body.dataset.boot === 'ready', null, { timeout: 15000 });
@@ -65,6 +95,7 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
     await p.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready', null, { timeout: 20000 });
     await p.waitForFunction(() => window.__ev('artReady'), null, { timeout: 10000 });
   } else await p.waitForFunction(() => window.__ev, null, { timeout: 20000 });
+  await g.autoTalk().catch(() => {});
   return g;
 }
 
@@ -203,7 +234,8 @@ const GROUPS = {
     await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); endSelection = 1; 1`); await wait(400); await k.press('Enter'); await wait(300);
     s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id, orders: story.queue.concat(story.caption ? [story.caption.line] : []).map(l => l.id) })`);
     check('restart mission: from the start, no film and no replay of the opening scene (its order comes over the radio)', s.gs === 'play' && !s.scene && s.step === 0 && !s.film && s.orders.includes('dock-orders'), JSON.stringify(s));
-    await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
+    // (Escape on an open line is Skip; with the line closed it pauses.)
+    await g.ev(`while (story.talk) advanceTalk(); handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
     const rows = await g.page.evaluate(() => [...document.querySelectorAll('.menu-layer .menu-row')].map(r => r.textContent.trim().split('\n')[0]));
     await g.page.locator('.menu-row', { hasText: 'Retry stage' }).click(); await wait(300);
     check('pause → Retry stage restarts the stage (in play, no scene replay)', (await g.ev(`gameState + ':' + (scene && scene.id) + ':' + story.step`)) === 'play:null:0', rows.join('|'));
@@ -1038,11 +1070,13 @@ const GROUPS = {
       const g = await page({ films: false });
       await g.ev(NV);
       await g.ev(`warmStageArt('station'); warmStageArt('jungle'); warmLeaderArt(); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf'] && !!expansionArt['jungle-dinosaur'] && !!leaderArt`), null, { timeout: 15000 }).catch(() => {});
-      // Jungle: the crash lands before the first pounce.
-      let s = await g.ev(`(() => { campaignAt('jungle'); const q = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); feet(600, 528); spawnCooldown = 1e9; let firstSpawn = null, ordersAt = null;
-        for (let i = 0; i < 60 * 40 && firstSpawn === null; i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 600; updateGame(STEP_MS); if (ordersAt === null && story.caption?.line.id === 'jungle-orders') ordersAt = elapsedTime; if (enemies.length) firstSpawn = elapsedTime; }
-        return { q, ordersAt: Math.round(ordersAt), firstSpawn: Math.round(firstSpawn), gate: encounterState['crash-basin#0'] && encounterState['crash-basin#0'].spawned }; })()`);
-      check('jungle opening: the crash, then the Commander\'s orders (power the relay, send the distress call) are on screen before the first dinosaur, which still comes within the basin crossing (6 s)', s.q.includes('jungle-down') && s.q.includes('jungle-orders') && s.ordersAt > 0 && s.firstSpawn > s.ordersAt && s.firstSpawn >= 6000 && s.firstSpawn < 8000, JSON.stringify(s));
+      // Jungle: the crash and the orders open as a talk before anything moves; the first dinosaur comes a moment after the last Continue.
+      let s = await g.ev(`(() => { window.__autoTalk = false; campaignAt('jungle'); feet(600, 528); spawnCooldown = 1e9; updateGame(STEP_MS); const open = { talk: Boolean(story.talk), line: story.caption && story.caption.line.id };
+        for (let i = 0; i < 60 * 20; i++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); } const frozen = { t: Math.round(elapsedTime), enemies: enemies.length };
+        const shown = []; while (story.talk && shown.length < 6) { shown.push(story.caption.line.id); advanceTalk(); } const t0 = elapsedTime; let firstSpawn = null;
+        for (let i = 0; i < 60 * 20 && firstSpawn === null; i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 600; updateGame(STEP_MS); if (enemies.length) firstSpawn = Math.round(elapsedTime - t0); }
+        window.__autoTalk = true; return { open, frozen, shown, firstSpawn }; })()`);
+      check('jungle opening: the crash and the Commander\'s orders open as a talk over a frozen basin (no dinosaur for as long as it is read); the first one comes ~2.5 s after the last Continue', s.open.talk && s.open.line === 'jungle-down' && s.frozen.enemies === 0 && s.frozen.t < 50 && s.shown.slice(0, 2).join() === 'jungle-down,jungle-orders' && s.firstSpawn >= 2400 && s.firstSpawn < 4000, JSON.stringify(s));
       s = await g.ev(`(() => { campaignAt('cyber'); return story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); })()`);
       check('cyber opening: where the Commando is, the impounded courier, and why it matters (the transmitter for the drive)', s.includes('cyber-brief') && s.includes('cyber-why'), JSON.stringify(s));
       // Station: the Squad Leader takes point at the collar door, signals the halt, then goes through; movement stays responsive.
@@ -1085,6 +1119,121 @@ const GROUPS = {
         return { gs: window.__ev('gameState + ":" + (scene && scene.id)'), caption: box('.scene-caption:not(.film-caption)'), skip: box('#scene-skip'), next: box('#scene-next'), w: innerWidth, h: innerHeight, scroll: document.scrollingElement.scrollHeight > innerHeight + 1 || document.scrollingElement.scrollWidth > innerWidth + 1 }; });
       const inside = b => b && b.t >= 0 && b.l >= 0 && b.b <= s.h && b.r <= s.w;
       check(`hauler reveal ${label}: the still scene's caption and its Next and Skip sit within the viewport, nothing scrolls`, s.gs === 'scene:hauler-arrival' && inside(s.caption) && inside(s.skip) && inside(s.next) && !s.scroll, JSON.stringify(s));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------------- press-paced dialogue
+  // Real pacing (the harness's auto-advance off): one line or beat per
+  // explicit press, nothing on a timer, the world frozen under a talk, a
+  // safe moment to open, Skip keeping the instructions, held input never
+  // carrying over, films holding on Continue, and the panel on screen.
+  async dialogue() {
+    const DL = `${HELPERS}
+      window.__autoTalk = false;
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.T = () => ({ open: Boolean(story && story.talk), line: story && story.caption && story.caption.line.id, label: talkNext.textContent, skip: !talkSkip.hidden, q: story ? story.queue.map(l => l.id) : [] });
+      1`;
+    const k = g => g.page.keyboard;
+    {
+      const g = await page({ films: false });
+      await g.ev(DL);
+      // ---- A still scene never moves on by itself; one press, one line; a double press is one.
+      await g.ev(`(() => { campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); return 1; })()`); await wait(300);
+      let a = await g.ev(`({ gs: gameState, scene: scene && scene.id, i: scene && scene.index })`); await wait(7000);
+      let b = await g.ev(`({ gs: gameState, i: scene && scene.index })`);
+      await k(g).press('Enter'); await wait(120); await k(g).press('Enter'); await wait(400);
+      let c = await g.ev(`({ i: scene && scene.index })`);
+      await k(g).press('Enter'); await wait(400);
+      const d = await g.ev(`({ i: scene && scene.index })`);
+      check('dialogue scenes: a still scene waits on its line however long it is read (7 s); Enter shows the next; a second press within 300 ms is ignored, a later one counts', a.gs === 'scene' && a.scene === 'docking' && a.i === 0 && b.i === 0 && c.i === 1 && d.i === 2, JSON.stringify({ a, b, c, d }));
+      // Skip twice: the scene closes; its instructions come up as a talk over the frozen deck, one per press.
+      await k(g).press('Escape'); await wait(150); await k(g).press('Escape'); await wait(400);
+      const t0 = await g.ev(`({ ...T(), gs: gameState, t: Math.round(elapsedTime) })`); await wait(6000);
+      const t1 = await g.ev(`({ ...T(), t: Math.round(elapsedTime), controls: getComputedStyle(document.getElementById('mobile-controls')).display })`);
+      check('dialogue: Skip closes the scene and its instructions open as a talk (the orders first, Next to the beacon line), over a frozen game: 6 s of reading moves nothing', t0.gs === 'play' && t0.open && t0.line === 'dock-orders' && t0.label === 'Next' && t0.skip && t1.open && t1.line === 'dock-orders' && t1.t === t0.t, JSON.stringify({ t0, t1 }));
+      // Hold Fire through the talk; the closing press neither fires, jumps nor carries the held key into play.
+      await k(g).down('z'); await wait(100);
+      await k(g).press('Enter'); await wait(400);
+      const t2 = await g.ev(`T()`);
+      await k(g).press('Space'); await wait(400);
+      const t3 = await g.ev(`({ ...T(), gs: gameState, shots: bullets.length, vy: player.vy, ground: player.onGround, keys: keyboardKeys.size })`);
+      await wait(500);
+      const t4 = await g.ev(`({ shots: bullets.length, keys: keyboardKeys.size, t: Math.round(elapsedTime) })`);
+      await k(g).up('z'); await k(g).press('z'); await wait(200);
+      const t5 = await g.ev(`({ shots: bullets.length + (player.ammoInClip.pistol < WEAPONS.pistol.magazine ? 1 : 0) })`);
+      check('dialogue: Enter gives the beacon line (Continue, no Skip on the last); Space closes the talk without a jump; Fire held through it does not fire on resume; a fresh press does', t2.line === 'dock-beacon' && t2.label === 'Continue' && !t2.skip && !t3.open && t3.gs === 'play' && t3.ground && t3.shots === 0 && t3.keys === 0 && t4.shots === 0 && t4.t > 0 && t5.shots > 0, JSON.stringify({ t2, t3, t4, t5 }));
+      // ---- A designated trigger mid-fight: it waits for the combat beat to finish, then freezes everything, then the next arrival waits.
+      const f = await g.ev(`(() => { campaignAt('station'); closeCaption(); story.done.add('analyst'); story.done.add('scuttle'); story.step = 2; beginStep(); syncDoors(); feet(4300, 528); player.invulnTimer = 1e9; player.grenades = 2;
+        // A shot about to land and a hit just taken: not yet.
+        enemyBullets.push({ x: player.x + 120, y: player.y + 10, vx: -0.5, vy: 0, width: 6, height: 6, damage: 0, life: 1e9 }); lastHit = { at: elapsedTime, label: 'x' };
+        say(['scuttle-route']); for (let i = 0; i < 20; i++) { enemyBullets[0] && (enemyBullets[0].x = player.x + 120); updateGame(STEP_MS); } const held = T().open;
+        enemyBullets = []; lastHit = null; for (let i = 0; i < 70 && !story.talk; i++) updateGame(STEP_MS); const opened = T();
+        // Frozen: the countdown, a thrown grenade's fuse, a far shot and the clock stand still for a second of ticks.
+        story.talk && (story.talk.shownAt = 0); const gr = { x: player.x + 200, y: player.y, width: 8, height: 8, vx: 0, vy: 0, fuse: 1500, resting: true, bounces: 0, id: 99 }; grenades.push(gr); enemyBullets.push({ x: player.x + 600, y: player.y, vx: -2, vy: 0, width: 6, height: 6, damage: 0, life: 1e9 });
+        const before = { timer: Math.round(story.timer), fuse: gr.fuse, bx: Math.round(enemyBullets[0].x), t: Math.round(elapsedTime) };
+        for (let i = 0; i < 60; i++) updateGame(STEP_MS);
+        const after = { timer: Math.round(story.timer), fuse: gr.fuse, bx: Math.round(enemyBullets[0].x), t: Math.round(elapsedTime) };
+        grenades = []; enemyBullets = []; advanceTalk(); const closed = !story.talk; return { held, opened, before, after, closed, resumeAt: Math.round(story.resumeAt) }; })()`);
+      check('dialogue: a trigger mid-fight waits while a shot is about to land or a hit was just taken, then opens; under it the countdown, a grenade fuse, a shot in flight and the clock all stand still', !f.held && f.opened.open && f.opened.line === 'scuttle-route' && JSON.stringify(f.before) === JSON.stringify(f.after) && f.closed, JSON.stringify(f));
+      await g.ev(`warmStageArt('jungle'); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dinosaur']`), null, { timeout: 15000 }).catch(() => {});
+      const sp = await g.ev(`(() => { campaignAt('jungle'); closeCaption(); feet(600, 528); const k0 = 'crash-basin#0'; updateGame(STEP_MS); encounterState[k0].next = 0; say(['jungle-mast']); updateGame(STEP_MS); const open = Boolean(story.talk);
+        for (let i = 0; i < 120; i++) updateGame(STEP_MS); const during = enemies.length; while (story.talk) advanceTalk(); let first = null; const t0 = elapsedTime;
+        for (let i = 0; i < 180 && first === null; i++) { player.invulnTimer = 1e9; updateGame(STEP_MS); if (enemies.length) first = Math.round(elapsedTime - t0); } return { open, during, first }; })()`);
+      check('dialogue: an encounter due during a talk holds until the final Continue, then waits a moment more (≈0.9 s) before the arrival', sp.open && sp.during === 0 && sp.first >= 850 && sp.first < 1500, JSON.stringify(sp));
+      // ---- Skip in a talk: the banter goes (counted as heard); the instruction still shows.
+      const sk = await g.ev(`(() => { campaignAt('station'); closeCaption(); say(['corridor-tomb', 'dock-hotel', 'breach-go']); updateGame(STEP_MS); const first = T(); story.talk.shownAt = 0; pressTalk(true); const after = T(); story.talk && (story.talk.shownAt = 0); pressTalk(true); return { first, after, closed: !story.talk, heard: ['corridor-tomb', 'dock-hotel'].every(id => story.heard.has(id)) }; })()`);
+      check('dialogue: Skip passes the banter and goes to the next essential line (the Squad Leader\'s "Go"); Skip again closes; the banter counts as heard', sk.first.line === 'corridor-tomb' && sk.after.line === 'breach-go' && sk.closed && sk.heard, JSON.stringify(sk));
+      // ---- A staged scene: walks play, lines wait for Next, the end holds on Continue.
+      const st = await g.ev(`(() => { campaignAt('station'); closeCaption(); tp('analyst'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); return { gs: gameState, id: scene && scene.id, staged: Boolean(scene && scene.stage) }; })()`);
+      await wait(6000);
+      const st1 = await g.ev(`({ i: scene.stage.i, beat: scene.stage.def.beats[scene.stage.i].do, line: sceneCaption.querySelector('.caption-text').textContent.slice(0, 20), label: sceneNext.textContent })`);
+      await wait(2500);
+      const st2 = await g.ev(`({ i: scene.stage.i })`);
+      for (let n = 0; n < 12; n++) { const open = await g.ev(`Boolean(scene)`); if (!open) break; await k(g).press('Enter'); await wait(380); }
+      const st3 = await g.ev(`({ gs: gameState, scene: scene && scene.id, step: story.data.steps[story.step].id })`);
+      check('dialogue staged: the walk plays by itself, then the first line waits for Next (8.5 s untouched, same beat); pressing on reaches the last line, Continue closes, and scuttle is next', st.gs === 'scene' && st.staged && st1.beat === 'say' && /Found her/.test(st1.line) && st2.i === st1.i && st3.gs === 'play' && !st3.scene && st3.step === 'scuttle', JSON.stringify({ st, st1, st2, st3 }));
+      // ---- A film that plays to its end holds on Continue; Continue opens what follows.
+      const fm = await g.ev(`(() => { STORY.FILMS.test = { src: 'assets/cinematics/jungle-hauler.mp4', title: 'Test', captions: [] }; let after = 0; openFilm('test', () => { after++; }); filmVideo.dispatchEvent(new Event('ended')); return { gs: gameState, label: filmSkip.textContent, primary: filmSkip.classList.contains('primary-button'), after }; })()`);
+      await wait(600);
+      const fm1 = await g.ev(`({ gs: gameState })`);
+      await k(g).press('Enter'); await wait(300);
+      const fm2 = await g.ev(`({ gs: gameState, reason: window.commandoFilm.log.at(-1).reason })`);
+      check('dialogue film: played to its end, the film holds on a Continue screen (no auto-advance); Enter continues into the game', fm.gs === 'cinematic' && fm.label === 'Continue' && fm.primary && fm.after === 0 && fm1.gs === 'cinematic' && fm2.gs === 'play' && fm2.reason === 'ended', JSON.stringify({ fm, fm1, fm2 }));
+      // ---- Checkpoint retry: no talk carried over, nothing frozen.
+      const rt = await g.ev(`(() => { campaignAt('station'); closeCaption(); story.step = 1; beginStep(); saveCheckpoint('analyst'); say(['scuttle-route']); updateGame(STEP_MS); const open = Boolean(story.talk); player.invulnTimer = 0; story.talk = null; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' });
+        const t0 = elapsedTime; for (let i = 0; i < 30; i++) updateGame(STEP_MS); return { open, gs: gameState, talk: Boolean(story.talk), caption: !captionBox.hidden, attr: document.body.hasAttribute('data-talk'), moved: elapsedTime > t0 }; })()`);
+      check('dialogue retry: a checkpoint retry leaves no talk, panel or frozen clock behind', rt.open && rt.gs === 'play' && !rt.talk && !rt.caption && !rt.attr && rt.moved, JSON.stringify(rt));
+      check('dialogue (desktop): no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Phones: tap to read on; the panel and its buttons inside the viewport; the controls stand down, then come back.
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['short landscape 568×320', { width: 568, height: 320 }]]) {
+      const g = await page({ films: false, device: 'Pixel 5', viewport });
+      await g.ev(DL);
+      await g.ev(`(() => { campaignAt('station'); closeCaption(); say(['dock-orders', 'dock-beacon']); updateGame(STEP_MS); return 1; })()`); await wait(400);
+      const lay = await g.page.evaluate(() => { const r = el => { const b = el.getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom), l: Math.round(b.left), r: Math.round(b.right), h: Math.round(b.height) }; };
+        return { panel: r(document.getElementById('story-caption')), next: r(document.getElementById('comms-next')), skip: r(document.getElementById('comms-skip')), w: innerWidth, h: innerHeight, controls: getComputedStyle(document.getElementById('mobile-controls')).display, scroll: document.scrollingElement.scrollHeight > innerHeight + 1 || document.scrollingElement.scrollWidth > innerWidth + 1 }; });
+      const inside = b => b.t >= 0 && b.l >= 0 && b.b <= lay.h && b.r <= lay.w;
+      check(`dialogue ${label}: the line, Next and Skip sit inside the viewport (44 px targets), nothing scrolls, the touch controls stand down`, inside(lay.panel) && inside(lay.next) && inside(lay.skip) && lay.next.h >= 44 && lay.skip.h >= 44 && !lay.scroll && lay.controls === 'none', JSON.stringify(lay));
+      // (The second press comes straight after the first, well inside the 300 ms guard, whatever the machine's load.)
+      await g.page.locator('#comms-next').tap(); await g.page.evaluate(() => document.getElementById('comms-next').click()); await wait(450);
+      const a = await g.ev(`T()`);
+      await g.page.locator('#comms-next').tap(); await wait(400);
+      const b = await g.ev(`({ ...T(), controls: getComputedStyle(document.getElementById('mobile-controls')).display, gs: gameState })`);
+      check(`dialogue ${label}: a tap on Next shows the next line (a quick second tap is ignored); Continue closes and the controls come back`, a.open && a.line === 'dock-beacon' && a.label === 'Continue' && !b.open && b.gs === 'play' && b.controls !== 'none', JSON.stringify({ a, b }));
+      check(`dialogue ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing video: the stage still starts (the scene, then the talk), nothing stuck.
+    {
+      const g = await page({ films: true, block: ['**/station-hangar-approach.mp4'] });
+      await g.ev(DL);
+      await g.ev(`campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); 1`);
+      await g.page.waitForFunction(() => window.__ev(`gameState === 'scene'`), null, { timeout: 15000 }).catch(() => {});
+      const s = await g.ev(`({ gs: gameState, scene: scene && scene.id, reason: window.commandoFilm.log.at(-1)?.reason })`);
+      check('dialogue missing video: the approach film fails over to the docking scene, which waits for Next', s.gs === 'scene' && s.scene === 'docking' && /error/.test(s.reason), JSON.stringify(s));
       await g.close();
     }
   },
@@ -1402,7 +1551,8 @@ const GROUPS = {
     check('audio tells: a tell near the player dips the music (and the gun bus) for its windup', duck.before === 1 && duck.during === duck.tell, JSON.stringify(duck));
     // ---- Skip, pause/resume and a hidden tab leave nothing playing.
     const sk = await g.ev(`(() => { const out = {}; closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); out.bed = window.combatAudio.bed();
-      handleMenuInput({ key: 'Escape' }); out.paused = [gameState, window.combatAudio.bed(), window.combatAudio.storyVoices()]; handleMenuInput({ key: 'Escape' }); updateGame(STEP_MS); out.resumed = [gameState, window.combatAudio.bed()];
+      // (Escape on an open line is Skip; the pause comes from losing focus here.)
+      autoPause(); out.paused = [gameState, window.combatAudio.bed(), window.combatAudio.storyVoices()]; handleMenuInput({ key: 'Escape' }); updateGame(STEP_MS); out.resumed = [gameState, window.combatAudio.bed()];
       openScene('docking'); out.scene = window.combatAudio.storyVoices(); closeScene(true); out.skipped = [window.combatAudio.storyVoices(), window.combatAudio.bed()]; return out; })()`);
     check('audio skip/pause: pausing cuts the comms bed and story cues, resuming brings the bed back under the line; Skip on a scene stops every scene cue and bed', sk.bed === 'radio' && sk.paused[0] === 'menu' && sk.paused[1] === null && sk.paused[2] === 0 && sk.resumed.join() === 'play,radio' && sk.scene > 0 && sk.skipped.join() === '0,', JSON.stringify(sk));
     await g.ev(`closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); window.combatAudio.playFx('pickupGold'); 1`);
@@ -2519,7 +2669,7 @@ const GROUPS = {
     for (const [label, opts] of [['320×568', { device: 'iPhone SE', viewport: { width: 320, height: 568 } }], ['390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['568×320', { device: 'iPhone SE', viewport: { width: 568, height: 320 } }], ['desktop', {}]]) {
       const g = await page({ films: false, ...opts });
       await g.ev(HELPERS); await g.ev(CH);
-      await g.ev(`(() => { campaignAt('desert'); quiet(); use('terminal-a'); story.queue = []; story.caption = null; tp('terminal-b'); tick(2); story.queue = [];
+      await g.ev(`(() => { campaignAt('desert'); quiet(); use('terminal-a'); closeCaption(); tp('terminal-b'); tick(2); closeCaption();
         const lines = Object.entries(STORY.LINES).sort((a, b) => b[1].text.length - a[1].text.length);
         const longName = Object.entries(STORY.SPEAKERS).sort((a, b) => b[1].label.length - a[1].label.length)[0][0];
         story.queue.push({ ...lineFor(lines[0][0]), speaker: longName, signature: 'PKT-06 · 1.4 kHz carrier', id: 'worst' });

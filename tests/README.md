@@ -676,6 +676,41 @@ No emergency lock releases occurred after the change.
 
 - Headless Chromium in this environment has no H.264 decoder, so the footage itself fails to decode in tests. Every film path runs, but the playing frames were checked by hand from the source (frame sheet and spectrogram), not in a browser.
 
+## Press-paced dialogue
+
+**In play: a "talk"**
+
+- **When it opens:** campaign lines never advance on a timer. A queued line waits for a safe moment: no enemy shot within 240 px, nobody on top of the player, no hit in the last 0.9 s and no grenade in the air. After 6 s of waiting, only incoming shots count. Then it opens in the comms panel.
+- **While open:** the simulation is frozen. That covers combat, spawning, projectiles, grenade fuses, the mission countdown and hold timers. Presentation still runs: ambient actors, the comms bed and music. The touch controls stand down.
+- **Moving on:** one line per explicit press of Next (Continue on the last): the button, Enter, Space, E or the Right arrow. A press within 300 ms of a line appearing is ignored, so a rapid double tap or a held key passes one line.
+- **Skip (or Escape):** passes the banter, which counts as heard so nothing gated on it stalls. It goes to the next essential line, or closes.
+- **The final Continue:** held keys and touches are released once, so held Fire doesn't fire and a held arrow doesn't walk until pressed again. The closing press never jumps or interacts. No encounter arrival comes for 0.9 s.
+- **Never blocking:** objectives and the status lane, as before.
+
+**Scenes and films**
+
+- **Still scenes:** each line waits for Next.
+- **Staged scenes:** walks and holds play by themselves, each line waits for Next, and the last beat holds on Continue.
+- **Films:** a clip played to its end holds its last frame on a Continue screen. Skip works throughout. A missing, blocked or stalled film fails over as before.
+- **Opening breathing room:** the Jungle basin's first dinosaur and the CyberCity scan lane now come 2.5 s and 2 s after the opening talk's last Continue.
+
+**The test harness**
+
+- **Default:** most groups test other things, so the smoke harness presses Next for them at the old reading pace. The line shows for its duration while the world runs under it, and held input and touch controls stay as they were.
+- **The `dialogue` group** turns that off (`window.__autoTalk = false`) and tests the real behaviour:
+  - a still scene waiting 7 s, then one line per press, with a double press counted once;
+  - Skip, with the instructions as a talk over a frozen game;
+  - Space closing without a jump, and held Fire not firing on resume;
+  - a mid-fight trigger waiting for the beat, then freezing the countdown, a fuse, a shot and the clock;
+  - the encounter held until Continue and then 0.9 s;
+  - Skip keeping the essential line;
+  - a staged scene waiting on its line;
+  - a film holding on Continue;
+  - a checkpoint retry leaving nothing frozen;
+  - on phones, tap to read, the panel and 44 px buttons in the viewport and the controls back after;
+  - a missing video.
+- **The playthrough bot** reads on (one Next per line) and logs the lines read.
+
 ## Audio auditions
 
 - **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.
