@@ -239,6 +239,54 @@ Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle ru
 
 **Evidence:** all of this is automated (the smoke `combat` group and the bots above). No human has played the new behaviors yet. Touch and keyboard counterplay rely on existing moves (step back, crouch behind cover, change deck, jump) and the timings above, not on a new input.
 
+## Last-hostile hints, pickups and the supply audit
+
+**The last-hostile hint** (`quotaHint` in `index.js`)
+
+- **When:** a required (quota) fight that is one defeat short and has stalled for 8 s. Stalled means no credited defeat, no hit on its remaining enemies, and none of them in view.
+- **What:** the existing status line adds where the last one is, e.g. "ELIMINATE HOSTILES · 22 / 23 · Last hostile: upper deck, ladder to your right". It names the deck (upper, lower or this one) and the way there (a ladder, a drop or a doorway). An up or down chevron marks the ladder or drop.
+- **Which enemies:** only the current set's own eligible enemies that are alive, in the room and on a route the player can follow.
+- **How often:** once per stall, for up to 6 s. It clears when:
+  - the fight resumes (the enemy is hit, a defeat lands, or it comes into view on the player's deck);
+  - the gate opens;
+  - the player leaves the room.
+
+  A new stall after the fight resumes may hint once more.
+- **No hint, existing recovery:** an unreachable enemy, a despawned one (the game's own off-route despawn gives the slot back), or one yet to spawn gets no hint. The existing bounded recovery handles them: requeue, stalled spawns, the lock limit, the no-ammo release.
+- **Count:** it only moves through `creditDefeat`. A grenade double kill at one short credits both, and the line never reads past the target ("23 / 23").
+- **Unchanged:** FIREFIGHT's wave tracking; it never hints.
+
+**Pickups**
+
+- **Silhouettes:** each type draws on its own plate shape, readable without colour.
+
+  | Type | Plate |
+  | --- | --- |
+  | Ammo | upright capsule (the cartridge icon, with its colour band at the foot) |
+  | Health | 12-corner cross |
+  | Gold | round coin |
+
+  The tinted rim follows the shape. Plates grow to at least 18 CSS px on screen, since a 14-unit pickup is only about 12 px in phone portrait; the pickup's box is unchanged. Reduced effects: no bob or pulse.
+- **Gains in the HUD:** collection shows the actual gain in the HUD, in place of the readout's secondary label, for 1.6 s:
+  - "RIFLE +10" in the ammo row;
+  - "+15" beside the HP;
+  - "GOLD +12" in the status row.
+
+  Repeats within the window add up, so three packs read "RIFLE +30". A different ammo type starts its own gain. Health shows what was actually gained (capped at 100). The words also reach assistive tech once a run of drops settles. The floating "+N" text over the player is gone.
+
+**Supply audit** (`playthrough.mjs` prints `supply in required fights`: the fewest rounds held across all owned weapons, time spent with none, and authored caches taken)
+
+- **Runs:** first-clear, `--rng=1`, Normal and Hard, every stage and route.
+- **Every required fight but one** kept 33 or more rounds.
+- **The one risk: the Station quarantine deck on Hard.** Its quota is 23 Breach Infantry against the starting 36 pistol rounds. Runs went dry for 1–12 s at 19–21 of 23. The bot held the barricade at x 948, out of reach of both caches: one beyond the barricade at 1180, one up on the deck at 1700.
+- **Supply change:** one Hard-only cache of 12 pistol rounds behind that barricade, `['ammo', 'pistol', 936, L0, 12, { difficulty: ['hard'] }]`. Supply records now take an optional `{ difficulty: [...] }`.
+- **After (Hard, seeds 1–3, both routes):**
+  - 5 of 6 runs never went dry; the fewest rounds held was 1–15, so the room stays scarce;
+  - no-ammo releases 3 → 0;
+  - one run still went dry for 7 s at 20/23, and the existing no-ammo release opened the gate.
+- **Unchanged:** Normal and every other room.
+- **Bot tweak:** below 8 rounds it now dashes for the room's nearest ammo, as a player would.
+
 ## Kill quotas
 
 Required gates carry an opt-in `quota: { id, kills }` on their encounter set in `missions.js`. These are rooms whose connectors lock for an untimed step, or whose clear a console (`clearOf`) or the exit waits on: 23 gates across the four missions. Optional rooms, the hold-step archive uplink and the timed Station escape have none. FIREFIGHT keeps its wave tracker, and Quickplay keeps its rules.

@@ -125,6 +125,17 @@ window.__bot = (opts) => {
     // Pacing: a segment starts on first entering one of its rooms, or when its step begins.
     for (const sg of pacing) if ((sg.from.room || []).includes(room) || sg.from.step === stepId) seg(sg.id);
     if (room) log.rooms[room] = (log.rooms[room] || 0) + STEP_MS;
+    // Supply audit: inside a required fight (an active quota gate), the fewest
+    // usable rounds held (every owned weapon, magazine and reserve) and how
+    // long the player stood with none at all.
+    const gp = room && story && gateProgress(room);
+    if (gp && gp.state === 'active') {
+      const rounds = WEAPON_KEYS.filter(k => player.ownedWeapons[k]).reduce((n, k) => n + player.ammoInClip[k] + player.reserveAmmo[k], 0);
+      const a = (log.supply ||= {})[room] ||= { min: Infinity, dryMs: 0, grenadesMin: Infinity };
+      a.min = Math.min(a.min, rounds); a.grenadesMin = Math.min(a.grenadesMin, player.grenades);
+      if (rounds === 0) { a.dryMs += STEP_MS; a.dryFrom ??= Math.round((elapsedTime - (encounterState[gp.key]?.startedAt ?? 0)) / 1000); a.killsAtDry ??= gp.kills + '/' + gp.target; }
+      a.caches = cacheLog.filter(c => c.room === room).length + '/' + pickups.filter(pk => pk.cache === room).length;
+    }
     if (step?.timer && log.escapeStart == null) log.escapeStart = elapsedTime;
     // Target for this step.
     const anchorFor = id => storyPlan.anchors[id];
@@ -132,7 +143,11 @@ window.__bot = (opts) => {
     if (waypoint && Math.abs(player.x - waypoint[0]) < 40 && surfaceAt(player.x, player.y + player.height)?.id === surfaceAt(waypoint[0], waypoint[1])?.id) waypoint = waypoints.shift() || null;
     // Between fights, a drop close by on this floor is picked up first, as a player would.
     for (const pk of pickups) if (Math.abs(pk.x - (player.x + 6)) < 14) pk.__tried = true;   // reached: taken, or not takeable (a full reserve)
-    const drop = !foeNear() && pickups.filter(pk => !pk.__tried && Math.abs(pk.x - player.x) < 260 && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
+    // Down to the last few rounds, as a player would: the room's nearest
+    // ammo on this floor is worth a dash even with hostiles about.
+    const held = WEAPON_KEYS.filter(k => player.ownedWeapons[k]).reduce((n, k) => n + player.ammoInClip[k] + player.reserveAmmo[k], 0);
+    const scrounge = held < 8;
+    const drop = (!foeNear() || scrounge) && pickups.filter(pk => !pk.__tried && (!scrounge || pk.type === 'ammo' || !foeNear()) && Math.abs(pk.x - player.x) < (scrounge ? 600 : 260) && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
       .sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
     // FIREFIGHT: go to the nearest opponent, else hold the start bay.
     const prey = !story && enemies.filter(e => e.firefight != null).sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
@@ -179,7 +194,7 @@ window.__bot = (opts) => {
     // First-clear: a foe has to be in sight a moment before it draws fire, and not every chance to fire is taken.
     if (foe) foe.__seenAt ??= clock;
     const reacted = !fc || (foe && clock - foe.__seenAt >= 380);
-    if (foe && player.onGround && !player.isClimbing && !action && !dry) {
+    if (foe && player.onGround && !player.isClimbing && !action && !dry && !(scrounge && drop)) {
       const dir = foe.x > player.x ? 1 : -1;
       if (player.facing !== dir) keys.add(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
       else if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('x'); }
@@ -353,6 +368,7 @@ window.__bot = (opts) => {
     if (r.ff) console.log(`  FIREFIGHT seed ${r.ff.seed}: ${r.ff.result} · waves cleared ${r.ff.cleared}/5 · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''}`);
     if (r.escapeStart != null) console.log(`  countdown: ${fmt(r.escapeTime)} used, ${fmt(r.escapeLeft)} left`);
     console.log(`  kills ${r.kills} (shots ${r.shots}, hits ${r.hits}) · damage taken ${Math.round(r.damage)} (bot healed ${r.heals}×) · deaths ${r.deaths}${r.retries.length ? ' (' + r.retries.join(', ') + ')' : ''} · end ${r.end}${r.stuck ? ' · ' + r.stuck : ''} · errors ${r.errors}`);
+    if (r.supply) console.log(`  supply in required fights (fewest rounds held · time dry): ${Object.entries(r.supply).map(([room, a]) => `${room} ${a.min}${a.dryMs ? ` · dry ${(a.dryMs / 1000).toFixed(1)}s from ${a.dryFrom}s into the fight at ${a.killsAtDry}` : ''}${a.caches && a.caches !== '0/0' ? ` · caches ${a.caches} taken/left` : ''}`).join(' · ')}`);
     if (r.econ) { const e = r.econ, k = Math.max(1, r.kills); console.log(`  economy: ${r.kills} kills · gold ${e.gold} (${(e.gold / k).toFixed(2)}/kill) · ammo drops ${e.ammoDrops}, usable ${e.usable} rds (${(e.usableDamage / k).toFixed(1)} dmg/kill), wasted ${e.wasted} rds · health ${e.health} · end gold ${r.gold} · end rounds ${JSON.stringify(e.reserve)} · buys ${e.buys} · lock releases: no-ammo ${e.noAmmoReleases}, timeout ${e.timeoutReleases}`); }
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
     console.log(`  enemy types: ${Object.entries(r.types).map(([t, n]) => `${t} ×${n}`).join(', ')}`);

@@ -84,7 +84,12 @@
         ladders: [[1300, L1, L0]],
         zones: { breach: [880, 248, 1000, L0] },
         // The deck's long fight needs rounds on hand for a fresh pistol.
-        supplies: [['ammo', 'pistol', 1180, L0], ['ammo', 'pistol', 1700, L1]],
+        // The Hard-only cache, behind the barricade the fight is held from: on
+        // Hard the deck's quota (23 Breach Infantry) outlasted the starting
+        // rounds, and the supply audit saw first-clear runs dry for 1-12 s at
+        // 19-21 of 23 here, held at that barricade with both caches out of
+        // reach (one beyond it, one up on the deck). Normal keeps its two.
+        supplies: [['ammo', 'pistol', 1180, L0], ['ammo', 'pistol', 1700, L1], ['ammo', 'pistol', 936, L0, 12, { difficulty: ['hard'] }]],
         shade: [[804, 402, 436, 126, 0.25]],
         foreground: [[1120, 248, 16, 140], [1480, 402, 14, 126]],
         encounters: [

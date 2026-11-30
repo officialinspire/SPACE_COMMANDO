@@ -1,13 +1,13 @@
 {
-  "build": "2026.11.30.59",
+  "build": "2026.11.30.69",
   "files": {
     "styles.css": "4ef71a1a94d9",
     "combat-audio.js": "d9d157f666cb",
     "station-layout.js": "0d7d67b80a07",
-    "missions.js": "d1ac32de2f66",
+    "missions.js": "52be2ccb9814",
     "story.js": "ac3d59ee5633",
     "firefight.js": "6fd2cebcdb72",
-    "index.js": "10cad3887169",
+    "index.js": "77861c08847d",
     "assets/sprites/manifest.json": "0d88c6ec65a6",
     "assets/environments/manifest.json": "cd2f99792b96",
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",

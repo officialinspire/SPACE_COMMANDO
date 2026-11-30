@@ -751,6 +751,89 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- stall hints, pickup silhouettes and HUD gains
+  async lasthostile() {
+    const LH = `window.campaignAt = (id, diff = 'normal') => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; SETTINGS.difficulty = diff; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true);
+        for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 0; v.next = Infinity; } enemies = []; enemyBullets = []; spawnCooldown = 1e9; return 1; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.statusText = () => { const el = document.getElementById('story-status'); return el.hidden ? '' : el.querySelector('.status-text').textContent; };
+      // The quarantine deck's required fight, one defeat short (or n short), with the last hostiles placed by hand.
+      window.qsetup = (n = 1, spots = [[1700, 388]]) => { campaignAt('station'); const q = quotaSet('quarantine-deck', 'recover'); const target = quotaTarget(q.set);
+        encounterState[q.key] = { left: 0, next: Infinity, spawned: target, stalled: 0, startedAt: elapsedTime, kills: target - n };
+        at(900, 528); player.invulnTimer = 1e9; player.facing = -1; snapCamera();
+        const far = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 1850 && k.x1 >= 1850); const placed = spots.map(([x, y]) => { const n0 = enemies.length; spawnEnemy({ type: 'zombie', points: [{ x: 1850, y: 528, region: far.id, room: 'quarantine-deck' }] }); if (enemies.length === n0) throw new Error('spawn refused'); const e = enemies.at(-1); e.encounter = q.key; e.x = x; e.y = y - e.height; e.spawnGrace = 1e9; return e; });
+        window.__pin = placed.map(e => [e, e.x, e.y]); return { key: q.key, target }; };
+      window.run = ms => { for (let i = 0; i < ms / STEP_MS && gameState === 'play'; i++) { player.vx = 0; for (const [e, x, y] of window.__pin || []) if (enemies.includes(e)) { e.x = x; e.y = y; e.vx = 0; } updateGame(STEP_MS); } };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(LH);
+    // ---- The final enemy on another deck: one hint, pointing at the ladder, once per stall; cleared by a hit, the gate or leaving.
+    const deck = await g.ev(`(() => { const out = {}; const q = qsetup(1); run(3000); out.early = statusText();
+      run(5600); out.hint = statusText(); out.mark = activeQuotaHint && { kind: activeQuotaHint.kind, x: Math.round(activeQuotaHint.point.x), side: activeQuotaHint.side };
+      const n0 = quotaHintLog.length; const e = window.__pin[0][0]; damageEnemy(e, 0.5, 'pistol', 1); run(100); out.afterHit = { text: statusText(), mark: activeQuotaHint, logged: quotaHintLog.length - n0 };
+      run(8500); out.second = statusText(); run(6500); out.expired = statusText(); run(9000); out.notAgain = statusText(); out.hints = quotaHintLog.filter(h => h.text).length;
+      at(500, 528); run(200); out.left = { text: statusText(), mark: activeQuotaHint }; at(900, 528); run(300); out.back = statusText();
+      out.killsBefore = encounterState[q.key].kills; damageEnemy(e, 99, 'pistol', 1); run(200); out.gate = { text: statusText(), mark: activeQuotaHint, kills: encounterState[q.key].kills, target: q.target, open: gateProgress('quarantine-deck').open };
+      return out; })()`);
+    check('last hostile: one short with the last Breach Infantry up on the deck, after 8 s of stall the status line adds "Last hostile: upper deck, ladder to your right" and an up-chevron marks the ladder', /ELIMINATE HOSTILES · 22 \/ 23$|ELIMINATE HOSTILES · \d+ \/ \d+$/.test(deck.early) && /· Last hostile: upper deck, ladder to your right$/.test(deck.hint) && deck.mark?.kind === 'up' && deck.mark.side === 'right' && Math.abs(deck.mark.x - 1316) < 20, JSON.stringify({ early: deck.early, hint: deck.hint, mark: deck.mark }));
+    check('last hostile: a hit on it clears the hint (the fight resumed); a fresh stall hints once more; an expired hint is not repeated within its stall', !/Last hostile/.test(deck.afterHit.text) && deck.afterHit.mark === null && /Last hostile/.test(deck.second) && !/Last hostile/.test(deck.expired) && !/Last hostile/.test(deck.notAgain) && deck.hints === 2, JSON.stringify({ a: deck.afterHit, s: deck.second, e: deck.expired, n: deck.notAgain, hints: deck.hints }));
+    check('last hostile: leaving the room clears it (and it is not re-shown on return within the same stall); the last defeat opens the gate and the line reads clear, with the count exact', !/Last hostile/.test(deck.left.text) && deck.left.mark === null && !/Last hostile/.test(deck.back) && deck.gate.kills === deck.gate.target && deck.gate.open && /clear · (\d+) \/ \1 eliminated/.test(deck.gate.text) && deck.gate.mark === null, JSON.stringify({ l: deck.left, b: deck.back, g: deck.gate }));
+    // ---- Unreachable, despawned, not yet spawned: no hint; the existing recovery and an exact count.
+    const rec = await g.ev(`(() => { const out = {}; const q = qsetup(1); const h0 = quotaHintLog.length; const nr = navRoute; navRoute = () => null; window.__pin = []; run(9000); const st = encounterState[q.key];
+      // No route: no hint; out of view and off route, the game's own despawn gives the slot back.
+      out.unreachable = { text: statusText(), mark: activeQuotaHint, hints: quotaHintLog.slice(h0).filter(h => h.text).length }; navRoute = nr;
+      out.despawn = { left: st.left, kills: st.kills, requeued: st.requeued, alive: enemies.filter(x => x.encounter === q.key).length };
+      run(9000); out.waiting = { text: statusText(), alive: enemies.filter(x => x.encounter === q.key).length };
+      st.next = 0; run(400); out.respawn = { alive: enemies.filter(x => x.encounter === q.key).length, left: st.left, kills: st.kills };
+      // The lock limit still applies: the gate releases as before, with the true count.
+      st.startedAt = elapsedTime - lockLimit(layout.rooms.find(r => r.id === 'quarantine-deck'), 'recover') - 1000; run(100);
+      const gate = encounterState['gate:station/quarantine-deck:recover']; out.timeout = { state: gate.state, why: gate.why, kills: gate.kills, text: statusText() };
+      return out; })()`);
+    check('last hostile: with no route to it (unreachable) no hint shows and the game despawns it, giving the slot back with the count unchanged; no hint while none is left; it respawns from the set; the lock limit still releases the gate with the true count', !/Last hostile/.test(rec.unreachable.text) && rec.unreachable.mark === null && rec.unreachable.hints === 0 && rec.despawn.alive === 0 && rec.despawn.left === 1 && rec.despawn.requeued === 1 && rec.waiting.alive === 0 && !/Last hostile/.test(rec.waiting.text) && rec.respawn.alive === 1 && rec.respawn.left === 0 && rec.timeout.state === 'released' && rec.timeout.why === 'timeout' && rec.timeout.kills === rec.despawn.kills, JSON.stringify(rec));
+    // ---- A grenade double kill at one short: both credited, the count never reads past the target.
+    const gren = await g.ev(`(() => { const q = qsetup(1, [[1240, 528], [1272, 528]]); run(3000); const before = encounterState[q.key].kills;
+      detonate({ x: 1262, y: 528 - 8, width: 8, height: 8 }); run(100); const st = encounterState[q.key]; return { before, kills: st.kills, target: q.target, text: statusText(), alive: enemies.filter(x => x.encounter === q.key).length, open: gateProgress('quarantine-deck').open }; })()`);
+    check('last hostile: a grenade double kill at one short credits both defeats and opens the gate; the status reads "T / T", never past it', gren.kills === gren.before + 2 && gren.alive === 0 && gren.open && new RegExp(`${gren.target} \\/ ${gren.target} eliminated`).test(gren.text), JSON.stringify(gren));
+    // ---- FIREFIGHT keeps its wave tracker: no quota hint there.
+    const ffw = await g.ev(`(() => { campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); const n = quotaHintLog.length; player.invulnTimer = 1e9; for (let i = 0; i < 60 * 12 && gameState === 'play'; i++) updateGame(STEP_MS); return { hints: quotaHintLog.length - n, phase: ff.phase, wave: ff.wave }; })()`);
+    check('last hostile: FIREFIGHT keeps its wave tracking and never shows a quota hint', ffw.hints === 0 && typeof ffw.wave === 'number' && ffw.phase, JSON.stringify(ffw));
+    // ---- Stacked pickups: one combined gain per readout, the actual amount, shown in the HUD.
+    const stack = await g.ev(`(() => { campaignAt('station'); at(1200, 528); player.health = 95; pickups = []; const y = 528 - 12;
+      for (let i = 0; i < 3; i++) pickups.push({ type: 'ammo', ammoType: 'rifle', value: 10, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 });
+      pickups.push({ type: 'gold', value: 7, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 }, { type: 'gold', value: 5, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 }, { type: 'health', value: 15, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 });
+      updateGame(STEP_MS); const texts = []; const f = hudStripCtx.fillText; hudStripCtx.fillText = function (t, ...a) { texts.push(String(t)); return f.call(this, t, ...a); }; renderHud(); hudStripCtx.fillText = f;
+      const out = { texts: texts.filter(t => /\\+/.test(t)), health: player.health, floating: floatingTexts.filter(t => /RIFLE|GOLD|HP/.test(t.text)).length };
+      for (let i = 0; i < 30; i++) updateGame(STEP_MS); pickups.push({ type: 'ammo', ammoType: 'rifle', value: 10, x: player.x + 4, y, restY: y, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); out.repeat = activeGain('ammo')?.amount;
+      pickups.push({ type: 'ammo', ammoType: 'pistol', value: 6, x: player.x + 4, y, restY: y, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); out.other = { key: activeGain('ammo')?.key, amount: activeGain('ammo')?.amount };
+      for (let i = 0; i < 120; i++) updateGame(STEP_MS); out.gone = [activeGain('ammo'), activeGain('gold'), activeGain('health')].every(x => !x); return out; })()`);
+    check('pickups stacked: three rifle packs, two gold and a health pack in one step read "RIFLE +30", "GOLD +12" and "+5" (the health actually gained, capped at 100) in the HUD, with no floating text over the player', stack.texts.includes('RIFLE +30') && stack.texts.includes('GOLD +12') && stack.texts.includes('+5') && stack.health === 100 && stack.floating === 0, JSON.stringify(stack));
+    check('pickups repeats: another rifle pack inside the window adds up ("+40"); a different ammo type starts its own gain; all gains clear after 1.6 s', stack.repeat === 40 && stack.other.key === 'pistol' && stack.other.amount === 6 && stack.gone, JSON.stringify(stack));
+    // ---- Sound off: the hint and the gains still read (and are announced), with no cue.
+    await g.ev(`SETTINGS.sfx = false; 1`);
+    const quiet = await g.ev(`(() => { qsetup(1); window.combatAudio.fxLog.length = 0; run(8700); const hint = statusText(); pickups.push({ type: 'gold', value: 9, x: player.x + 4, y: 516, restY: 516, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); return { hint, gain: activeGain('gold')?.amount, fx: window.combatAudio.fxLog.length }; })()`);
+    await wait(500);
+    const live = await g.ev(`({ live: document.getElementById('hud-live').textContent, status: document.getElementById('status-live').textContent })`);
+    await g.ev(`SETTINGS.sfx = true; 1`);
+    check('sound off: the last-hostile hint shows in the status lane and the gold gain in the HUD, both announced to assistive tech, with no cue played', /Last hostile/.test(quiet.hint) && quiet.gain === 9 && quiet.fx === 0 && /Gold \+9/.test(live.live) && /Last hostile/.test(live.status), JSON.stringify({ quiet, live }));
+    check('last hostile: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Pickup silhouettes at phone size: a capsule, a cross, a coin; at least 18 px tall on screen.
+    for (const [label, opts] of [['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }], ['desktop', {}]]) {
+      const m = await page({ films: false, ...opts });
+      await m.ev(HELPERS); await m.ev(LH);
+      const r = await m.ev(`(() => { campaignAt('station'); at(1200, 528); pickups = []; const y = 516;
+        for (const [i, q] of [[0, { type: 'ammo', ammoType: 'rifle', value: 10 }], [1, { type: 'health', value: 15 }], [2, { type: 'gold', value: 5 }]]) pickups.push({ x: 1260 + i * 40, y, restY: y, vy: 0, width: 12, height: 12, life: 1e9, ...q });
+        const shapes = {}; let cur = null; const sizes = {}; const dp = drawPickup; drawPickup = (p, cx, cy, s) => { cur = p.type; sizes[p.type] = s; shapes[p.type] = { arc: 0, rr: 0, line: 0 }; const r = dp(p, cx, cy, s); cur = null; return r; };
+        const a = ctx.arc, rr = ctx.roundRect, li = ctx.lineTo; ctx.arc = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'arc'; if (cur) shapes[cur].arc++; return a.apply(this, x); }; ctx.roundRect = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'capsule'; if (cur) shapes[cur].rr++; return rr.apply(this, x); }; ctx.lineTo = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'polygon'; if (cur) shapes[cur].line++; return li.apply(this, x); };
+        drawGame(); ctx.arc = a; ctx.roundRect = rr; ctx.lineTo = li; drawPickup = dp;
+        const f = canvas.getBoundingClientRect(); const k = f.width / width * CAMERA.zoom;
+        return { first: Object.fromEntries(Object.entries(shapes).map(([t, v]) => [t, v.first])), crossCorners: shapes.health?.line, css: Object.fromEntries(Object.entries(sizes).map(([t, s]) => [t, Math.round(s * k * 10) / 10])) }; })()`);
+      check(`pickups ${label}: ammo draws as an upright capsule, health as a 12-corner cross and gold as a round coin, each at least 18 px tall on screen`, r.first.ammo === 'capsule' && r.first.health === 'polygon' && r.crossCorners === 11 && r.first.gold === 'arc' && Object.values(r.css).every(v => v >= 17.9), JSON.stringify(r));
+      check(`pickups ${label}: no console errors`, !m.errors.length, m.errors.join(' | '));
+      await m.close();
+    }
+  },
+
   // ------------------------------------------- hits: damage sources, the hit indicator, the fatal hit, the ravine tuning
   async hits() {
     const HX = `window.campaignAt = (id, diff = 'normal') => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; SETTINGS.difficulty = diff; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true);

@@ -2481,6 +2481,8 @@
       damageOverlayTimer = 0;
       // A new attempt starts with no damage context: no markers, no last or fatal hit.
       clearHits();
+      hudGains.health = hudGains.gold = hudGains.ammo = null;
+      activeQuotaHint = null;
       // The opening zombie belongs to the station, wherever it sits in the route.
       const opening = STAGES[index].id === 'station';
       openingEnemyPending = opening;
@@ -4788,6 +4790,7 @@
       if (roomAt(e.x + e.width / 2, e.y + e.height)?.id !== roomId) { st.outside = (st.outside || 0) + 1; return false; }
       e.credited = true;
       st.kills = (st.kills || 0) + 1;
+      st.lastCreditAt = elapsedTime;
       return true;
     }
     // An encounter enemy removed without a defeat (despawned off route or far behind).
@@ -4797,6 +4800,92 @@
       if ((st.requeued || 0) < QUOTA_REQUEUE) { st.left++; st.requeued = (st.requeued || 0) + 1; }
       else st.lost = (st.lost || 0) + 1;
     }
+    // One defeat short and stalled: when a required fight has gone
+    // QUOTA_STALL_MS with no credited defeat, no hit on its last eligible
+    // enemy, and that enemy out of view (but alive, in the room and on a
+    // route the player can follow), the status line points out the deck and
+    // the ladder, drop or doorway to it, once per stall. It clears when the
+    // fight resumes (a hit on it, a defeat, it in view on the player's deck),
+    // when the gate opens, or when the player leaves the room. An enemy that
+    // despawned, has no route, or hasn't spawned yet gets no hint: the
+    // existing recovery (requeue, stalled spawns, the lock limit) handles it,
+    // and the count only ever moves through creditDefeat.
+    const QUOTA_STALL_MS = 8000;
+    let activeQuotaHint = null;
+    const QUOTA_HINT_MS = 6000;
+    const quotaHintLog = [];
+    function quotaHint(g) {
+      const st = encounterState[g.key];
+      if (!st) return null;
+      if (g.state !== 'active' || g.kills !== g.target - 1) { if (st.hint) st.hint.active = false; return null; }
+      const eligible = enemies.filter(e => e.encounter === g.key && e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === g.room);
+      const pr = regionAt(player);
+      const h = st.hint;
+      if (h?.active) {
+        const e = h.enemy;
+        const found = eligible.includes(e) && inCameraView(e, 0) && regionAt(e) === pr;
+        const resumed = !eligible.includes(e) || (e.lastHurtAt ?? -Infinity) > h.at || found;
+        if (resumed) { h.active = false; st.resumeAt = elapsedTime; quotaHintLog.push({ key: g.key, cleared: 'resumed', t: Math.round(elapsedTime) }); return null; }
+        if (elapsedTime - h.at > QUOTA_HINT_MS) { h.active = false; return null; }
+        return h;
+      }
+      const since = Math.max(st.lastCreditAt ?? st.startedAt ?? 0, st.resumeAt ?? -Infinity, ...eligible.map(e => e.lastHurtAt ?? -Infinity));
+      if (elapsedTime - since < QUOTA_STALL_MS || h?.token === since) return null;
+      if (!pr || !eligible.length || eligible.some(e => inCameraView(e, 0))) return null;
+      let best = null;
+      for (const e of eligible) {
+        const er = regionAt(e);
+        if (!er) continue;
+        const route = er === pr ? { depth: 0, edge: null } : navRoute(pr, er, true);
+        if (!route) continue;
+        if (!best || route.depth < best.route.depth || (route.depth === best.route.depth && Math.abs(e.x - player.x) < Math.abs(best.e.x - player.x))) best = { e, route, er };
+      }
+      if (!best) return null;
+      const { e, route, er } = best;
+      const centre = player.x + player.width / 2;
+      const edge = route.edge;
+      const point = edge ? { x: edge.kind === 'ladder' ? edge.ladder.x + edge.ladder.width / 2 : edge.x, y: player.y + player.height } : { x: e.x + e.width / 2, y: player.y + player.height };
+      const side = point.x < centre ? 'left' : 'right';
+      const deck = er.y < pr.y - 1 ? 'upper deck' : er.y > pr.y + 1 ? 'lower deck' : 'this deck';
+      // A doorway on the way (a connector opening at the player's height between them and the point).
+      const feet = player.y + player.height;
+      const door = layout.connectors.find(c => ['doorway', 'tunnel', 'shortcut'].includes(c.kind) && c.at[2] >= feet - 1 && c.at[1] < feet - 20 &&
+        Math.min(centre, point.x) < c.at[0] && c.at[0] < Math.max(centre, point.x));
+      const way = edge?.kind === 'ladder' ? `ladder to your ${side}` : edge?.kind === 'drop' ? `drop down to your ${side}` : door ? `through the doorway to your ${side}` : `to your ${side}`;
+      const kind = edge?.kind === 'ladder' ? (er.y < pr.y ? 'up' : 'down') : edge?.kind === 'drop' ? 'down' : 'side';
+      st.hint = { token: since, at: elapsedTime, active: true, enemy: e, text: `Last hostile: ${deck}, ${way}`, point, kind, side };
+      quotaHintLog.push({ key: g.key, text: st.hint.text, t: Math.round(elapsedTime) });
+      if (quotaHintLog.length > 50) quotaHintLog.shift();
+      return st.hint;
+    }
+
+    // The hint's mark in the world: a chevron over the ladder or drop it
+    // names (up or down), at the player's deck. A shape, not only colour;
+    // reduced effects hold it still.
+    function drawQuotaHint(view) {
+      const h = activeQuotaHint;
+      if (!h || h.kind === 'side' || gameState !== 'play') return;
+      const { x, y } = h.point;
+      if (!onScreen(view, x - 20, y - 90, 40, 90)) return;
+      const bob = effectsReduced() ? 0 : Math.sin(performance.now() / 260) * 3;
+      const cy = y - 62 + bob, up = h.kind === 'up';
+      ctx.save();
+      ctx.fillStyle = 'rgba(8,12,18,0.8)';
+      ctx.strokeStyle = '#ffd27a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, cy, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffd27a';
+      ctx.beginPath();
+      if (up) { ctx.moveTo(x - 6, cy + 4); ctx.lineTo(x, cy - 5); ctx.lineTo(x + 6, cy + 4); }
+      else { ctx.moveTo(x - 6, cy - 4); ctx.lineTo(x, cy + 5); ctx.lineTo(x + 6, cy - 4); }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Gate transitions for the current step, and the one contextual counter
     // in the status lane: the gate of the room the player stands in.
     function updateGates(room, stepId) {
@@ -4820,16 +4909,24 @@
             gate.at = elapsedTime;
             gate.kills = g.kills;
             if (room?.id === r.id) {
-              if (why === 'quota') showStatus('quota', `${g.label} clear · ${g.kills} / ${g.target} eliminated`, { ms: 3500 });
+              if (why === 'quota') showStatus('quota', `${g.label} clear · ${Math.min(g.kills, g.target)} / ${g.target} eliminated`, { ms: 3500 });
               else showStatus('quota', `${g.label} released: ${QUOTA_WHY[why]} · ${g.kills} / ${g.target}`, { ms: 5000 });
             }
           }
         }
         if (room?.id === r.id && gate.state === 'active') shown = gateProgress(r.id, stepId);
+        // A hint belongs to the room the player is in, while its gate is active.
+        else if (st?.hint?.active) st.hint.active = false;
       }
-      // Count updates are quiet; the first sight of a gate, and its result, are announced.
-      if (shown) showStatus('quota', `ELIMINATE HOSTILES · ${shown.kills} / ${shown.target}${shown.degraded ? ' · reinforcements thinning' : ''}`, { ms: 700, silentUpdate: true });
-      else if (statusState.current?.key === 'quota' && /^ELIMINATE/.test(statusState.current.text)) hideStatus('quota');
+      // Count updates are quiet; the first sight of a gate, its result, and a
+      // stall hint (once) are announced. A count never reads past its target.
+      const hint = shown ? quotaHint(shown) : null;
+      activeQuotaHint = hint;
+      if (shown) {
+        const count = `ELIMINATE HOSTILES · ${Math.min(shown.kills, shown.target)} / ${shown.target}${shown.degraded ? ' · reinforcements thinning' : ''}`;
+        if (hint) showStatus('quota', `${count} · ${hint.text}`, { ms: 700 });
+        else showStatus('quota', count, { ms: 700, silentUpdate: true });
+      } else if (statusState.current?.key === 'quota' && /^ELIMINATE/.test(statusState.current.text)) hideStatus('quota');
     }
     // After a checkpoint restore: a quota gate in a room wholly behind the
     // checkpoint, with no unfinished objective waiting on it, counts as
@@ -4907,17 +5004,23 @@
     }
 
     // Authored supply caches placed on stage entry: ['health', x, y, hp] or
-    // ['ammo', weapon, x, y, rounds] (a full magazine by default).
+    // ['ammo', weapon, x, y, rounds] (a full magazine by default). A record
+    // may end with { difficulty: [...] }: an emergency cache placed only on
+    // those difficulties (where the supply audit showed a fight running dry).
     function placeSupplies() {
-      for (const room of layout.rooms || []) for (const item of room.supplies || []) {
+      for (const room of layout.rooms || []) for (const entry of room.supplies || []) {
+        const opts = entry.at(-1) && typeof entry.at(-1) === 'object' ? entry.at(-1) : null;
+        if (opts?.difficulty && !opts.difficulty.includes(SETTINGS.difficulty)) continue;
+        const item = opts ? entry.slice(0, -1) : entry;
         const [kind] = item;
         const [x, y] = kind === 'ammo' ? item.slice(2, 4) : item.slice(1, 3);
         const pickup = kind === 'ammo'
           ? { type: 'ammo', ammoType: item[1], value: item[4] || WEAPONS[item[1]].magazine }
           : { type: 'health', value: item[3] || 15 };
-        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12 });
+        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12, cache: room.id });
       }
     }
+    const cacheLog = [];
 
     /**
      * Spawn gold and ammo pickups at an enemy's location. Always drops
@@ -5173,6 +5276,7 @@
       const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
       enemy.health -= amount * vulnerable;
       enemy.hitTimer = 170;
+      enemy.lastHurtAt = elapsedTime;
       if (enemy.health > 0) playEnemyHurt(enemy);
       const force = HIT_FORCE[weapon] ?? 1.8;
       enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
@@ -6621,17 +6725,20 @@
           p.y = Math.min(p.restY, p.y + p.vy);
         }
         if (rectIntersect(p, player)) {
+          if (p.cache) cacheLog.push({ room: p.cache, type: p.type, ammoType: p.ammoType, t: Math.round(elapsedTime) });
+          // The actual gain goes to the HUD, beside the readout it changes.
           if (p.type === 'gold') {
             player.gold += p.value;
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value} GOLD`, '#ffd700');
+            addGain('gold', p.value);
           } else if (p.type === 'ammo') {
             const key = p.ammoType;
             player.reserveAmmo[key] += p.value;
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value} ${key.toUpperCase()}`, '#77ddff');
+            addGain('ammo', p.value, key);
           } else if (p.type === 'health') {
             // Health packs restore a small amount of HP but cannot exceed the maximum
+            const before = player.health;
             player.health = Math.min(player.health + (p.value || 5), 100);
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value || 5} HP`, '#8dff8d');
+            addGain('health', Math.round(player.health - before));
           }
           playFoley(p.type === 'gold' ? 'pickupGold' : p.type === 'health' ? 'pickupHealth' : 'pickupAmmo');
           screenShakeTimer = Math.max(screenShakeTimer, 30);
@@ -7607,44 +7714,23 @@
       if (layout.authored) { drawDecorDepth(view); drawInteriors(view); drawDecorWall(view); }
       drawTerrain(view);
       drawStory(view);
-      // Draw pickups
+      drawQuotaHint(view);
+      // Draw pickups: each type on its own plate silhouette, so they tell
+      // apart without colour at phone size: ammo an upright capsule, health
+      // a bold cross, gold a round coin. On small screens the plate grows to
+      // stay at least PICKUP_MIN_CSS tall (the pickup's box is unchanged).
+      // Reduced effects: no bob or pulse.
+      const still = reduced;
+      const fieldScale = (() => { const f = canvas.getBoundingClientRect(); return f.width ? f.width / width : 1; })();
+      const minWorld = PICKUP_MIN_CSS / Math.max(0.01, fieldScale * zoom);
       pickups.forEach(p => {
         if (!onScreen(view, p.x, p.y, p.width, p.height, 24)) return;
         const wave = (elapsedTime * 0.006) + p.x * 0.02;
-        const bob = Math.sin(wave) * 2.4;
-        const pulse = 1 + Math.sin(wave * 0.8) * 0.12;
-        const drawW = p.width * pulse;
-        const drawH = p.height * pulse;
-        const px = p.x - (drawW - p.width) / 2;
-        const py = p.y + bob - (drawH - p.height) / 2;
-        const icon = p.type === 'ammo' ? p.ammoType : p.type;
-        const frame = clipFrame('pickups', icon);
-        const iconScale = frame ? Math.max(drawW, drawH) * 1.18 / Math.max(frame[2], frame[3]) : 1;
-        if (p.type === 'health') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(px, py, drawW, drawH);
-          ctx.strokeStyle = '#8eff95';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(px - 1, py - 1, drawW + 2, drawH + 2);
-          ctx.fillStyle = '#ff4444';
-          ctx.fillRect(px + drawW * 0.2, py + drawH * 0.45, drawW * 0.6, drawH * 0.1);
-          ctx.fillRect(px + drawW * 0.45, py + drawH * 0.2, drawW * 0.1, drawH * 0.6);
-        } else if (!drawSprite('pickups', frame, px + drawW / 2, py + drawH / 2, 1, iconScale) &&
-                   !drawLegacy(LEGACY[icon], px, py, drawW, drawH)) {
-          ctx.fillStyle = p.type === 'gold' ? '#ffd700' : '#55ddff';
-          ctx.fillRect(px, py, drawW, drawH);
-        }
-        ctx.globalAlpha = 0.2;
-        ctx.fillStyle = p.type === 'gold' ? '#ffd700' : (p.type === 'health' ? '#88ff88' : '#55ddff');
-        ctx.beginPath();
-        ctx.ellipse(px + drawW / 2, py + drawH / 2, drawW * 1.2, drawH * 1.05, 0, 0, Math.PI * 2);
-        ctx.fill();
-        if (p.type === 'ammo') {
-          ctx.globalAlpha = 0.35;
-          ctx.fillStyle = AMMO_COLOR[p.ammoType] || AMMO_COLOR.rifle;
-          ctx.fillRect(px - 1, py + drawH + 1, drawW + 2, 1.5);
-        }
-        ctx.globalAlpha = 1;
+        const bob = still ? 0 : Math.sin(wave) * 2.4;
+        const pulse = still ? 1 : 1 + Math.sin(wave * 0.8) * 0.06;
+        const size = Math.max(p.height, minWorld) * pulse;
+        const cx = p.x + p.width / 2, cy = p.y + p.height / 2 + bob - (size - p.height) / 2;
+        drawPickup(p, cx, cy, size);
       });
 
 
@@ -7886,6 +7972,91 @@
       ctx.textAlign = 'left';
     }
 
+    const PICKUP_MIN_CSS = 18;
+    const PICKUP_TINT = { gold: '#ffd700', health: '#8dff8d' };
+    function drawPickup(p, cx, cy, s) {
+      const tint = p.type === 'ammo' ? (AMMO_COLOR[p.ammoType] || AMMO_COLOR.rifle) : PICKUP_TINT[p.type];
+      ctx.save();
+      // The plate's silhouette: a tinted outer rim (it follows the shape, so
+      // a capsule never reads as a round blob), a dark inner rim, the fill.
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (p.type === 'health') {
+        const a = s * 0.5, b = s * 0.19;
+        ctx.moveTo(cx - b, cy - a); ctx.lineTo(cx + b, cy - a); ctx.lineTo(cx + b, cy - b); ctx.lineTo(cx + a, cy - b); ctx.lineTo(cx + a, cy + b); ctx.lineTo(cx + b, cy + b);
+        ctx.lineTo(cx + b, cy + a); ctx.lineTo(cx - b, cy + a); ctx.lineTo(cx - b, cy + b); ctx.lineTo(cx - a, cy + b); ctx.lineTo(cx - a, cy - b); ctx.lineTo(cx - b, cy - b);
+        ctx.closePath();
+        ctx.fillStyle = '#f4fff4';
+      } else if (p.type === 'gold') {
+        ctx.arc(cx, cy, s * 0.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#3a2c10';
+      } else {
+        const w = s * 0.62, h = s * 1.08, r = w / 2;
+        ctx.roundRect ? ctx.roundRect(cx - w / 2, cy - h / 2, w, h, r) : ctx.rect(cx - w / 2, cy - h / 2, w, h);
+        ctx.fillStyle = '#152230';
+      }
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = Math.max(2, s * 0.2);
+      ctx.strokeStyle = tint;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = Math.max(1, s * 0.08);
+      ctx.strokeStyle = 'rgba(6,9,14,0.95)';
+      ctx.stroke();
+      ctx.fill();
+      // Inside: the type's icon (or its mark).
+      if (p.type === 'health') {
+        ctx.fillStyle = '#e8413a';
+        const a = s * 0.33, b = s * 0.09;
+        ctx.fillRect(cx - a, cy - b, a * 2, b * 2);
+        ctx.fillRect(cx - b, cy - a, b * 2, a * 2);
+      } else {
+        const icon = p.type === 'ammo' ? p.ammoType : 'gold';
+        const frame = clipFrame('pickups', icon);
+        const fit = p.type === 'gold' ? s * 0.74 : s * 0.86;
+        const scale = frame ? fit / Math.max(frame[2], frame[3]) : 1;
+        if (!drawSprite('pickups', frame, cx, cy, 1, scale) && !drawLegacy(LEGACY[icon], cx - s * 0.3, cy - s * 0.3, s * 0.6, s * 0.6)) {
+          ctx.fillStyle = tint;
+          if (p.type === 'gold') { ctx.beginPath(); ctx.arc(cx, cy, s * 0.32, 0, Math.PI * 2); ctx.fill(); }
+          else ctx.fillRect(cx - s * 0.12, cy - s * 0.34, s * 0.24, s * 0.68);
+        }
+        if (p.type === 'ammo') {
+          // The ammo type's colour band at the capsule's foot.
+          ctx.fillStyle = tint;
+          ctx.fillRect(cx - s * 0.2, cy + s * 0.4, s * 0.4, Math.max(1, s * 0.06));
+        }
+      }
+      ctx.restore();
+    }
+
+    // Pickup gains, shown in the HUD next to the readout they change
+    // ("RIFLE +10" in the ammo row, "+15" for HP, "GOLD +12" in the status
+    // row) for HUD_GAIN_MS. A repeat of the same gain inside that window
+    // adds up and restarts it, so a spray of drops reads as one number.
+    const HUD_GAIN_MS = 1600;
+    const hudGains = { health: null, gold: null, ammo: null };
+    const gainLog = [];
+    function addGain(kind, amount, key = null) {
+      if (!(amount > 0)) return;
+      const cur = hudGains[kind];
+      const fresh = !cur || elapsedTime - cur.at > HUD_GAIN_MS || (kind === 'ammo' && cur.key !== key);
+      hudGains[kind] = fresh ? { amount, key, at: elapsedTime, n: 1 } : { ...cur, amount: cur.amount + amount, at: elapsedTime, n: cur.n + 1 };
+      gainLog.push({ kind, key, amount, total: hudGains[kind].amount, t: Math.round(elapsedTime) });
+      if (gainLog.length > 100) gainLog.shift();
+      // The same words for assistive tech, once the run of drops settles.
+      clearTimeout(addGain.timer);
+      addGain.timer = setTimeout(() => {
+        const live = document.getElementById('hud-live');
+        const parts = Object.entries(hudGains).filter(([, g]) => g && elapsedTime - g.at <= HUD_GAIN_MS).map(([k, g]) => gainText(k, g));
+        if (live && parts.length) live.textContent = parts.join(', ') + '.';
+      }, 400);
+    }
+    const gainText = (kind, g) => kind === 'health' ? `Health +${g.amount}` : kind === 'gold' ? `Gold +${g.amount}` : `${WEAPONS[g.key]?.name || g.key} +${g.amount}`;
+    function activeGain(kind) {
+      const g = hudGains[kind];
+      return g && elapsedTime - g.at <= HUD_GAIN_MS && elapsedTime >= g.at ? g : null;
+    }
+
     // A short title card when a stage begins.
     function drawStageBanner() {
       if (!stageBanner) return;
@@ -8092,8 +8263,10 @@
       c.fillStyle = hpColor;
       const hpW = fillData(c, m.health, 27, 22);
       c.font = font(600, HUD_TYPE.label, 'display');
-      c.fillStyle = HUD.muted;
-      c.fillText('HP', 30 + hpW, 22);
+      // A health gain takes the HP label's place for a moment: "+15".
+      const hpGain = activeGain('health');
+      c.fillStyle = hpGain ? '#8dff8d' : HUD.muted;
+      c.fillText(hpGain ? `+${hpGain.amount}` : 'HP', 30 + hpW, 22);
       const segs = 10, segGap = 1.6, barX = 10, barW = 64, segW = (barW - segGap * (segs - 1)) / segs;
       for (let i = 0; i < segs; i++) {
         const f = Math.max(0, Math.min(1, m.health / 10 - i));
@@ -8137,6 +8310,16 @@
         c.fillStyle = HUD.track; c.fillRect(bx, 31, bw, 6);
         c.fillStyle = HUD.cyan; c.fillRect(bx, 31, bw * m.progress, 6);
         c.fillStyle = HUD.text; c.fillRect(bx + bw * m.progress - 1, 29, 2, 10);
+      } else if (activeGain('ammo')) {
+        // An ammo gain takes the magazine row for a moment: "RIFLE +10".
+        const g = activeGain('ammo');
+        c.fillStyle = 'rgba(119,221,255,0.14)';
+        hudRoundRect(c, wx + 7, 25, 144, 16, 3); c.fill();
+        c.font = font(700, 13, 'display');
+        if ('letterSpacing' in c) c.letterSpacing = '0.6px';
+        c.fillStyle = AMMO_COLOR[g.key] || HUD.cyan;
+        c.fillText(`${(WEAPONS[g.key]?.name || g.key).toUpperCase()} +${g.amount}`, wx + 12, 38);
+        if ('letterSpacing' in c) c.letterSpacing = '0px';
       } else {
         drawMagazine(c, m, wx + 9, 26, 140, 14);
       }
@@ -8164,8 +8347,10 @@
       const sx = 328;
       c.font = font(700, HUD_TYPE.stage, 'display');
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
-      c.fillStyle = HUD.cyan;
-      c.fillText(m.stage, sx + 9, 18);
+      // A gold gain takes the stage label for a moment: "GOLD +12".
+      const goldGain = activeGain('gold');
+      c.fillStyle = goldGain ? HUD.gold : HUD.cyan;
+      c.fillText(goldGain ? `GOLD +${goldGain.amount}` : m.stage, sx + 9, 18);
       if ('letterSpacing' in c) c.letterSpacing = '0px';
       // Credit chip: a small hexagon.
       const hx = sx + 14, hy = 34.5, hr = 5.5;
