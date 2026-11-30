@@ -845,8 +845,11 @@
   // (about 0.9 s), so leaving a menu swells the music back rather than jumping.
   // An attack tell dips the music to 0.62 for 700 ms so the windup reads
   // over the theme (the gun bus dips too, in combat-audio.js).
-  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, tell: 0.62, tellMs: 700, attackMs: 120, releaseMs: 300 };
+  // lull: the music dips for lullMs after a sector clears (presentation only; nothing waits on it).
+  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, tell: 0.62, tellMs: 700, attackMs: 120, releaseMs: 300, lull: 0.6, lullMs: 2600 };
   let tellDuckUntil = 0;
+  // The short lull after a sector clears, on the simulation clock (a pause holds it).
+  let lullUntil = -Infinity;
 
   // -----------------------------------------------------------------------------
   // Sound effects
@@ -1242,6 +1245,7 @@
       if (gameState === 'gameover' && endKind === 'dead') return MUSIC_DUCK.pause;
       if (gameState === 'shop') return MUSIC_DUCK.shop;
       if (gameState === 'play' && performance.now() < tellDuckUntil) return MUSIC_DUCK.tell;
+      if (gameState === 'play' && elapsedTime < lullUntil) return MUSIC_DUCK.lull;
       if (gameState === 'play' && story?.caption?.major) return MUSIC_DUCK.radio;
       return 1;
     }
@@ -2053,6 +2057,22 @@
     let pickups = [];
     let fallenSprites = [];
     let lastLanding = -Infinity;
+    // The highest point of the current fall (world y), for the hard landing.
+    let airPeakY = Infinity;
+    const HARD_LANDING = 135;
+    const landLog = [];
+    function hardLanding(fell) {
+      const sounded = playFoley('landHard');
+      landLog.push({ fell: Math.round(fell), sounded, t: Math.round(elapsedTime) });
+      if (landLog.length > 100) landLog.shift();
+      // A little grit at the boots, with particles on and full effects.
+      if (!SETTINGS.particles || effectsReduced()) return;
+      for (let i = 0; i < 5; i++) {
+        const life = 260 + Math.random() * 140, side = i % 2 ? 1 : -1;
+        particles.push({ x: player.x + player.width / 2 + side * (4 + Math.random() * 8), y: player.y + player.height - 2, vx: side * (0.5 + Math.random() * 0.7), vy: -0.3 - Math.random() * 0.4,
+          drag: 0.92, gravity: 0.012, life, maxLife: life, color: 'rgba(190,180,160,0.8)', kind: 'pickup', size: 1 + Math.random() * 1.2, glow: 0 });
+      }
+    }
     let playerDownAt = 0;
     let playerShot = null;
     // Visual feedback lists for combat readability and impact.
@@ -2499,6 +2519,9 @@
       damageOverlayTimer = 0;
       // A new attempt starts with no damage context: no markers, no last or fatal hit.
       clearHits();
+      // Nor a door hiss or a lull held over from the last attempt's clock.
+      lastDoorAt = -Infinity;
+      lullUntil = -Infinity;
       hudGains.health = hudGains.gold = hudGains.ammo = null;
       activeQuotaHint = null;
       // The opening zombie belongs to the station, wherever it sits in the route.
@@ -2518,6 +2541,7 @@
       player.invulnTimer = 0;
       player.hitFlashTimer = 0;
       lastLanding = -Infinity;
+      airPeakY = Infinity;
       resetGameplayInput();
       setCrouchLatch(false);
       story = null;
@@ -2961,7 +2985,28 @@
       if (layout.authored) Object.assign(layout, window.SpaceStation.authoredNavigation(layout, shut.map(door => door.solid)));
       if (initial) return;
       const nowClosed = new Set(story.closedDoors.map(door => door.id));
-      for (const id of wasClosed) if (!nowClosed.has(id)) storySfx(STORY.DOOR_SFX);
+      const opened = [...wasClosed].filter(id => !nowClosed.has(id));
+      if (opened.length) doorOpened(opened.join());
+    }
+
+    // A door that really opens (a story door unsealing, or an encounter lock
+    // releasing): the bulkhead servo and one brief hiss. Several opening in
+    // the same moment share it; restoring state on entry or retry is silent.
+    let lastDoorAt = -Infinity;
+    const doorLog = [];
+    function doorOpened(what) {
+      const played = elapsedTime - lastDoorAt >= 500;
+      if (played) { lastDoorAt = elapsedTime; storySfx(STORY.DOOR_SFX); }
+      doorLog.push({ what, played, t: Math.round(elapsedTime) });
+      if (doorLog.length > 100) doorLog.shift();
+    }
+    // A sector clear: the music dips for a moment (a lull in the
+    // presentation only: doors, input and spawns carry on at once).
+    const lullLog = [];
+    function sectorLull(room) {
+      lullUntil = elapsedTime + MUSIC_DUCK.lullMs;
+      lullLog.push({ room, t: Math.round(elapsedTime) });
+      if (lullLog.length > 100) lullLog.shift();
     }
 
     function closedDoorX() {
@@ -4238,6 +4283,7 @@
       elapsedTime = 0;
       fallenSprites = [];
       lastLanding = -Infinity;
+      airPeakY = Infinity;
       playerDownAt = 0;
       playerShot = null;
       bullets = [];
@@ -5028,7 +5074,8 @@
       if (engaged) showStatus('lock', quotaRoom ? `${engaged.label} sealed · eliminate ${quotaRoom.target} hostiles` : `${engaged.label}. Clear the room to open the doors.`, { critical: true, ms: quotaRoom ? 2500 : 4500 });
       else if (released && !want.length && !quotaRoom) showStatus('lock', 'Sector clear. Doors open.', { ms: 3000 });
       if (released && !want.length) {
-        storySfx(STORY.DOOR_SFX);
+        doorOpened('locks');
+        sectorLull(room?.id || null);
         addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
       }
     }
@@ -6357,7 +6404,12 @@
         updateStory(dt, interactTap);
         if (gameState !== 'play') return;
       }
-      if (!wasGrounded && player.onGround) lastLanding = elapsedTime;
+      if (!wasGrounded && player.onGround) {
+        lastLanding = elapsedTime;
+        // A hard landing: a drop of more than any jump on the flat can make (a deck or more).
+        if (!player.isClimbing && player.y - airPeakY >= HARD_LANDING) hardLanding(player.y - airPeakY);
+      }
+      airPeakY = player.onGround || player.isClimbing ? player.y : Math.min(airPeakY, player.y);
       fallenSprites = fallenSprites.filter(enemy => elapsedTime - enemy.at < ENEMY_FALL[enemy.type]);
       // Update enemies against the unshaken view. Walkers route to the
       // player's deck by ladders and safe drops.
@@ -7251,6 +7303,19 @@
     //   ['trace', [[x, y], ...], opts?]   a power run: a dark conduit with a slow
     //                                     pulse travelling toward its last point
     //   ['wet', x, y0, y1, w]             condensation sheen down a bulkhead
+    //   ['cue', x, y, opts]               a route cue lamp: a small steady lamp by a way
+    //                                     on, unlit until it is usable (see cueLit)
+    // Route cues (a 'cue' lamp, or a trace with a state option) follow the
+    // story, so each confusing transition gets one clear pointer to the next
+    // action and nothing more:
+    //   open: connector  lit once that way on is usable (its story door open,
+    //                    its encounter lock released for this step)
+    //   step: id         lit from that step on
+    //   lead: anchor     a trace whose pulse runs toward its end (the anchor)
+    //                    until the anchor is done; then it holds steady, powered
+    //   powered: anchor  a trace that stays dark until the anchor is done, then
+    //                    carries its pulse toward its end
+    //   quiet            an optional route: smaller and dimmer, found by looking
     // Layers, back to front:
     //   far, mid, near  parallax set pieces behind the room (rates 0.25,
     //                   0.55, 0.8 unless opts.p), clipped to the room's span;
@@ -7381,14 +7446,71 @@
       const at = s => { for (let i = 0; i < lengths.length; i++) { if (s <= lengths[i]) { const f = s / lengths[i]; return [points[i][0] + (points[i + 1][0] - points[i][0]) * f, points[i][1] + (points[i + 1][1] - points[i][1]) * f]; } s -= lengths[i]; } return points.at(-1); };
       const lamp = opts.lamp || 'rgba(140,240,190,0.9)';
       ctx.globalCompositeOperation = 'lighter';
+      // Route state: dark until usable or powered; a lead holds steady once its anchor is done.
+      const hasState = opts.open || opts.step || opts.powered || opts.lead;
+      if (hasState && !cueLit(opts)) { ctx.restore(); return; }
+      if (opts.lead && story?.done.has(opts.lead)) still = true;
+      const tap = opts.quiet ? 0.32 : 0.5, pulse = opts.quiet ? 0.5 : 0.85;
       if (still) {
-        for (let s = 40; s < total; s += 120) { const [x, y] = at(s); drawGlow(x, y, 7, lamp, { alpha: 0.5 }, now, true); }
+        for (let s = 40; s < total; s += 120) { const [x, y] = at(s); drawGlow(x, y, 7, lamp, { alpha: tap }, now, true); }
       } else {
         const speed = opts.speed || 0.06;
-        for (let s = (now * speed) % 260; s < total; s += 260) { const [x, y] = at(s); drawGlow(x, y, 10, lamp, { alpha: 0.85 }, now, true); }
+        for (let s = (now * speed) % 260; s < total; s += 260) { const [x, y] = at(s); drawGlow(x, y, 10, lamp, { alpha: pulse }, now, true); }
       }
       ctx.restore();
     }
+    // Route cue state (see the record formats above). Outside the campaign
+    // story every cue reads as usable.
+    function connectorOpen(id) {
+      if (!story) return true;
+      if (story.closedDoors.some(d => d.connector === id) || story.locks.some(l => l.id === id)) return false;
+      const conn = layout.connectors?.find(c => c.id === id);
+      const stepId = story.data.steps[story.step]?.id;
+      if (conn?.lock && conn.lock.steps.includes(stepId)) {
+        const ls = encounterState[`lock:${conn.lock.room}:${stepId}`];
+        // In the room whose encounter will seal it, before that encounter has released: not yet.
+        const here = roomAt(player.x + player.width / 2, player.y + player.height)?.id === conn.lock.room;
+        if (here && (!ls || ls.state !== 'done')) return (layout.rooms.find(r => r.id === conn.lock.room)?.encounters || []).every(e => !e.steps.includes(stepId));
+      }
+      return true;
+    }
+    function stepReached(id) {
+      if (!story) return true;
+      const i = story.data.steps.findIndex(st => st.id === id);
+      return i >= 0 && story.step >= i;
+    }
+    function cueLit(opts) {
+      if (opts.open && !connectorOpen(opts.open)) return false;
+      if (opts.step && !stepReached(opts.step)) return false;
+      if (opts.powered && story && !story.done.has(opts.powered)) return false;
+      return true;
+    }
+    // When each cue came on (performance time), for its one brightening.
+    const cueOnAt = new WeakMap();
+    const CUE_AMBER = 'rgba(255,184,92,0.9)';
+    function drawCue(x, y, opts, now, still) {
+      const lit = cueLit(opts);
+      const quiet = Boolean(opts.quiet);
+      if (lit && !cueOnAt.has(opts)) cueOnAt.set(opts, now);
+      if (!lit) cueOnAt.delete(opts);
+      // The housing: a small dark bracket with its lens, so the lamp reads as a fixture, not a pickup.
+      const s = quiet ? 0.8 : 1;
+      ctx.fillStyle = '#151a1f';
+      ctx.fillRect(x - 6 * s, y - 4 * s, 12 * s, 8 * s);
+      ctx.fillStyle = lit ? (opts.color || '#ffcf86') : '#3a2f22';
+      ctx.fillRect(x - 3 * s, y - 2 * s, 6 * s, 4 * s);
+      if (!lit) return;
+      // Steady (never flickering, unlike the set dressing's lamps); one easing up as it comes on.
+      const age = now - cueOnAt.get(opts);
+      const rise = still ? 1 : Math.min(1, age / 600);
+      const flare = still ? 0 : Math.max(0, 1 - Math.abs(age - 450) / 450) * 0.35;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      drawGlow(x, y, (quiet ? 18 : 30) * (1 + flare * 0.4), opts.glow || CUE_AMBER, { alpha: (quiet ? 0.42 : 0.8) * rise + flare }, now, true);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+
     // Back-wall pieces, landmarks, power runs, sheen and lights: after the
     // back walls, before the floors, ledges and actors.
     function drawDecorWall(view) {
@@ -7404,6 +7526,9 @@
           } else if (layer === 'trace') {
             const box = traceBox(d[1]);
             if (onScreen(view, box.x, box.y, box.w, box.h, 12)) drawTrace(d[1], d[2] || {}, now, still);
+          } else if (layer === 'cue') {
+            const [, x, y, opts = {}] = d;
+            if (onScreen(view, x - 32, y - 32, 64, 64)) drawCue(x, y, opts, now, still);
           } else if (layer === 'wet') {
             const [, x, y0, y1, w] = d;
             if (!onScreen(view, x, y0, w, y1 - y0)) continue;

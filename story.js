@@ -418,7 +418,8 @@
     'analyst-signature': { synth: 'carrier', gain: 0.13 },
     'playback-glitch': { synth: 'glitch', gain: 0.08 },
     'bulkhead-servo': { clip: 'robotMove', rate: 0.62, lowpass: 1800, gain: 0.55 },
-    'seal-release': { synth: 'hiss', gain: 0.12 },
+    // The bulkhead hiss: brief, once per door that really opens (see doorOpened in index.js).
+    'seal-release': { synth: 'hiss', gain: 0.13, dur: 0.42 },
     'relay-startup': { clip: 'laserReload', rate: 0.85, gain: 0.42 },
     'station-alarm': { synth: 'alarm', cycles: 6, gain: 0.07 },
     'distant-blast': { clip: 'grenadeExplosion', rate: 0.72, lowpass: 600, gain: 0.55 },

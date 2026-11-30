@@ -141,7 +141,7 @@ const LAYOUT = sandbox.SpaceStation;
   const alias = Object.fromEntries([...indexSrc.match(/const SET_ALIAS = \{([^}]*)\}/)[1].matchAll(/(\w+): '([\w-]+)'/g)].map(m => [m[1], m[2]]));
   const stageSets = JSON.parse(indexSrc.match(/const STAGE_SETS = (\{[^\n]*\});/)[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"'));
   const stageEnv = { station: null, jungle: 'jungle-planet', cyber: 'cyberpunk-city', desert: 'desert-temple-ruins' };
-  const LAYERS = new Set(['far', 'mid', 'near', 'back', 'lit', 'front', 'glow', 'trace', 'wet']);
+  const LAYERS = new Set(['far', 'mid', 'near', 'back', 'lit', 'front', 'glow', 'trace', 'wet', 'cue']);
   for (const [id, mission] of Object.entries(sandbox.SpaceMissions)) {
     const problems = [], crowd = [];
     const lookup = name => {
@@ -163,7 +163,7 @@ const LAYOUT = sandbox.SpaceStation;
       for (const d of room.decor || []) {
         const [layer] = d;
         if (!LAYERS.has(layer)) { problems.push(`${room.id}: layer ${layer}`); continue; }
-        if (layer === 'glow' || layer === 'trace' || layer === 'wet') continue;
+        if (layer === 'glow' || layer === 'trace' || layer === 'wet' || layer === 'cue') continue;
         const [, name, x, y, h, opts = {}] = d;
         const r = lookup(name);
         if (!r) { problems.push(`${room.id}: ${name} (not in a set this stage loads)`); continue; }
@@ -298,6 +298,35 @@ const quotaIds = new Set();
     const layout = LAYOUT.buildAuthored(mission, config, { validate: true });
     check(`mission ${data.mission}: validated route (start → exit, ladders, headroom, no softlocks, every room/anchor/entry reachable)`, layout.report.ok, layout.report.reasons.join('; '));
     const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
+    // Route cues (a 'cue' lamp or a trace with state): name real connectors, steps and anchors; stay clear of
+    // pickups and enemy entries (their tells), and never sit on, or run just above, a walkable surface (no false ledges).
+    {
+      const bad = [];
+      const conns = new Set(mission.connectors.map(c => c.id)), steps = new Set(data.steps.map(st => st.id)), anchorIds = new Set(Object.keys(data.anchors));
+      const supplies = mission.rooms.flatMap(r => (r.supplies || []).map(e => { const x = e[0] === 'ammo' ? e[2] : e[1]; const y = e[0] === 'ammo' ? e[3] : e[2]; return [x - 8, y - 30, 32, 30]; }));
+      const entries = mission.rooms.flatMap(r => (r.encounters || []).flatMap(e => e.entries.map(([x, y]) => [x - 20, y - 56, 72, 56])));
+      const hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+      // Standing band over each walkable surface: a cue there would read as part of the ledge or crowd its edge.
+      const ledges = layout.surfaces.map(sf => [sf.x0, sf.y - 10, sf.x1 - sf.x0, 12]);
+      let n = 0;
+      for (const room of mission.rooms) for (const d of room.decor || []) {
+        const opts = d[0] === 'cue' ? d[3] || {} : d[0] === 'trace' ? d[2] || {} : null;
+        if (!opts || (d[0] === 'trace' && !(opts.open || opts.step || opts.lead || opts.powered))) continue;
+        n++;
+        if (opts.open && !conns.has(opts.open)) bad.push(`${room.id}: open ${opts.open}`);
+        if (opts.step && !steps.has(opts.step)) bad.push(`${room.id}: step ${opts.step}`);
+        for (const k of ['lead', 'powered']) if (opts[k] && !anchorIds.has(opts[k])) bad.push(`${room.id}: ${k} ${opts[k]}`);
+        const boxes = d[0] === 'cue' ? [[d[1] - 8, d[2] - 6, 16, 12]]
+          : d[1].slice(1).map(([x, y], i) => { const [px, py] = d[1][i]; return [Math.min(x, px) - 3, Math.min(y, py) - 3, Math.abs(x - px) + 6, Math.abs(y - py) + 6]; });
+        // (A vertical run may pass behind a deck, as a riser does; only lamps and level runs could pass for a ledge.)
+        for (const b of boxes) for (const [what, list] of [['pickup', supplies], ['enemy entry', entries], ['walkable surface', ledges]]) {
+          if (what === 'walkable surface' && b[3] > b[2]) continue;
+          const o = list.find(o => hit(b, o));
+          if (o) bad.push(`${room.id}: ${d[0]} at ${b[0] | 0},${b[1] | 0} on a ${what} (${o.map(v => v | 0)})`);
+        }
+      }
+      check(`mission ${data.mission}: ${n} route cues name real ways, steps and anchors, clear of pickups, enemy entries and ledges`, n >= 2 && !bad.length, bad.join('; '));
+    }
     const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
     check(`mission ${data.mission}: at every gate phase, each required anchor (and finally the exit) is reachable by safe moves from the start, every earlier and same-phase anchor and every reachable checkpoint mark; checkpoint spawns are safe`, !plan.validation.reasons.length, plan.validation.reasons.slice(0, 8).join('; '));
     check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());

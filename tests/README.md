@@ -53,6 +53,10 @@ node tests/playthrough.mjs --stage=cyber --difficulty=hard
 node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1
 ```
 
+```bash
+node tests/playthrough.mjs --stage=cyber --short --sound=off
+```
+
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
 - `smoke.mjs` takes about 70 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
@@ -546,6 +550,63 @@ No emergency lock releases occurred after the change.
 - refused writes and unavailable storage;
 - held touch controls through death and the retry;
 - FIREFIGHT Retry same map and the Quickplay restart, by tap.
+
+## Route cues and feedback moments
+
+**Route cues**
+
+- **What they are:** a confusing transition gets one environmental pointer to the next action. Each cue is part of the room decor in `missions.js` and follows the story state:
+  - **Cue lamp** (`['cue', x, y, opts]`): a small steady amber lamp in a dark housing. It stays unlit until its way on is usable, then eases up once. It never flickers, unlike the set dressing's lamps.
+  - **Conduit** (a `trace` with state): `lead` pulses toward its anchor until the anchor is done, then holds steady. `powered` stays dark until its anchor is done.
+  - **State options:**
+    - `open: connector` lights once that door has opened and its encounter lock has released.
+    - `step: id` lights from that step on.
+    - `quiet` is for optional or hidden routes: smaller and dimmer.
+- **Where they are:**
+
+  | Mission | Cue |
+  | --- | --- |
+  | Station | the console drop and the shuttle hatch, lit with the escape; the service gate home, lit when it opens |
+  | Jungle | the canopy's annex roof hatch (quiet); the facility fence, the freight shortcut once the relay has power |
+  | CyberCity | the fork's tunnel doorway, plus a quieter lamp at the roof stair, lit once the toll is paid |
+  | CyberCity | the tunnel shutter, and the roof ledge (quiet) |
+  | CyberCity | an amber conduit from the lockdown door up beside each impound ladder to the terminal |
+  | CyberCity | after the terminal, a cyan run along the cargo rail toward the berth, and lamps at the chute and the gate, once they open |
+  | Ruins | a conduit under each power route's roof, leading from the hub ladder to its terminal |
+  | Ruins | in the hub, a dark conduit from each ladder to the inner threshold that lights when its terminal has power; the threshold lamp lights once both do |
+  | Ruins | the crypt ladder (quiet, optional) |
+
+- **Placement rules (node check):** every cue names a real connector, step or anchor. A lamp or a level conduit stays clear of pickups, enemy entries and the standing band above any walkable surface, so a cue never reads as a ledge or crowds a tell.
+- **Checked at gameplay zoom:** the CyberCity fork, tunnel, impound climb, terminal and berth, and both Ruins power routes and the hub. Each was checked on desktop 1280×720, phone portrait and short landscape 568×320.
+
+**Feedback moments**
+
+| Moment | Trigger | Response | Settings |
+| --- | --- | --- | --- |
+| Hard landing | a landing at least 135 units below the fall's highest point: more than any jump on the flat (a double jump rises about 127), so a deck drop or more | `landHard` in `combat-audio.js`, the jump's boot-and-gear family, lower and heavier (0.2 s, about 2.7 dB over the ground jump and 2.7 dB under a suit hit); a little grit at the boots | SFX Off: no sound. Reduced effects or particles off: no grit. A drop broken by cover doesn't count. |
+| Door opening | a story door that really opens, or an encounter lock releasing | the bulkhead servo and one brief seal hiss (0.42 s). Doors opening together share one, within 0.5 s | SFX Off: none. Restoring doors on entry or retry is silent. |
+| Sector clear | the room's locks releasing | the music dips to 0.6 for 2.6 s of play, then eases back; the "SECTOR CLEAR" marker shows as before | Presentation only: the doors are open and input works at once. A pause holds the lull. |
+
+**Smoke group `feedback`**
+
+- the cue state transitions:
+  - the fork, before and after the toll;
+  - the impound climb and the berth;
+  - the Ruins hub per terminal;
+  - the Station escape;
+- the hard landing: none on the flat, after a double jump or for a drop broken by cover; one for the console drop; SFX Off and reduced effects;
+- the door hiss: one per opening, shared, silent on restore, none with SFX Off;
+- the lull: once per clear, no wait, and it ends.
+
+**Playthrough rough-spots line**
+
+- `playthrough.mjs` now prints:
+  - hits whose source was off camera when they landed;
+  - rooms re-entered (backtracking);
+  - the time from each death back to play;
+  - the feedback moments that fired.
+- It fails a run whose title, Star Map or results screen scrolls or leaves the viewport.
+- New flags: `--short` (568×320) and `--sound=off` (Music and Sound effects Off).
 
 ## Audio auditions
 

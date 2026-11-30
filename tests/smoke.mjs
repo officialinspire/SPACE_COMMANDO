@@ -848,6 +848,91 @@ const GROUPS = {
     }
   },
 
+  // -------------------------------- route cues and three feedback moments
+  // Cue lamps and conduits follow the story; a hard landing, a door that
+  // really opens and a sector clear each give one restrained response.
+  async feedback() {
+    const FB = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.cue = (room, pick) => layout.rooms.find(r => r.id === room).decor.filter(d => d[0] === 'cue' || d[0] === 'trace').find(pick);
+      window.lit = d => cueLit(d[0] === 'cue' ? d[3] : d[2]);
+      window.fx = name => window.combatAudio.fxLog.filter(e => e.name === name).length;
+      window.sfx = id => storySfxLog.filter(e => e.id === id).length;
+      // Run a room's quota gate to its release: spawns without waits, each arrival defeated.
+      window.clearRoom = (roomId, x) => { const r = layout.rooms.find(o => o.id === roomId); spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(x, r.floor);
+        for (let i = 0; i < 60 * 240 && story.locks.length + (gateProgress(roomId)?.open ? 0 : 1) > 0; i++) {
+          for (const [k, v] of Object.entries(encounterState)) if (k.startsWith(roomId + '#') && v.next > 0) v.next = 0;
+          for (const e of enemies) if (e.encounter && e.encounter.startsWith(roomId)) damageEnemy(e, 999, 'rifle', 1);
+          player.health = 100; player.x = x; player.vx = 0; updateGame(STEP_MS);
+          if (gateProgress(roomId)?.open && !story.locks.length) break; }
+        return { open: Boolean(gateProgress(roomId)?.open), locks: story.locks.length }; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(FB);
+    await g.page.keyboard.press('Shift');   // unlock audio
+    // The CyberCity families' sheets load first, so its rooms spawn.
+    await g.ev(`campaignAt('cyber'); warmStageArt('cyber'); 1`); await g.page.waitForFunction(() => window.__ev(`enemyEligible('cyber', 'cybercity-thug')`), null, { timeout: 15000 }).catch(() => {});
+    // ---- Route cues follow the story.
+    let s = await g.ev(`(() => { campaignAt('cyber'); const tunnel = cue('toll-alley', d => d[0] === 'cue' && d[3].open === 'alley-tunnel'), stair = cue('toll-alley', d => d[0] === 'cue' && d[3].open === 'alley-stair');
+      feet(1600, 528); tick(2); const before = [lit(tunnel), lit(stair)];
+      const r = clearRoom('toll-alley', 1400); const after = [lit(tunnel), lit(stair)];
+      return { before, after, r, quiet: Boolean(stair[3].quiet) && !tunnel[3].quiet }; })()`);
+    check('cues: the toll-alley fork lamps stay dark until the toll is paid, then light (the roof stair quieter)', s.before.join() === 'false,false' && s.after.join() === 'true,true' && s.quiet, JSON.stringify(s));
+    s = await g.ev(`(() => { const climb = cue('impound', d => d[0] === 'trace' && d[2].lead === 'terminal'), rail = cue('impound', d => d[0] === 'trace' && d[2].open === 'impound-gate'), chute = cue('impound', d => d[0] === 'cue' && d[3].open === 'terminal-chute');
+      feet(4200, 528); tick(2); const before = { climb: lit(climb), rail: lit(rail), chute: lit(chute) };
+      story.done.add('terminal'); story.step = 1; beginStep(); syncDoors(); feet(4980, 248); tick(2); const during = { rail: lit(rail), chute: lit(chute) };
+      return { before, during }; })()`);
+    check('cues: the impound climb conduit leads to the terminal; the berth rail and chute lamp wait for the way through', s.before.climb && !s.before.rail && !s.before.chute, JSON.stringify(s));
+    s = await g.ev(`(() => { campaignAt('desert'); const a = cue('antechamber', d => d[0] === 'trace' && d[2].powered === 'terminal-a'), b = cue('antechamber', d => d[0] === 'trace' && d[2].powered === 'terminal-b'), door = cue('antechamber', d => d[0] === 'cue');
+      feet(3000, 388); tick(2); const s0 = [lit(a), lit(b), lit(door)];
+      story.done.add('terminal-a'); syncDoors(); tick(2); const s1 = [lit(a), lit(b), lit(door)];
+      story.done.add('terminal-b'); story.step = 1; beginStep(); syncDoors(); tick(2); const s2 = [lit(a), lit(b), lit(door)];
+      return { s0, s1, s2 }; })()`);
+    check('cues: the Ruins hub conduits light per terminal powered; the threshold lamp only once both are', s.s0.join() === 'false,false,false' && s.s1.join() === 'true,false,false' && s.s2.join() === 'true,true,true', JSON.stringify(s));
+    s = await g.ev(`(() => { campaignAt('station'); const gate = cue('reactor-floor', d => d[0] === 'cue'), hatch = cue('docking-collar', d => d[0] === 'cue');
+      const s0 = [lit(gate), lit(hatch)]; story.done.add('analyst'); story.done.add('scuttle'); story.step = 2; beginStep(); syncDoors(); const s1 = [lit(gate), lit(hatch)]; return { s0, s1 }; })()`);
+    check('cues: the Station service gate and shuttle hatch lamps light with the escape', s.s0.join() === 'false,false' && s.s1.join() === 'true,true', JSON.stringify(s));
+
+    // ---- Hard landing: a drop of a deck or more, once; never a jump on the flat or a ladder.
+    s = await g.ev(`(() => { campaignAt('station'); calm(); landLog.length = 0; const f0 = fx('landHard');
+      // A ground jump and a double jump on the flat.
+      feet(1200, 528); tick(5); pressedKeys.add('Space'); tick(16); pressedKeys.add('Space'); tick(80); const flat = landLog.length;
+      // Off the quarantine deck's upper level, landing on cover first: two short falls, no thump.
+      feet(1300, 388); tick(2); keyboardKeys.set('ArrowLeft', 1); let n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); tick(90); const staged = landLog.length;
+      // The console drop to the reactor floor (three decks).
+      feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); tick(90);
+      return { flat, staged, after: landLog.slice(), sounded: fx('landHard') - f0 }; })()`);
+    check('hard landing: no thump for a jump, a double jump or a drop broken by cover; one boot-and-gear thump for the console drop', s.flat === 0 && s.staged === 0 && s.after.length === 1 && s.after[0].fell >= 135 && s.after[0].sounded && s.sounded === 1, JSON.stringify(s));
+    // Drop again with SFX Off and with reduced effects.
+    s = await g.ev(`(() => { const drop = () => { feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); let n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); particles = []; let peak = 0; for (let i = 0; i < 90; i++) { updateGame(STEP_MS); peak = Math.max(peak, particles.filter(q => q.color === 'rgba(190,180,160,0.8)').length); } return peak; };
+      landLog.length = 0; const f0 = fx('landHard'); SETTINGS.sfx = false; const p1 = drop(); SETTINGS.sfx = true;
+      const fxOff = fx('landHard') - f0; const prev = SETTINGS.effects; SETTINGS.effects = 'reduced'; const p2 = drop(); SETTINGS.effects = prev;
+      return { log: landLog.map(l => l.sounded), fxOff, dustOn: p1, dustReduced: p2 }; })()`);
+    check('hard landing: SFX Off makes no sound; reduced effects drop the grit (each landing still counted once)', s.log.length === 2 && !s.log[0] && s.fxOff === 0 && s.dustOn > 0 && s.dustReduced === 0, JSON.stringify(s));
+
+    // ---- The bulkhead hiss: once per real opening, silent on restore.
+    s = await g.ev(`(() => { campaignAt('station'); calm(); storySfxLog.length = 0; doorLog.length = 0;
+      story.done.add('analyst'); syncDoors(); const one = { servo: sfx('bulkhead-servo'), hiss: sfx('seal-release') };
+      story.done.add('scuttle'); syncDoors(); syncDoors(); const two = { servo: sfx('bulkhead-servo'), hiss: sfx('seal-release'), log: doorLog.map(d => d.played) };
+      storySfxLog.length = 0; retryStage(); syncDoors(true); const restore = sfx('seal-release');
+      return { one, two, restore, spec: STORY.SFX['seal-release'] }; })()`);
+    check('door hiss: a real opening plays the servo and one brief hiss; two doors in one moment share it; a restart restores silently', s.one.servo === 1 && s.one.hiss === 1 && s.two.hiss === 1 && s.two.log.join() === 'true,false' && s.restore === 0 && s.spec.dur <= 0.5, JSON.stringify(s));
+    s = await g.ev(`(() => { advance = n => { for (let i = 0; i < n; i++) updateGame(STEP_MS); }; advance(40); storySfxLog.length = 0; SETTINGS.sfx = false; story.done.add('analyst'); syncDoors(); const off = storySfxLog.length; SETTINGS.sfx = true; return off; })()`);
+    check('door hiss: none with SFX Off', s === 0, String(s));
+
+    // ---- The lull after a sector clear: music dips, nothing waits.
+    s = await g.ev(`(() => { campaignAt('cyber'); lullLog.length = 0; storySfxLog.length = 0; const r = clearRoom('toll-alley', 1400);
+      tellDuckUntil = 0; const lulling = elapsedTime < lullUntil, duck = musicDuck(); const lulls = lullLog.length, hiss = sfx('seal-release');
+      // The way on is open at once and the player moves at once.
+      const shut = story.locks.length; const x0 = player.x; keyboardKeys.set('ArrowRight', 1); for (let i = 0; i < 20; i++) updateGame(STEP_MS); keyboardKeys.clear(); const moved = player.x - x0;
+      for (let i = 0; i < 60 * 3; i++) { enemies = []; updateGame(STEP_MS); } tellDuckUntil = 0; const after = elapsedTime < lullUntil;
+      return { r, lulls, lulling, duck, after, shut, moved: Math.round(moved), hiss }; })()`);
+    check('lull: a sector clear dips the music once (and hisses the doors once); the doors are open and the player moves at once; the music returns', s.lulls === 1 && s.lulling && s.duck === 0.6 && !s.after && s.shut === 0 && s.moved > 20 && s.hiss === 1, JSON.stringify(s));
+    check('feedback group: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
   // ------------------------------------------------------ desktop keyboard
   async keyboard() {
     const g = await page({ films: false });

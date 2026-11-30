@@ -679,7 +679,9 @@
       ['back', 'props:bulkhead-trim', 752, 528, 104],
       ['back', 'props:wall-lamp', 718, 430, 22],
       ['glow', 730, 444, 44, AMBER, { flicker: true }],
-      ['glow', 110, 474, 80, 'rgba(244,195,123,0.22)']
+      ['glow', 110, 474, 80, 'rgba(244,195,123,0.22)'],
+      // Route cue: the shuttle hatch lights once the escape is on.
+      ['cue', 214, 432, { step: 'escape' }]
     ],
     'quarantine-deck': [
       // The breached door: a lintel and a ribbed column, red light either side.
@@ -755,7 +757,9 @@
       ['back', 'props:breaker-cabinet', 4700, 528, 52],
       ['back', 'props:rail-endcap', 5980, 470, 24, { flip: true }],
       ['back', 'props:wall-lamp', 6080, 430, 20],
-      ['glow', 6090, 442, 44, AMBER, { flicker: true }]
+      ['glow', 6090, 442, 44, AMBER, { flicker: true }],
+      // Route cue: the service gate home, lit once it opens with the countdown.
+      ['cue', 3922, 426, { open: 'service-gate' }]
     ],
     'gantry-landing': [
       ['back', 'props:wall-lamp', 4640, 180, 18],
@@ -776,7 +780,9 @@
       ['back', 'props:conduit-junction', 5604, 54, 20],
       ['back', 'props:conduit-junction', 5750, 54, 20, { flip: true }],
       ['glow', 5684, 74, 56, SCREEN, { flicker: true }],
-      ['glow', 5684, 40, 90, ALARM, { pulse: 1800, alpha: 0.6 }]
+      ['glow', 5684, 40, 90, ALARM, { pulse: 1800, alpha: 0.6 }],
+      // Route cue: the drop to the reactor floor, the way out once armed.
+      ['cue', 6030, 84, { step: 'escape' }]
     ]
   });
 
@@ -817,6 +823,8 @@
       ['glow', 1890, 268, 26, MOSS, { pulse: 3600 }],
       ['back', 'kit:glowing-fungi', 2470, 258, 16, { hang: true, flip: true }],
       ['glow', 2480, 268, 26, MOSS, { pulse: 3600 }],
+      // Route cue (quiet: the hidden way): the annex roof hatch.
+      ['cue', 2966, 208, { open: 'canopy-roof', quiet: true }],
       // Hangs over the high bough walk: it fades whenever someone is under it.
       ['front', 'kit:hanging-vines', 1900, 140, 90, { hang: true }]
     ],
@@ -853,7 +861,9 @@
       ['back', 'props:breaker-cabinet', 5566, 528, 54, { flip: true }],
       ['back', 'props:vent-panel', 5250, 330, 34],
       ['back', 'props:vent-panel', 5700, 330, 34, { flip: true }],
-      ['back', 'kit:hanging-vines', 5140, 262, 70, { hang: true }]
+      ['back', 'kit:hanging-vines', 5140, 262, 70, { hang: true }],
+      // Route cue: the facility fence, the freight shortcut once the relay has power.
+      ['cue', 5880, 426, { open: 'freight-fence' }]
     ],
     'freight-gantry': [
       ['mid', 'kit:stone-ledge', 6320, 560, 260, { tone: 'haze', alpha: 0.8, flip: true }],
@@ -897,7 +907,10 @@
       ['lit', 'kit:neon-fixture', 1760, 420, 26, { flip: true }],
       ['glow', 1788, 408, 52, 'rgba(255,170,80,0.32)', { flicker: true }],
       ['back', 'props:wall-lamp', 2000, 300, 20],
-      ['glow', 2010, 312, 44, AMBER, { flicker: true }]
+      ['glow', 2010, 312, 44, AMBER, { flicker: true }],
+      // Route cues at the fork, once the toll is paid: the tunnel lit, the roof stair quieter.
+      ['cue', 2286, 426, { open: 'alley-tunnel' }],
+      ['cue', 2286, 286, { open: 'alley-stair', quiet: true }]
     ],
     'utility-tunnel': [
       ['back', 'props:cable-tray', 2324, 454, 12, { hang: true, w: 1476, tile: true, alpha: 0.75 }],
@@ -906,14 +919,16 @@
       ['back', 'props:vent-panel', 2860, 482, 18],
       ['back', 'props:wall-lamp', 3200, 500, 16], ['glow', 3208, 510, 30, AMBER, { flicker: true, alpha: 0.6 }],
       ['back', 'props:conduit-junction', 3460, 486, 16],
-      ['back', 'props:wall-lamp', 3700, 500, 16], ['glow', 3708, 510, 30, AMBER, { flicker: true, alpha: 0.6 }]
+      // Route cue: the shutter into the impound (it replaces the last maintenance lamp).
+      ['cue', 3786, 468, { open: 'tunnel-impound' }]
     ],
     'neon-roof': [
       // The exposed route: the transit ring over the towers, the freight
       // gantries between, a utility block close by.
       ['far', 'city:far-skyline', 2150, 360, 240],
       ['mid', 'city:freight-district', 2350, 400, 150],
-      ['near', 'city:utility-right', 3380, 404, 120]
+      ['near', 'city:utility-right', 3380, 404, 120],
+      ['cue', 3786, 352, { open: 'roof-impound', quiet: true }]
     ],
     'impound': [
       ['far', 'city:far-skyline', 4400, 176, 130, { p: 0.3 }],
@@ -930,7 +945,14 @@
       // Impound bays on the floor: dividers, each with its red lamp.
       ['back', 'props:bulkhead-trim', 4196, 528, 126], ['glow', 4210, 410, 36, WARN, { pulse: 1400 }],
       ['back', 'props:bulkhead-trim', 4616, 528, 126], ['glow', 4630, 410, 36, WARN, { pulse: 1400 }],
-      ['back', 'props:bulkhead-trim', 5036, 528, 126], ['glow', 5050, 410, 36, WARN, { pulse: 1400 }]
+      ['back', 'props:bulkhead-trim', 5036, 528, 126], ['glow', 5050, 410, 36, WARN, { pulse: 1400 }],
+      // Route cues. The climb: a conduit from the lockdown door up beside
+      // each ladder to the terminal cabinet, pulsing toward it until it is used.
+      ['trace', [[3880, 470], [4022, 470], [4022, 404], [4422, 404], [4422, 176], [5010, 176]], { lead: 'terminal', lamp: 'rgba(255,190,110,0.75)', width: 4 }],
+      // Then the berth: a cyan run along the cargo rail toward it, and a lamp at each way through, once they open.
+      ['trace', [[4420, 272], [5560, 272]], { open: 'impound-gate', lamp: 'rgba(110,230,255,0.8)', width: 3 }],
+      ['cue', 5262, 146, { open: 'terminal-chute' }],
+      ['cue', 5262, 426, { open: 'impound-gate' }]
     ],
     'courier-berth': [
       ['far', 'city:far-skyline', 5300, 450, 200],
@@ -964,7 +986,13 @@
     'antechamber': [
       ['back', 'kit:bronze-lamp', 2690, 262, 26, { hang: true }], ['glow', 2698, 290, 44, LAMP, { flicker: true }],
       // Mineral glints by the two ways down and up: the routes to the terminals.
-      ['glow', 2776, 380, 22, MINERAL(0.3)], ['glow', 3306, 262, 22, MINERAL(0.3)]
+      ['glow', 2776, 380, 22, MINERAL(0.3)], ['glow', 3306, 262, 22, MINERAL(0.3)],
+      // Route cues: a dark conduit from each way to its terminal, lit when
+      // that terminal has power, both into the inner threshold; its lamp
+      // comes on when it opens.
+      ['trace', [[2792, 380], [2792, 276], [3354, 276], [3354, 300]], { powered: 'terminal-a', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }],
+      ['trace', [[3318, 262], [3318, 318], [3354, 318]], { powered: 'terminal-b', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }],
+      ['cue', 3362, 280, { open: 'inner-threshold' }]
     ],
     'lower-tunnel': [
       // Collapsed and low: rubble, warm lamps, glints toward terminal A.
@@ -974,7 +1002,9 @@
       ['back', 'kit:bronze-lamp', 2850, 402, 24, { hang: true }], ['glow', 2858, 428, 40, LAMP, { flicker: true }],
       ['back', 'kit:bronze-lamp', 3600, 402, 24, { hang: true }], ['glow', 3608, 428, 40, LAMP, { flicker: true }],
       ['glow', 3900, 500, 16, MINERAL(0.22)], ['glow', 4250, 470, 18, MINERAL(0.3)], ['glow', 4470, 490, 22, MINERAL(0.4)],
-      ['glow', 4576, 480, 34, MINERAL(0.5), { pulse: 2800 }]
+      ['glow', 4576, 480, 34, MINERAL(0.5), { pulse: 2800 }],
+      // Route cue: the conduit under the roof from the hub ladder to terminal A.
+      ['trace', [[2800, 414], [4576, 414], [4576, 452]], { lead: 'terminal-a', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }]
     ],
     'pillared-gallery': [
       // Tall and pale-lit from above; glints toward terminal B.
@@ -982,7 +1012,9 @@
       ['back', 'ruins:near-arch-colonnade', 3980, 248, 118, { tone: 'dim', flip: true }],
       ['glow', 3040, 150, 70, DAY], ['glow', 3640, 150, 70, DAY],
       ['glow', 3950, 236, 16, MINERAL(0.22)], ['glow', 4300, 230, 18, MINERAL(0.3)], ['glow', 4470, 236, 22, MINERAL(0.4)],
-      ['glow', 4576, 212, 34, MINERAL(0.5), { pulse: 2800 }]
+      ['glow', 4576, 212, 34, MINERAL(0.5), { pulse: 2800 }],
+      // Route cue: the conduit under the ceiling from the hub ladder to terminal B.
+      ['trace', [[3320, 136], [4576, 136], [4576, 184]], { lead: 'terminal-b', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }]
     ],
     'sanctum': [
       ['back', 'ruins:near-arch-colonnade', 3720, 388, 122, { tone: 'dim' }],
@@ -991,7 +1023,9 @@
     'archive': [
       // The reveal, framed dark: shadowed arches around one mineral light.
       ['back', 'ruins:near-arch-colonnade', 4930, 388, 240, { tone: 'shade' }],
-      ['glow', 5266, 340, 90, MINERAL(0.42), { pulse: 3600 }]
+      ['glow', 5266, 340, 90, MINERAL(0.42), { pulse: 3600 }],
+      // Route cue (quiet, optional): the crypt ladder down.
+      ['cue', 5132, 368, { step: 'activate', quiet: true }]
     ],
     'crypt': [
       ['back', 'kit:bronze-lamp', 5000, 402, 22, { hang: true }], ['glow', 5008, 426, 36, LAMP, { flicker: true }],

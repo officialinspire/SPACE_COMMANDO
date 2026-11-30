@@ -274,8 +274,8 @@
       return dur;
     },
     // Seal release: a decaying high hiss.
-    hiss(ctx, out, t) {
-      const dur = 0.7;
+    hiss(ctx, out, t, o = {}) {
+      const dur = o.dur || 0.7;
       const n = noiseSource(ctx, t, dur);
       const hp = filter(ctx, 'highpass', 2600);
       const g = ctx.createGain();
@@ -446,6 +446,27 @@
       }
       return 0.12;
     },
+    // Hard landing (a drop of a deck or more): the jump's boot-and-gear
+    // family, heavier and lower. A dull boot thump (90 → 44 Hz), a short
+    // grit scuff and the kit settling a beat later in three small ticks.
+    // About 0.2 s; never a hit (no crackle), never an alarm.
+    landHard(ctx, out, t) {
+      const thump = osc(ctx, 'sine', 90, t, 0.1);
+      thump.frequency.exponentialRampToValueAtTime(44, t + 0.1);
+      const tg = ctx.createGain(); env(tg.gain, t, [[0, 0], [0.004, 1], [0.1, 0]]);
+      thump.connect(tg).connect(out);
+      const scuff = noiseSource(ctx, t, 0.07);
+      const sb = filter(ctx, 'bandpass', 700, 1.1);
+      const sg = ctx.createGain(); env(sg.gain, t, [[0, 0], [0.005, 0.4], [0.07, 0]]);
+      scuff.connect(sb).connect(sg).connect(out);
+      for (const [at, f] of [[0.06, 2900], [0.1, 3800], [0.15, 3300]]) {
+        const tick = noiseSource(ctx, t + at, 0.022);
+        const tb = filter(ctx, 'bandpass', f, 9);
+        const kg = ctx.createGain(); env(kg.gain, t + at, [[0, 0], [0.001, 0.6], [0.022, 0]]);
+        tick.connect(tb).connect(kg).connect(out);
+      }
+      return 0.2;
+    },
     // Air jump: the suit assist, a restrained rising pulse (230 → 380 Hz)
     // with a soft high air puff. Pitched and shaped apart from the boots.
     jumpAir(ctx, out, t) {
@@ -526,7 +547,7 @@
   };
   // Volume, group and minimum gap (s) per foley cue.
   const FX = {
-    jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
+    jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], landHard: [0.42, 'foley', 0.25], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
     suitHit: [0.42, 'self', 0.12], pickupAmmo: [0.5, 'pickup', 0.06], pickupGold: [0.2, 'pickup', 0.06], pickupHealth: [0.26, 'pickup', 0.06]
   };
   const FX_LIMITS = { foley: 2, self: 1, pickup: 2 };
