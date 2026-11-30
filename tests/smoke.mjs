@@ -74,11 +74,16 @@ const HELPERS = `
   window.tick = (n, key) => { for (let i = 0; i < n && gameState === 'play'; i++) { if (key) keyboardKeys.set(key, 1); updateGame(STEP_MS); } if (key) keyboardKeys.delete(key); return gameState; };
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
-  window.use = id => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS); tick(3); };
+  // Interact at an anchor. The analyst's staged recovery scene is played through (Next) unless \`keep\` asks to leave it open.
+  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS);
+    if (!keep) { let guard = 0; while (scene && scene.stage && guard++ < 40) advanceScene(); } tick(3); };
   window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
   window.drive = () => { const seen = { timers: [], scenes: [], steps: [] }; let guard = 0;
-    while (gameState === 'play' && guard++ < 40) {
+    // A mid-stage film (the hauler reveal) is skipped like a scene; its still scene follows.
+    const skipFilm = () => { if (window.commandoFilm.open()) { seen.scenes.push('film:' + window.commandoFilm.open().src.split('/').pop()); finishFilm('t'); } if (scene) { seen.scenes.push(scene.id); closeScene(true); } };
+    while ((gameState === 'play' || gameState === 'cinematic' || gameState === 'scene') && guard++ < 40) {
+      skipFilm(); if (gameState !== 'play') continue;
       calm(); const step = story.data.steps[story.step]; seen.steps.push(step.id);
       if (story.timer !== null) seen.timers.push(Math.round(story.timer));
       if (step.type === 'interact') for (const id of step.anchors) { if (!story.done.has(id)) use(id); if (scene) { seen.scenes.push(scene.id); closeScene(true); } }
@@ -89,6 +94,26 @@ const HELPERS = `
     if (scene) { seen.scenes.push(scene.id); closeScene(true); }
     return { ...seen, state: gameState, end: endKind }; };
   1`;
+
+// A menu target on another tab or page: tap (or click) through the tabs and
+// Next pages as a player would, until it is visible. Returns the presses used.
+async function reveal(g, target, { tap = true } = {}) {
+  const press = async loc => { if (tap) await loc.tap(); else await loc.click(); await wait(80); };
+  const presses = [];
+  if (await target.isVisible()) return presses;
+  const tabs = g.page.locator('.menu-layer .menu-tab');
+  const tabCount = await tabs.count();
+  for (let t = 0; t < Math.max(1, tabCount); t++) {
+    if (tabCount && await tabs.nth(t).isVisible()) { await press(tabs.nth(t)); presses.push('tab ' + t); }
+    for (let i = 0; i < 12 && !(await target.isVisible()); i++) {
+      const next = g.page.locator('.menu-layer .pager-next');
+      if (!(await next.isVisible()) || (await next.getAttribute('aria-disabled')) === 'true') break;
+      await press(next); presses.push('next');
+    }
+    if (await target.isVisible()) return presses;
+  }
+  return presses;
+}
 
 // CDP touch for real multi-touch.
 async function touch(g) {
@@ -171,17 +196,17 @@ const GROUPS = {
     check('checkpoint: recovering the drive saves a checkpoint', s.step === 1 && s.cp === 1 && s.saved === 1, JSON.stringify(s));
     await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); 1`); await wait(200);
     const deadOpts = await g.ev(`endKind + ':' + endOptions.map(o => o[0]).join('|')`);
-    check('death: game over offers checkpoint retry and restart', deadOpts === 'dead:Retry from checkpoint|Restart stage|Star map', deadOpts);
-    await k.press('Enter'); await wait(300);
+    check('death: game over offers checkpoint retry (primary), restart and back', deadOpts === 'dead:Retry checkpoint|Restart mission|Back', deadOpts);
+    await wait(150); await k.press('Enter'); await wait(300);
     s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id, hp: player.health })`);
     check('retry from checkpoint: at the checkpoint, no film or opening scene', s.gs === 'play' && s.step === 1 && !s.film && !s.scene && s.hp > 0, JSON.stringify(s));
-    await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); endSelection = 1; 1`); await wait(200); await k.press('Enter'); await wait(300);
-    s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id })`);
-    check('restart stage: from the start, opening scene but no film', s.gs === 'scene' && s.scene === 'docking' && s.step === 0 && !s.film, JSON.stringify(s));
-    await g.ev(`closeScene(true); handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
+    await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); endSelection = 1; 1`); await wait(400); await k.press('Enter'); await wait(300);
+    s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id, orders: story.queue.concat(story.caption ? [story.caption.line] : []).map(l => l.id) })`);
+    check('restart mission: from the start, no film and no replay of the opening scene (its order comes over the radio)', s.gs === 'play' && !s.scene && s.step === 0 && !s.film && s.orders.includes('dock-orders'), JSON.stringify(s));
+    await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
     const rows = await g.page.evaluate(() => [...document.querySelectorAll('.menu-layer .menu-row')].map(r => r.textContent.trim().split('\n')[0]));
     await g.page.locator('.menu-row', { hasText: 'Retry stage' }).click(); await wait(300);
-    check('pause → Retry stage restarts the stage', (await g.ev(`gameState + ':' + (scene && scene.id)`)) === 'scene:docking', rows.join('|'));
+    check('pause → Retry stage restarts the stage (in play, no scene replay)', (await g.ev(`gameState + ':' + (scene && scene.id) + ':' + story.step`)) === 'play:null:0', rows.join('|'));
     // Quickplay: no film, no story, campaign untouched.
     await g.ev(`closeScene(true); 1`);
     const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
@@ -272,10 +297,16 @@ const GROUPS = {
       await g.ev(`drain(); use('recorder'); drain(); feet(4200, 528); tick(3); drain(); quiet(); use('relay'); 1`);
       s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), fence: blocks('relay-fence') })`);
       check(`jungle ${label}: restoring the relay opens the facility fence (the freight shortcut)`, s.step === 'upload' && !s.shut.includes('relay-fence') && !s.fence, JSON.stringify(s));
-      // The upload: the reply is heard during the hold, before the hauler step.
-      s = await g.ev(`(() => { tp('relay'); let replyAt = null; for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'upload'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); if (replyAt === null && story.heard.has('relay-heard')) replyAt = story.hold / (story.data.steps[story.step].seconds * 1000); } drain(); return { step: story.data.steps[story.step].id, replyAt, heard: [...story.heard] }; })()`);
+      // The upload: something answers during the hold; once the defense settles, the hauler reveal
+      // (films off here: its still scene) explains it and gives the boarding order, once.
+      s = await g.ev(`(() => { tp('relay'); let replyAt = null; for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'upload'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); if (replyAt === null && story.heard.has('relay-answer')) replyAt = story.hold / (story.data.steps[story.step].seconds * 1000); }
+        let n = 0; while (gameState === 'play' && n++ < 60 * 12) { enemies = []; player.health = 100; updateGame(STEP_MS); }
+        const reveal = { gs: gameState, scene: scene && scene.id, gantry: Boolean(encounterState['freight-gantry#0']) }; const shown = [];
+        for (let i = 0; i < 10 && scene; i++) { shown.push(sceneCaption.querySelector('.caption-text').textContent.slice(0, 60)); advanceScene(); }
+        drain(); return { step: story.data.steps[story.step].id, replyAt, reveal, shown, fired: story.fired.has('hauler-reveal'), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.fired.includes('hauler-reveal'), heard: [...story.heard] }; })()`);
       const at = id => s.heard.indexOf(id);
-      check(`jungle ${label}: order — mast, recorder, the elves, relay power, the reply during the upload, then the hauler`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-heard') && at('relay-heard') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler', JSON.stringify({ replyAt: s.replyAt, step: s.step, heard: s.heard }));
+      check(`jungle ${label}: order — mast, recorder, the elves, relay power, an answer during the upload, then the hauler reveal (who, why, the cargo bay) and the elf question after it`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-answer') && at('relay-answer') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler'
+        && s.reveal.gs === 'scene' && s.reveal.scene === 'hauler-arrival' && !s.reveal.gantry && s.shown.length === 3 && /CyberCity survey hauler/.test(s.shown[0]) && /cargo bay/.test(s.shown[2]) && s.fired && s.cp, JSON.stringify({ replyAt: s.replyAt, step: s.step, reveal: s.reveal, shown: s.shown, fired: s.fired, cp: s.cp, heard: s.heard }));
       // The hauler holds its ramp while the gantry's wave is under way.
       s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: statusLog.some(n => n.key === 'exit' && n.critical && /ramp/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
       check(`jungle ${label}: the hauler won't take the player while the gantry is under fire (and says why)`, s.gs === 'play' && s.x < 6440 && s.hint, JSON.stringify(s));
@@ -285,7 +316,7 @@ const GROUPS = {
       await g.ev(`campaignAt('jungle'); feet(3040, 528); tick(3); 1`);
       const opts1 = await g.ev(`__die()`); await wait(700);
       s = await g.ev(`__retryCp()`);
-      check(`jungle ${label}: the ground route's annex doorway saves the same checkpoint; retry restores it (step, mark, position)`, opts1.startsWith('dead:Retry from checkpoint') && s.gs === 'play' && s.step === 0 && s.fired.includes('annex') && s.x === 3060 && s.y === 528, JSON.stringify({ opts1, ...s }));
+      check(`jungle ${label}: the ground route's annex doorway saves the same checkpoint; retry restores it (step, mark, position)`, opts1.startsWith('dead:Retry checkpoint') && s.gs === 'play' && s.step === 0 && s.fired.includes('annex') && s.x === 3060 && s.y === 528, JSON.stringify({ opts1, ...s }));
       // ---- CyberCity
       await g.ev(`campaignAt('cyber')`);
       s = await g.ev(`({ authored: layout.authored, width: worldWidth, shut: shut(), gate: blocks('impound'), chute: blocks('security-chute') })`);
@@ -304,8 +335,9 @@ const GROUPS = {
       s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), gate: storyPlan.doors.find(d => d.id === 'impound').solid, heard: [...story.heard] })`);
       const ca = id => s.heard.indexOf(id);
       check(`cyber ${label}: order — scan, toll, bypass tip, lockdown, then the gate opens`, ca('cyber-scan') >= 0 && ca('cyber-scan') < ca('cyber-toll') && ca('cyber-toll') < ca('cyber-bypass') && ca('cyber-bypass') < ca('cyber-lockdown') && ca('cyber-lockdown') < ca('cyber-gate') && s.step === 'courier' && !s.shut.includes('impound') && !s.shut.includes('security-chute'), JSON.stringify(s.heard));
-      s = await g.ev(`(() => { quiet(); toExit(); tick(30); const sc = scene && scene.id; if (scene) closeScene(true); tick(5); return { sc, gs: gameState, end: endKind, desert: /desert/i.test(STORY.STAGES.cyber.clear) }; })()`);
-      check(`cyber ${label}: the courier launch plays its scene, clears the stage and diverts to the desert`, s.sc === 'escape' && s.gs === 'gameover' && s.end === 'cleared' && s.desert, JSON.stringify(s));
+      // The boarding lead-in (staged), then the launch stills: skipping each in turn still clears the stage.
+      s = await g.ev(`(() => { quiet(); toExit(); tick(30); const chain = []; while (scene && chain.length < 4) { chain.push(scene.id); closeScene(true); } tick(5); return { sc: chain.join('>'), gs: gameState, end: endKind, desert: /desert/i.test(STORY.STAGES.cyber.clear) }; })()`);
+      check(`cyber ${label}: the courier launch plays its scene, clears the stage and diverts to the desert`, s.sc === 'courier-board>escape' && s.gs === 'gameover' && s.end === 'cleared' && s.desert, JSON.stringify(s));
       // The fork's lower side (the tunnel doorway): checkpoint, death, retry there.
       await g.ev(`campaignAt('cyber'); feet(2330, 528); tick(3); 1`);
       await g.ev(`__die()`); await wait(700);
@@ -322,9 +354,9 @@ const GROUPS = {
       s = await g.ev(`(() => { quiet(); use('terminal-b'); drain(); const one = { step: story.step, shut: shut() }; quiet(); use('terminal-a'); drain(); return { one, step: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
       check(`ruins ${label}: gallery then tunnel — one terminal keeps the threshold shut, both open it (checkpoint at the last terminal)`, s.one.step === 0 && s.one.shut.includes('threshold') && s.step === 'activate' && !s.shut.includes('threshold') && s.shut.includes('extraction-seal') && s.cp === 'terminal-a', JSON.stringify(s));
       // The archive: locked out while rangers hold it; then the drive, the reveal scene, the uplink.
-      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); return { locked, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
-      check(`ruins ${label}: the archive is locked out while rangers hold it; the drive opens the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
-      s = await g.ev(`(() => { closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
+      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const lead = scene && scene.id; let k = 0; while (scene && scene.stage && k++ < 20) advanceScene(); return { locked, lead, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
+      check(`ruins ${label}: the archive is locked out while rangers hold it; the drive goes in on screen (staged), then the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.lead === 'archive-insert' && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
+      s = await g.ev(`(() => { while (scene) closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
         for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'uplink'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); for (const id of ['uplink-cut', 'uplink-lying', 'uplink-done']) if (at[id] == null && (story.heard.has(id) || story.queue.some(l => l.id === id) || story.caption?.line.id === id)) at[id] = +(story.hold / (step.seconds * 1000)).toFixed(2); }
         return { stepWas: step.id, seconds: step.seconds, at, now: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
       check(`ruins ${label}: the uplink keeps its 22 s and its cue timing (cut ≈0.4, lying ≈0.6, done ≈0.9), then opens the extraction passage`, s.stepWas === 'uplink' && s.seconds === 22 && Math.abs(s.at['uplink-cut'] - 0.4) < 0.03 && Math.abs(s.at['uplink-lying'] - 0.6) < 0.03 && Math.abs(s.at['uplink-done'] - 0.9) < 0.03 && s.now === 'extract' && !s.shut.includes('extraction-seal') && s.cp === 'archive', JSON.stringify(s));
@@ -418,7 +450,7 @@ const GROUPS = {
       await g2.ev(HELPERS); await g2.ev(MH);
       await g2.ev(`warmExpansionArt('${stage}'); 1`);
       await g2.page.waitForFunction(([m, o]) => window.__ev(`!!expansionFailed['${m}'] && !!expansionArt['${o}']`), [missing, other], { timeout: 15000 }).catch(() => {});
-      const r = await g2.ev(`(() => { campaignAt('${stage}'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(${onlyAt[0]}, ${onlyAt[1]});
+      const r = await g2.ev(`(() => { campaignAt('${stage}'); story.heard.add('jungle-orders'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(${onlyAt[0]}, ${onlyAt[1]});
         for (let i = 0; i < 60 * 8; i++) { player.health = 100; updateGame(STEP_MS); }
         const only = { types: enemies.map(e => e.type), state: encounterState['${onlyRoom}#0'], lock: (encounterState['lock:${onlyRoom}:' + story.data.steps[story.step].id] || {}).state || 'none', locks: story.locks.length };
         enemies = []; story.step = ${mixedStep}; ${mixedStep ? "story.timer = null; story.hold = 0;" : ''} feet(${mixedAt[0]}, ${mixedAt[1]}); const seen = new Set();
@@ -537,11 +569,12 @@ const GROUPS = {
       await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); 1`);
       await g.page.locator('.waypoint').nth(0).tap(); await wait(80);
       const btn = g.page.locator('.map-actions .action-firefight');
-      await btn.scrollIntoViewIfNeeded();
+      await reveal(g, btn);
       const box = await btn.boundingBox();
       await btn.tap(); await wait(300);
       const s1 = await g.ev(`({ gs: gameState, mode: playMode, hud: !document.getElementById('story-hud').hidden || null })`);
-      await g.ev(`ffRun(400); 1`); await wait(200);
+      // (Past the results screen's 280 ms arming window, whenever the run ended.)
+      await g.ev(`ffRun(400); 1`); await wait(450);
       const back = g.page.locator('.menu-layer .menu-row', { hasText: 'Return to Star Map' });
       await back.tap(); await wait(200);
       const s2 = await g.ev(`gameState`);
@@ -645,6 +678,417 @@ const GROUPS = {
     await g.close();
   },
 
+  // ------------------------------------------- checkpoints, Retry and Restart
+  // The notice, the death-screen actions, what a retry restores and what it
+  // leaves behind, old saves, storage failure, rapid taps, repeated failures,
+  // FIREFIGHT Retry Same Map, Quickplay's restart and input-to-playable time.
+  async checkpoint() {
+    const CP = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.die = () => { player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return endKind + ':' + endOptions.map(o => o[0]).join('|'); };
+      window.notes = () => statusLog.filter(n => n.key === 'checkpoint').map(n => n.text);
+      // What a retry must not carry: damage context, held input, comms, stale notices, old sounds.
+      window.carry = () => ({ hit: Boolean(lastHit || fatalHit || hitMarks['-1'] || hitMarks['0'] || hitMarks['1']), overlay: damageOverlayTimer, keys: keyboardKeys.size + touchKeys.size + pressedKeys.size,
+        caption: Boolean(story && story.caption), status: statusState.current && statusState.current.key, fx: window.combatAudio && window.combatAudio.fxVoices ? window.combatAudio.fxVoices() : 0, bullets: enemyBullets.length + bullets.length + grenades.length, banner: Boolean(stageBanner) });
+      // Footing: on a floor after a second of standing still, clear of solids and shut doors, unhurt, objective shown.
+      window.footing = () => { const hp0 = player.health; calm(); player.invulnTimer = 0; const y0 = player.y; for (let i = 0; i < 60; i++) { enemies = []; enemyBullets = []; updateGame(STEP_MS); }
+        const body = { x: player.x, y: player.y, width: player.width, height: player.height };
+        const inside = obstacles.some(o => rectIntersect(body, o));
+        syncStoryHud();
+        return { ground: player.onGround && !player.isClimbing, fell: Math.round(player.y - y0), inside, hurt: player.health < hp0, objective: !storyHud.hidden && objectiveText.textContent.trim(), stepId: story.data.steps[story.step].id, gs: gameState }; };
+      1`;
+    {
+      const g = await page({ films: true });
+      await g.ev(CP);
+      // ---- The notice: once per checkpoint, in the status lane, never over dialogue.
+      let s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; say(['dock-orders']); updateGame(STEP_MS); const line = story.caption && story.caption.line.id;
+        story.step = 1; beginStep(); saveCheckpoint('analyst'); saveCheckpoint('analyst'); updateGame(STEP_MS);
+        return { notes: notes(), lane: !statusBox.hidden && statusBox.textContent, caption: story.caption && story.caption.line.id, line, live: statusLive.textContent, queue: story.queue.map(l => l.id) }; })()`);
+      check('checkpoint notice: "Checkpoint saved" once in the status lane; the line already speaking carries on', s.notes.join() === 'Checkpoint saved' && /Checkpoint saved/.test(s.lane) && s.line === 'dock-orders' && s.caption === 'dock-orders' && /Checkpoint saved/.test(s.live), JSON.stringify(s));
+      s = await g.ev(`(() => { updateStatus(5000); statusLog.length = 0; story.step = 2; beginStep(); saveCheckpoint('scuttle'); return notes(); })()`);
+      check('checkpoint notice: a later checkpoint gets its own notice', s.join() === 'Checkpoint saved', JSON.stringify(s));
+      // A trigger mark (Jungle's annex doorway) saves and says so once, however long the player stands in it.
+      s = await g.ev(`(() => { campaignAt('jungle'); statusLog.length = 0; feet(3040, 528); for (let i = 0; i < 120; i++) { calm(); updateGame(STEP_MS); } return { notes: notes(), at: sessionEntry.checkpoint && sessionEntry.checkpoint.at }; })()`);
+      check('checkpoint notice: a trigger mark (Jungle annex doorway) notices once', s.notes.join() === 'Checkpoint saved' && s.at === 'annex-door', JSON.stringify(s));
+
+      // ---- Death just before a checkpoint: nothing saved, Restart mission is the primary action.
+      s = await g.ev(`(() => { campaignAt('jungle'); feet(2700, 528); tick(3); calm(); const cp = sessionEntry.checkpoint; const opts = die(); return { cp, opts, sel: endSelection }; })()`);
+      check('death before the first checkpoint: no checkpoint saved; Restart mission (focused) and Back', !s.cp && s.opts === 'dead:Restart mission|Back' && s.sel === 0, JSON.stringify(s));
+      await wait(400); await g.page.keyboard.press('Enter'); await wait(250);
+      s = await g.ev(`({ gs: gameState, step: story.step, scene: scene && scene.id, film: !!window.commandoFilm.open(), x: Math.round(player.x), start: window.SpaceMissions[layout.mission].start.x, carry: carry() })`);
+      check('restart mission: from the mission entry, no approach film, no scene, nothing carried', s.gs === 'play' && s.step === 0 && !s.scene && !s.film && s.x === s.start && !s.carry.hit && !s.carry.keys && !s.carry.bullets, JSON.stringify(s));
+      // ---- Death just after it: Retry checkpoint is primary, focused, and resumes there.
+      s = await g.ev(`(() => { feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); } player.invulnTimer = 0; const opts = die(); return { opts, sel: endSelection }; })()`);
+      await wait(150);
+      const focus = await g.page.evaluate(() => ({ text: document.activeElement?.textContent.trim(), primary: document.activeElement?.classList.contains('primary') }));
+      check('death just after a checkpoint: Retry checkpoint | Restart mission | Back, the first primary and keyboard-focused', s.opts === 'dead:Retry checkpoint|Restart mission|Back' && s.sel === 0 && focus.text === 'Retry checkpoint' && focus.primary, JSON.stringify({ ...s, focus }));
+      await wait(250); await g.page.keyboard.press('Enter'); await wait(250);
+      s = await g.ev(`({ gs: gameState, scene: scene && scene.id, film: !!window.commandoFilm.open(), x: Math.round(player.x), fired: story.fired.has('annex'), carry: carry(), ...footing() })`);
+      check('retry checkpoint: at the annex doorway, on its floor, objective shown; no film, scene, title card or carried state', s.gs === 'play' && !s.scene && !s.film && s.x === 3060 && s.fired && s.ground && !s.inside && !s.hurt && s.objective && !s.carry.hit && !s.carry.keys && !s.carry.caption && !s.carry.bullets && !s.carry.banner, JSON.stringify(s));
+
+      // ---- Every checkpoint in all four missions resumes on valid footing with its objective and gates.
+      const missions = await g.ev(`(() => { const out = [];
+        for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+          campaignAt(id); const marks = [];
+          const sv = saveCheckpoint; saveCheckpoint = at => { sv(at); marks.push(JSON.parse(JSON.stringify(sessionEntry.checkpoint))); };
+          // Trigger marks: stand at each mark (in its step), then the steps' own checkpoints by playing the stage through.
+          for (const t of story.data.triggers.filter(t => t.checkpoint)) { const a = layout.anchors[t.checkpoint]; if (!a) continue; campaignAt(id); feet(a.x, a.y); for (let i = 0; i < 4; i++) { calm(); updateGame(STEP_MS); } }
+          campaignAt(id); drive();
+          saveCheckpoint = sv;
+          for (const cp of marks) {
+            startStage('campaign', id, 2024, defaultLoadout(), 0, cp, true);
+            const at = storyPlan.anchors[cp.at] || layout.anchors[cp.at];
+            const held = Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.state === 'held').map(([k]) => k);
+            const f = footing();
+            // Saved before a step's reveal played: the reveal (film, then its still) is what resumes, once.
+            const rv = story.data.steps[cp.step]?.reveal; const due = rv && !cp.fired.includes(rv.id);
+            if (due) { out.push({ id, at: cp.at, step: cp.step, reveal: true, ok: (Boolean(window.commandoFilm.open()) || scene?.id === rv.scene) && story.fired.has(rv.id) && f.ground && !f.hurt, f }); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); continue; }
+            out.push({ id, at: cp.at, step: cp.step, ok: gameState === 'play' && !scene && !window.commandoFilm.open() && story.step === cp.step && f.ground && !f.inside && !f.hurt && Boolean(f.objective) && Math.abs(player.x - at.x) < 200 && !held.length, f, held });
+          }
+        }
+        return out; })()`);
+      const by = id => missions.filter(m => m.id === id);
+      for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+        const list = by(id);
+        check(`retry checkpoint (${id}): all ${list.length} checkpoints resume on their floor, objective shown, no film or scene, no lock held`, list.length >= 2 && list.every(m => m.ok), JSON.stringify(list.filter(m => !m.ok).concat(list.length < 2 ? [{ n: list.length }] : [])));
+      }
+
+      // ---- Repeated failures on the same fight: each retry is the same fight, nothing accumulates.
+      const reps = await g.ev(`(() => { campaignAt('jungle'); feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); }
+        const runs = [];
+        for (let n = 0; n < 4; n++) {
+          // Fight a little in the annex, take hits, then go down mid-fight.
+          spawnCooldown = 0; player.invulnTimer = 0; for (let i = 0; i < 90; i++) { keyboardKeys.set('ArrowRight', 1); updateGame(STEP_MS); if (gameState !== 'play') break; } keyboardKeys.clear();
+          if (gameState === 'play') die();
+          endSelection = 0; playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+          const enc = JSON.stringify(Object.entries(encounterState).filter(([k]) => /^(gate|lock):/.test(k) || /#/.test(k)).map(([k, v]) => [k, v.state || null, v.left ?? null, v.spawned ?? null]).sort());
+          runs.push({ x: Math.round(player.x), y: Math.round(player.y), hp: player.health, t: Math.round(elapsedTime), step: story.step, enc, enemies: enemies.length, carry: carry(), checkpoint: sessionEntry.checkpoint.at, fired: [...story.fired].sort().join() });
+        }
+        return runs; })()`);
+      const same = reps.every(r => r.x === reps[0].x && r.y === reps[0].y && r.hp === reps[0].hp && r.t === reps[0].t && r.step === reps[0].step && r.enc === reps[0].enc && r.fired === reps[0].fired && r.checkpoint === 'annex-door');
+      check('repeated failures on the same fight: four retries restore the identical position, health, timer, step and encounter state', same, JSON.stringify(reps.map(r => ({ ...r, enc: r.enc.length }))));
+      check('repeated failures: no damage context, held input, bullets or comms carried into any retry', reps.every(r => !r.carry.hit && !r.carry.keys && !r.carry.bullets && !r.carry.caption && !r.carry.overlay), JSON.stringify(reps.map(r => r.carry)));
+
+      // ---- Rapid taps: a double click, an extra Enter and an early tap run one retry.
+      // (The early tap is dispatched in the same task as the death, well inside the arming window.)
+      s = await g.ev(`(() => { window.__starts = 0; { const ss = startStage; startStage = (...a) => { window.__starts++; return ss(...a); }; } die(); syncMenu(true);
+        [...document.querySelectorAll('.menu-layer .menu-row')].find(r => /Retry checkpoint/.test(r.textContent)).click(); return { gs: gameState, starts: __starts }; })()`);
+      check('rapid taps: a tap in the first moments after going down is ignored (no accidental retry)', s.gs === 'gameover' && s.starts === 0, JSON.stringify(s));
+      await wait(350);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' }).dblclick();
+      await g.page.keyboard.press('Enter');
+      await wait(250);
+      s = await g.ev(`({ gs: gameState, starts: __starts, scene: scene && scene.id, menu: menuLayer.hidden, x: Math.round(player.x) })`);
+      check('rapid taps: a double click plus Enter on Retry checkpoint starts exactly one retry, straight into play', s.gs === 'play' && s.starts === 1 && !s.scene && s.menu && s.x === 3060, JSON.stringify(s));
+
+      // ---- Input-to-playable time for a representative checkpoint retry (keydown → first simulation step).
+      await g.ev(`window.__t0 = window.__t1 = 0; { const u = updateGame; updateGame = dt => { if (window.__t0 && !window.__t1) window.__t1 = performance.now(); return u(dt); }; }
+        document.addEventListener('keydown', e => { if (e.key === 'Enter' && gameState === 'gameover') window.__t0 = performance.now(); }, true); 1`);
+      const times = [];
+      for (let i = 0; i < 3; i++) {
+        await g.ev(`window.__t0 = window.__t1 = 0; die(); 1`); await wait(400);
+        await g.page.keyboard.press('Enter'); await wait(300);
+        times.push(await g.ev(`Math.round(window.__t1 - window.__t0)`));
+      }
+      check('input-to-playable: Retry checkpoint reaches the first simulation step within 150 ms (one or two frames)', times.every(t => t > 0 && t < 150), times.join(' ms, ') + ' ms');
+      check('checkpoint group: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+
+    // ---- Old saves: a checkpoint from before layout versions resumes where it holds, or falls back to the entry.
+    {
+      const KEY = 'space-commando.campaign';
+      const lo = { health: 70, gold: 40, weapon: 'pistol', owned: ['pistol'], clip: { pistol: 9 }, reserve: { pistol: 20 }, grenades: 1 };
+      const good = JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, elapsed: 0, loadout: lo, checkpoint: { step: 1, at: 'analyst', done: ['analyst'], fired: [], loadout: lo, elapsed: 61000 } } });
+      const bad = JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, elapsed: 0, loadout: lo, checkpoint: { step: 1, at: 'analyst', done: [], fired: [], loadout: lo, elapsed: 61000, layout: 'station@0' } } });
+      for (const [label, raw, want] of [['old save (no layout tag) at a valid checkpoint', good, 'resume'], ['old save with an unusable checkpoint', bad, 'entry']]) {
+        const g = await page({ films: false, init: ([k, v]) => { try { localStorage.setItem(k, v); } catch {} }, initArg: [KEY, raw] });
+        await g.ev(CP);
+        const s = await g.ev(`(() => { continueCampaign(); if (scene) closeScene(true); const r = { gs: gameState, step: story.step, cp: Boolean(sessionEntry.checkpoint), hp: player.health, resume: statusLog.some(n => n.key === 'resume'), ...footing() }; r.opts = die(); return r; })()`);
+        const ok = want === 'resume' ? s.step === 1 && s.cp && s.hp === 70 && !s.resume && s.ground && s.objective && s.opts === 'dead:Retry checkpoint|Restart mission|Back'
+          : s.step === 0 && !s.cp && s.hp === 70 && s.ground && s.objective && s.opts === 'dead:Restart mission|Back';
+        check(`checkpoint: ${label} → ${want === 'resume' ? 'resumes there, Retry checkpoint offered' : 'mission entry with its loadout; Restart mission offered'}`, ok, JSON.stringify(s));
+        check(`checkpoint: ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+        await g.close();
+      }
+    }
+
+    // ---- Storage failure: a refused write says "Checkpoint reached"; retry works from the session copy.
+    for (const [label, init] of [
+      ['writes refused (quota)', () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'space-commando.campaign') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }],
+      ['storage unavailable', () => { const deny = () => { throw new DOMException('denied', 'SecurityError'); }; Object.defineProperty(window, 'localStorage', { configurable: true, get: deny }); }]
+    ]) {
+      const g = await page({ films: false, init });
+      await g.ev(CP);
+      const s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; use('analyst'); const n = notes(); const mem = JSON.parse(memorySave).entry.checkpoint; const opts = die(); playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+        return { n, mem: mem && mem.at, opts, gs: gameState, step: story.step, notice: storageNotice, ...footing() }; })()`);
+      check(`checkpoint, ${label}: "Checkpoint reached" (not "saved"), the session copy holds it, Retry checkpoint resumes there`, s.n.join() === 'Checkpoint reached' && s.mem === 'analyst' && s.opts.startsWith('dead:Retry checkpoint') && s.gs === 'play' && s.step === 1 && s.ground && /saved/.test(s.notice), JSON.stringify(s));
+      check(`checkpoint, ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+
+    // ---- Held touch controls, FIREFIGHT Retry Same Map and Quickplay's restart on a phone.
+    {
+      const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 844, height: 390 } });
+      await g.ev(CP);
+      const t = await touch(g);
+      await g.ev(`campaignAt('jungle'); feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); } 1`); await wait(250);
+      // One thumb holds the move stick right and the other Fire, through death and the retry tap.
+      await t.down(1, await t.at('#stick-move', 0.85)); await t.down(2, await t.at('#stick-aim .stick-center')); await wait(120);
+      const held = await g.ev(`touchKeys.size`);
+      await g.ev(`die(); 1`); await wait(400);
+      // Fire lifts; the move thumb stays down. (Chrome makes no tap while another finger is down, so Retry is clicked.)
+      await t.up(2); await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' }).click(); await wait(250);
+      await t.move(1, await t.at('#stick-move', 0.85, 0.05)); await wait(100);
+      let s = await g.ev(`(() => { const x0 = player.x; for (let i = 0; i < 30; i++) { calm(); updateGame(STEP_MS); } return { gs: gameState, keys: touchKeys.size + keyboardKeys.size, moved: Math.round(player.x - x0), shots: bullets.length }; })()`);
+      await t.cancel();
+      check('touch: controls held through death and the Retry tap do not carry into the retry (no keys held, no walking or firing)', held > 0 && s.gs === 'play' && s.keys === 0 && s.moved === 0 && s.shots === 0, JSON.stringify({ held, ...s }));
+      // FIREFIGHT: Retry Same Map by tap.
+      s = await g.ev(`(() => { campaign.cleared = ['station', 'jungle']; startFirefight('jungle', 4242); const seed = ff.seed; for (let i = 0; i < 600 && ff.wave < 1; i++) { player.health = 100; updateGame(STEP_MS); } window.__ff = { seed, wave: ff.wave }; return die(); })()`);
+      await wait(400);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry same map' }).tap(); await wait(250);
+      const ffs = await g.ev(`({ gs: gameState, mode: playMode, seed: ff.seed, wave: ff.wave, result: ff.result, hp: player.health, carry: carry(), was: window.__ff })`);
+      check('FIREFIGHT: Retry same map (first option) restarts the same seed from wave 1 at full health, nothing carried', s.startsWith('firefight:Retry same map') && ffs.gs === 'play' && ffs.mode === 'firefight' && ffs.seed === ffs.was.seed && ffs.wave === 0 && !ffs.result && ffs.hp === 100 && !ffs.carry.hit && !ffs.carry.keys && !ffs.carry.bullets, JSON.stringify({ s, ...ffs }));
+      // Quickplay: its restart keeps the run's stage and seed, its own kit, no story.
+      s = await g.ev(`(() => { campaign.unlocked = ['station', 'jungle']; startQuickplay('jungle'); window.__qp = { seed: levelSeed, gold: player.gold }; for (let i = 0; i < 60; i++) updateGame(STEP_MS); player.gold += 50; return die(); })()`);
+      await wait(400);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry stage' }).tap(); await wait(250);
+      const qp = await g.ev(`({ gs: gameState, mode: playMode, seed: levelSeed, gold: player.gold, story: Boolean(story), film: !!window.commandoFilm.open(), carry: carry(), t: elapsedTime, was: window.__qp, stage: STAGES[stageIndex].id })`);
+      check('Quickplay: Retry stage restarts the same stage and map with its kit, no story or film, nothing carried', s === 'dead:Retry stage|Star map' && qp.gs === 'play' && qp.mode === 'quickplay' && qp.stage === 'jungle' && qp.seed === qp.was.seed && qp.gold === qp.was.gold && !qp.story && !qp.film && !qp.carry.hit && !qp.carry.keys, JSON.stringify({ s, ...qp }));
+      check('checkpoint touch: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // -------------------------------- route cues and three feedback moments
+  // Cue lamps and conduits follow the story; a hard landing, a door that
+  // really opens and a sector clear each give one restrained response.
+  async feedback() {
+    const FB = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.cue = (room, pick) => layout.rooms.find(r => r.id === room).decor.filter(d => d[0] === 'cue' || d[0] === 'trace').find(pick);
+      window.lit = d => cueLit(d[0] === 'cue' ? d[3] : d[2]);
+      window.fx = name => window.combatAudio.fxLog.filter(e => e.name === name).length;
+      window.sfx = id => storySfxLog.filter(e => e.id === id).length;
+      // Run a room's quota gate to its release: spawns without waits, each arrival defeated.
+      window.clearRoom = (roomId, x) => { const r = layout.rooms.find(o => o.id === roomId); spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(x, r.floor);
+        for (let i = 0; i < 60 * 240 && story.locks.length + (gateProgress(roomId)?.open ? 0 : 1) > 0; i++) {
+          for (const [k, v] of Object.entries(encounterState)) if (k.startsWith(roomId + '#') && v.next > 0) v.next = 0;
+          for (const e of enemies) if (e.encounter && e.encounter.startsWith(roomId)) damageEnemy(e, 999, 'rifle', 1);
+          player.health = 100; player.x = x; player.vx = 0; updateGame(STEP_MS);
+          if (gateProgress(roomId)?.open && !story.locks.length) break; }
+        return { open: Boolean(gateProgress(roomId)?.open), locks: story.locks.length }; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(FB);
+    await g.page.keyboard.press('Shift');   // unlock audio
+    // The CyberCity families' sheets load first, so its rooms spawn.
+    await g.ev(`campaignAt('cyber'); warmStageArt('cyber'); 1`); await g.page.waitForFunction(() => window.__ev(`enemyEligible('cyber', 'cybercity-thug')`), null, { timeout: 15000 }).catch(() => {});
+    // ---- Route cues follow the story.
+    let s = await g.ev(`(() => { campaignAt('cyber'); const tunnel = cue('toll-alley', d => d[0] === 'cue' && d[3].open === 'alley-tunnel'), stair = cue('toll-alley', d => d[0] === 'cue' && d[3].open === 'alley-stair');
+      feet(1600, 528); tick(2); const before = [lit(tunnel), lit(stair)];
+      const r = clearRoom('toll-alley', 1400); const after = [lit(tunnel), lit(stair)];
+      return { before, after, r, quiet: Boolean(stair[3].quiet) && !tunnel[3].quiet }; })()`);
+    check('cues: the toll-alley fork lamps stay dark until the toll is paid, then light (the roof stair quieter)', s.before.join() === 'false,false' && s.after.join() === 'true,true' && s.quiet, JSON.stringify(s));
+    s = await g.ev(`(() => { const climb = cue('impound', d => d[0] === 'trace' && d[2].lead === 'terminal'), rail = cue('impound', d => d[0] === 'trace' && d[2].open === 'impound-gate'), chute = cue('impound', d => d[0] === 'cue' && d[3].open === 'terminal-chute');
+      feet(4200, 528); tick(2); const before = { climb: lit(climb), rail: lit(rail), chute: lit(chute) };
+      story.done.add('terminal'); story.step = 1; beginStep(); syncDoors(); feet(4980, 248); tick(2); const during = { rail: lit(rail), chute: lit(chute) };
+      return { before, during }; })()`);
+    check('cues: the impound climb conduit leads to the terminal; the berth rail and chute lamp wait for the way through', s.before.climb && !s.before.rail && !s.before.chute, JSON.stringify(s));
+    s = await g.ev(`(() => { campaignAt('desert'); const a = cue('antechamber', d => d[0] === 'trace' && d[2].powered === 'terminal-a'), b = cue('antechamber', d => d[0] === 'trace' && d[2].powered === 'terminal-b'), door = cue('antechamber', d => d[0] === 'cue');
+      feet(3000, 388); tick(2); const s0 = [lit(a), lit(b), lit(door)];
+      story.done.add('terminal-a'); syncDoors(); tick(2); const s1 = [lit(a), lit(b), lit(door)];
+      story.done.add('terminal-b'); story.step = 1; beginStep(); syncDoors(); tick(2); const s2 = [lit(a), lit(b), lit(door)];
+      return { s0, s1, s2 }; })()`);
+    check('cues: the Ruins hub conduits light per terminal powered; the threshold lamp only once both are', s.s0.join() === 'false,false,false' && s.s1.join() === 'true,false,false' && s.s2.join() === 'true,true,true', JSON.stringify(s));
+    s = await g.ev(`(() => { campaignAt('station'); const gate = cue('reactor-floor', d => d[0] === 'cue'), hatch = cue('docking-collar', d => d[0] === 'cue');
+      const s0 = [lit(gate), lit(hatch)]; story.done.add('analyst'); story.done.add('scuttle'); story.step = 2; beginStep(); syncDoors(); const s1 = [lit(gate), lit(hatch)]; return { s0, s1 }; })()`);
+    check('cues: the Station service gate and shuttle hatch lamps light with the escape', s.s0.join() === 'false,false' && s.s1.join() === 'true,true', JSON.stringify(s));
+
+    // ---- Hard landing: a drop of a deck or more, once; never a jump on the flat or a ladder.
+    s = await g.ev(`(() => { campaignAt('station'); calm(); landLog.length = 0; const f0 = fx('landHard');
+      // A ground jump and a double jump on the flat.
+      feet(1200, 528); tick(5); pressedKeys.add('Space'); tick(16); pressedKeys.add('Space'); tick(80); const flat = landLog.length;
+      // Off the quarantine deck's upper level, landing on cover first: two short falls, no thump.
+      feet(1300, 388); tick(2); keyboardKeys.set('ArrowLeft', 1); let n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); tick(90); const staged = landLog.length;
+      // The console drop to the reactor floor (three decks).
+      feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); tick(90);
+      return { flat, staged, after: landLog.slice(), sounded: fx('landHard') - f0 }; })()`);
+    check('hard landing: no thump for a jump, a double jump, a one-deck step off or a drop broken by cover; one boot-and-gear thump for the console drop', s.flat === 0 && s.staged === 0 && s.after.length === 1 && s.after[0].fell >= 200 && s.after[0].sounded && s.sounded === 1, JSON.stringify(s));
+    // Drop again with SFX Off and with reduced effects.
+    s = await g.ev(`(() => { const drop = () => { feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); let n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); particles = []; let peak = 0; for (let i = 0; i < 90; i++) { updateGame(STEP_MS); peak = Math.max(peak, particles.filter(q => q.color === 'rgba(190,180,160,0.8)').length); } return peak; };
+      landLog.length = 0; const f0 = fx('landHard'); SETTINGS.sfx = false; const p1 = drop(); SETTINGS.sfx = true; tick(90);
+      const fxOff = fx('landHard') - f0; const prev = SETTINGS.effects; SETTINGS.effects = 'reduced'; const p2 = drop(); SETTINGS.effects = prev;
+      return { log: landLog.map(l => l.sounded), fxOff, dustOn: p1, dustReduced: p2 }; })()`);
+    check('hard landing: SFX Off makes no sound; reduced effects drop the grit (each landing still counted once)', s.log.length === 2 && !s.log[0] && s.fxOff === 0 && s.dustOn > 0 && s.dustReduced === 0, JSON.stringify(s));
+
+    // ---- The bulkhead hiss: once per real opening, silent on restore.
+    s = await g.ev(`(() => { campaignAt('station'); calm(); storySfxLog.length = 0; doorLog.length = 0;
+      story.done.add('analyst'); syncDoors(); const one = { servo: sfx('bulkhead-servo'), hiss: sfx('seal-release') };
+      story.done.add('scuttle'); syncDoors(); syncDoors(); const two = { servo: sfx('bulkhead-servo'), hiss: sfx('seal-release'), log: doorLog.map(d => d.played) };
+      storySfxLog.length = 0; retryStage(); syncDoors(true); const restore = sfx('seal-release');
+      return { one, two, restore, spec: STORY.SFX['seal-release'] }; })()`);
+    check('door hiss: a real opening plays the servo and one brief hiss; two doors in one moment share it; a restart restores silently', s.one.servo === 1 && s.one.hiss === 1 && s.two.hiss === 1 && s.two.log.join() === 'true,false' && s.restore === 0 && s.spec.dur <= 0.5, JSON.stringify(s));
+    s = await g.ev(`(() => { advance = n => { for (let i = 0; i < n; i++) updateGame(STEP_MS); }; advance(40); storySfxLog.length = 0; SETTINGS.sfx = false; story.done.add('analyst'); syncDoors(); const off = storySfxLog.length; SETTINGS.sfx = true; return off; })()`);
+    check('door hiss: none with SFX Off', s === 0, String(s));
+
+    // ---- The lull after a sector clear: music dips, nothing waits.
+    s = await g.ev(`(() => { campaignAt('cyber'); lullLog.length = 0; storySfxLog.length = 0; const r = clearRoom('toll-alley', 1400);
+      tellDuckUntil = 0; const lulling = elapsedTime < lullUntil, duck = musicDuck(); const lulls = lullLog.length, hiss = sfx('seal-release');
+      // The way on is open at once and the player moves at once.
+      const shut = story.locks.length; const x0 = player.x; keyboardKeys.set('ArrowRight', 1); for (let i = 0; i < 20; i++) updateGame(STEP_MS); keyboardKeys.clear(); const moved = player.x - x0;
+      for (let i = 0; i < 60 * 3; i++) { enemies = []; updateGame(STEP_MS); } tellDuckUntil = 0; const after = elapsedTime < lullUntil;
+      return { r, lulls, lulling, duck, after, shut, moved: Math.round(moved), hiss }; })()`);
+    check('lull: a sector clear dips the music once (and hisses the doors once); the doors are open and the player moves at once; the music returns', s.lulls === 1 && s.lulling && s.duck === 0.6 && !s.after && s.shut === 0 && s.moved > 20 && s.hiss === 1, JSON.stringify(s));
+    // ---- A console locked out by guards out of sight says where they are (the CyberCity impound stall).
+    s = await g.ev(`(() => { campaignAt('cyber'); calm(); for (const k of Object.keys(encounterState)) delete encounterState[k];
+      // The impound's gate under way (4 of 18 down, more to come), two police left on the floor, the player at the terminal on the top deck.
+      encounterState['impound#0'] = { left: 10, next: Infinity, spawned: 6, stalled: 0, startedAt: elapsedTime, kills: 4 };
+      encounterState['gate:cyber/impound:terminal'] = { state: 'active', since: elapsedTime, kills: 4 };
+      encounterState['lock:impound:terminal'] = { state: 'done', why: 'left', at: 0 };
+      const a = storyPlan.anchors.terminal; feet(a.x, a.y);
+      const floor = layout.regions.find(r => Math.abs(r.y - 528) < 1 && r.x0 <= 4300 && r.x1 >= 4700);
+      for (const x of [4300, 4700]) { const n0 = enemies.length; spawnEnemy({ type: 'cybercity-police', points: [{ x: 3880, y: 528, region: floor?.id, room: 'impound' }] }); const e = enemies.length > n0 ? enemies.at(-1) : null; if (e) { e.x = x; e.y = 528 - e.height; e.onGround = true; e.encounter = 'impound#0'; e.spawnGrace = 1e9; } }
+      const seen = enemies.map(e => inCameraView(e, 0));
+      story.securedHint = null; for (let i = 0; i < 3; i++) { for (const e of enemies) { e.x = e.x; e.attackTimer = 0; } player.invulnTimer = 1e9; updateGame(STEP_MS); }
+      return { n: enemies.length, seen, status: statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent, hint: lockoutHint && { kind: lockoutHint.kind, side: lockoutHint.side } }; })()`);
+    check('lockout hint: a terminal locked by guards out of sight names how many are left and where (lower deck, by the ladder), with the chevron', s.n === 2 && s.seen.every(v => !v) && /Take down impound security\. 2 left: lower deck, ladder to your left\./.test(s.status || '') && s.hint?.kind === 'down', JSON.stringify(s));
+    // ---- A quota gate stalled with every hostile it can field out of sight (its cap reached) points the way too, not only at one short.
+    s = await g.ev(`(() => { campaignAt('cyber'); calm(); for (const k of Object.keys(encounterState)) delete encounterState[k];
+      encounterState['impound#0'] = { left: 10, next: Infinity, spawned: 7, stalled: 0, startedAt: elapsedTime, kills: 4, lastCreditAt: elapsedTime };
+      encounterState['gate:cyber/impound:terminal'] = { state: 'active', since: elapsedTime, kills: 4 };
+      encounterState['lock:impound:terminal'] = { state: 'done', why: 'left', at: 0 };
+      feet(4700, 248);
+      const floor = layout.regions.find(r => Math.abs(r.y - 528) < 1 && r.x0 <= 4300 && r.x1 >= 4900); const spots = [4300, 4560, 4860];
+      for (const x of spots) { const n0 = enemies.length; spawnEnemy({ type: 'cybercity-police', points: [{ x: 3880, y: 528, region: floor?.id, room: 'impound' }] }); const e = enemies.length > n0 ? enemies.at(-1) : null; if (e) { e.x = x; e.y = 528 - e.height; e.onGround = true; e.encounter = 'impound#0'; } }
+      let text = null;
+      for (let i = 0; i < 60 * 9 && !text; i++) { enemies.forEach((e, j) => { e.x = spots[j]; e.y = 528 - e.height; e.vx = 0; e.attackTimer = 0; }); player.invulnTimer = 1e9; player.x = 4700; updateGame(STEP_MS);
+        const t = statusBox.hidden ? '' : statusBox.querySelector('.status-text').textContent; if (/held up/.test(t)) text = t; }
+      return { n: enemies.length, text, chevron: activeQuotaHint && activeQuotaHint.kind }; })()`);
+    check('stall hint: a gate stalled 8 s with its cap of hostiles out of sight adds "3 hostiles held up: lower deck, …" and the chevron', s.n === 3 && /3 hostiles held up: lower deck, ladder to your left/.test(s.text || '') && s.chevron === 'down', JSON.stringify(s));
+    check('feedback group: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
+  // ------------------------------------- the narrative and cinematic pass
+  // The Jungle hauler reveal (film, then its still; skipped, missing,
+  // stalled; once; checkpoint), the openings, the stagings (Squad Leader at
+  // point, the canopy ranger and the horn), missing NPC art, the elf naming,
+  // and the reveal's captions on phones.
+  async narrative() {
+    const NV = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      // Straight to the moment the upload completes (the checkpoint saved there, as in play).
+      window.toHauler = () => { campaignAt('jungle'); story.heard.add('jungle-orders'); story.done.add('relay'); story.step = story.data.steps.findIndex(st => st.id === 'hauler'); beginStep(); syncDoors(); saveCheckpoint('relay'); feet(5480, 528); enemies = []; story.queue = []; story.caption = null; return 1; };
+      window.playFor = n => { for (let i = 0; i < n && gameState === 'play'; i++) { enemyBullets = []; player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); } return gameState; };
+      window.__sayN = {}; { const sv = say; say = (ids, ...a) => { for (const id of ids) __sayN[id] = (__sayN[id] || 0) + 1; return sv(ids, ...a); }; }
+      window.__sfxAt = []; { const sv = storySfx; storySfx = list => { for (const it of list || []) __sfxAt.push({ id: Array.isArray(it) ? it[0] : it, caption: Boolean(story && story.caption), queued: story ? story.queue.length : 0 }); return sv(list); }; }
+      1`;
+    // ---- The reveal with the film: held while a hostile is in view, then film, Skip spam, the still, once.
+    {
+      const g = await page({ films: true });
+      await g.ev(NV);
+      await g.ev(`warmStageArt('jungle'); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dinosaur']`), null, { timeout: 15000 }).catch(() => {});
+      // Under fire (a hit every moment): no film for the first seconds, the exit shut and no gantry fight; at 9 s it plays
+      // anyway (paused, never cut); once the fire stops it plays as soon as things settle.
+      let s = await g.ev(`(() => { toHauler(); const hitAt = () => { lastHit = { label: 'test', at: elapsedTime, side: 0 }; };
+        for (let i = 0; i < 60 * 5 && gameState === 'play'; i++) { hitAt(); player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); }
+        const held = { gs: gameState, exit: storyExitOpen(), gantry: Boolean(encounterState['freight-gantry#0']) };
+        let at = null; for (let i = 0; i < 60 * 6 && gameState === 'play'; i++) { hitAt(); player.health = 100; updateGame(STEP_MS); } at = Math.round(story.revealWait);
+        return { held, at, gs: gameState, film: window.commandoFilm.open(), reveals: revealLog.length }; })()`);
+      check('hauler reveal: held while the player is under fire (no film, the exit shut, no gantry fight); at the 9 s cap it plays once regardless', s.held.gs === 'play' && !s.held.exit && !s.held.gantry && s.at >= 8900 && s.at < 9300 && (s.gs === 'cinematic' || s.gs === 'scene') && s.reveals === 1, JSON.stringify(s));
+      const filmSrc = s.film?.src || null;
+      // Skip pressed three times fast: the film skips, the still scene opens and survives the spam.
+      await g.page.keyboard.press('Escape'); await g.page.keyboard.press('Escape'); await g.page.keyboard.press('Escape'); await wait(200);
+      s = await g.ev(`({ gs: gameState, scene: scene && scene.id, index: scene && scene.index, art: sceneArt.dataset.frame, films: window.commandoFilm.log.filter(f => f.id === 'jungle-hauler').map(f => f.reason) })`);
+      check('hauler reveal: the jungle-hauler film plays through the stage-film runner; Skip spam skips it and leaves the still scene open on its first line', (filmSrc === null || /jungle-hauler\.mp4$/.test(filmSrc)) && s.gs === 'scene' && s.scene === 'hauler-arrival' && s.index === 0 && /hauler\.webp$/.test(s.art) && s.films.length === 1, JSON.stringify({ filmSrc, ...s }));
+      await wait(500);
+      s = await g.ev(`(() => { const shown = []; for (let i = 0; i < 8 && scene; i++) { shown.push(sceneCaption.querySelector('.caption-speaker').textContent + ': ' + sceneCaption.querySelector('.caption-text').textContent); advanceScene(); }
+        const after = { gs: gameState, queue: story.queue.map(l => l.id), fired: story.fired.has('hauler-reveal'), cp: sessionEntry.checkpoint.fired.includes('hauler-reveal'), exit: storyExitOpen(), keys: keyboardKeys.size + touchKeys.size + pressedKeys.size, cam: Math.abs(camera.x - cameraTargetX()) < 2 };
+        const x0 = player.x; keyboardKeys.set('ArrowRight', 1); for (let i = 0; i < 20; i++) updateGame(STEP_MS); keyboardKeys.clear(); after.moved = Math.round(player.x - x0);
+        playFor(60 * 14); return { shown, after, reveals: revealLog.length, cargo: __sayN['relay-cargo'] || 0, gantry: Boolean(encounterState['freight-gantry#0']) || null }; })()`);
+      check('hauler reveal: the still carries who sent the ship and why (Fleet Commander), the Commando\'s reaction, then the boarding order (cargo bay, freight gantry)', s.shown.length === 3 && /^Fleet Commander: .*CyberCity survey hauler/.test(s.shown[0]) && /^Commando: /.test(s.shown[1]) && /cargo bay.*freight gantry/.test(s.shown[2]), JSON.stringify(s.shown));
+      check('hauler reveal: back in play with input clear and the camera on the player; the elf question follows on the radio; the exit opens; the checkpoint is saved past the reveal; it played once', s.after.gs === 'play' && s.after.keys === 0 && s.after.cam && s.after.moved > 10 && s.after.queue[0] === 'relay-elves' && s.after.fired && s.after.cp && s.after.exit && s.reveals === 1, JSON.stringify(s));
+      // Checkpoint retry after the reveal: it never replays; the boarding order stands in the objective.
+      s = await g.ev(`(() => { player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' }); playFor(60 * 3); syncStoryHud();
+        return { gs: gameState, film: !!window.commandoFilm.open(), scene: scene && scene.id, reveals: revealLog.length, objective: objectiveText.textContent }; })()`);
+      check('hauler reveal: a checkpoint retry after it resumes in play with no film or scene, and the objective names the cargo bay at the freight gantry', s.gs === 'play' && !s.film && !s.scene && s.reveals === 1 && /cargo bay at the freight gantry/.test(s.objective), JSON.stringify(s));
+      check('hauler reveal (film): no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing and stalled footage: the shipped still plays instead; a skipped still replays its essential lines once.
+    for (const [label, opts, prep] of [['missing', { block: ['**/jungle-hauler.mp4'] }, null], ['stalled', {}, async p => p.route(globPath('**/jungle-hauler.mp4'), () => {})]]) {
+      const g = await page({ films: true, ...opts });
+      if (prep) await prep(g.page);
+      await g.ev(NV);
+      await g.ev(`toHauler(); playFor(60 * 2); 1`);
+      await g.page.waitForFunction(() => window.__ev(`gameState === 'scene'`), null, { timeout: 15000 }).catch(() => {});
+      let s = await g.ev(`({ gs: gameState, scene: scene && scene.id, reason: window.commandoFilm.log.filter(f => f.id === 'jungle-hauler').map(f => f.reason).join() })`);
+      await wait(500);
+      const r = await g.ev(`(() => { closeScene(true); const q = story.queue.map(l => l.id); playFor(60 * 30); return { q, cargo: __sayN['relay-cargo'] || 0, heard: story.heard.has('relay-cargo'), reveals: revealLog.length, gs: gameState, gantry: Boolean(encounterState['freight-gantry#0']) || 'idle' }; })()`);
+      check(`hauler reveal ${label} film: the still scene plays in its place, once; skipped, its essential lines (who sent it, the boarding order) replay on the radio before the elf question, the order exactly once`, s.gs === 'scene' && s.scene === 'hauler-arrival' && /error|timeout|stall/.test(s.reason) && r.q.slice(0, 3).join() === 'relay-heard,relay-cargo,relay-elves' && r.cargo === 1 && r.heard && r.reveals === 1 && r.gs === 'play', JSON.stringify({ s, r }));
+      check(`hauler reveal ${label} film: no script errors`, !g.errors.filter(e => !/Failed to load|ERR_FAILED|404|media/i.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Openings, stagings and the naming, desktop.
+    {
+      const g = await page({ films: false });
+      await g.ev(NV);
+      await g.ev(`warmStageArt('station'); warmStageArt('jungle'); warmLeaderArt(); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf'] && !!expansionArt['jungle-dinosaur'] && !!leaderArt`), null, { timeout: 15000 }).catch(() => {});
+      // Jungle: the crash lands before the first pounce.
+      let s = await g.ev(`(() => { campaignAt('jungle'); const q = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); feet(600, 528); spawnCooldown = 1e9; let firstSpawn = null, ordersAt = null;
+        for (let i = 0; i < 60 * 40 && firstSpawn === null; i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 600; updateGame(STEP_MS); if (ordersAt === null && story.caption?.line.id === 'jungle-orders') ordersAt = elapsedTime; if (enemies.length) firstSpawn = elapsedTime; }
+        return { q, ordersAt: Math.round(ordersAt), firstSpawn: Math.round(firstSpawn), gate: encounterState['crash-basin#0'] && encounterState['crash-basin#0'].spawned }; })()`);
+      check('jungle opening: the crash, then the Commander\'s orders (power the relay, send the distress call) are on screen before the first dinosaur, which still comes within the basin crossing (6 s)', s.q.includes('jungle-down') && s.q.includes('jungle-orders') && s.ordersAt > 0 && s.firstSpawn > s.ordersAt && s.firstSpawn >= 6000 && s.firstSpawn < 8000, JSON.stringify(s));
+      s = await g.ev(`(() => { campaignAt('cyber'); return story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); })()`);
+      check('cyber opening: where the Commando is, the impounded courier, and why it matters (the transmitter for the drive)', s.includes('cyber-brief') && s.includes('cyber-why'), JSON.stringify(s));
+      // Station: the Squad Leader takes point at the collar door, signals the halt, then goes through; movement stays responsive.
+      s = await g.ev(`(() => { campaignAt('station'); story.queue = []; story.caption = null; feet(570, 528); updateGame(STEP_MS); const started = ambient.map(a => a.id); const st = ambient.find(a => a.id === 'collar-point'); const poses = new Set(); let passed = false, shown = false;
+        const x0 = player.x; keyboardKeys.set('ArrowLeft', 1); for (let i = 0; i < 10; i++) updateGame(STEP_MS); keyboardKeys.clear(); const moved = Math.round(player.x - x0);
+        for (let i = 0; i < 60 * 14 && ambient.includes(st); i++) { player.x = 560; player.vx = 0; updateGame(STEP_MS); if (story.caption?.line.id === 'collar-halt') shown = true; if (st) { const a = st.actors.leader; if (a.visible) { poses.add(a.pose); if (a.x > 560) passed = true; } } }
+        return { started, poses: [...poses], passed, ended: !ambient.includes(st), moved, asEnemy: enemies.some(e => e.presentation), heard: shown || story.heard.has('collar-halt') }; })()`);
+      check('station staging: the Squad Leader takes point past the Commando at the collar, signals the halt (hold) on his line, and goes through the door; input stays live; never an enemy', s.started.includes('collar-point') && s.passed && s.poses.includes('hold') && s.ended && s.moved < 0 && !s.asEnemy && s.heard, JSON.stringify(s));
+      // Jungle: the first ranger crosses the canopy, looks, withdraws; the horn sounds once, only with no line up.
+      s = await g.ev(`(() => { campaignAt('jungle'); story.heard.add('jungle-orders'); story.queue = []; story.caption = null; __sfxAt.length = 0; feet(1420, 528); updateGame(STEP_MS); const started = ambient.map(a => a.id);
+        const early = (__sayN['canopy-move'] || 0); feet(2560, 248); const st = ambient.find(a => a.id === 'canopy-watcher'); const seen = { visible: false, faced: false, gap: Infinity, linesWhenSeen: false };
+        for (let i = 0; i < 60 * 40 && ambient.includes(st); i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 2560; player.vx = 0; updateGame(STEP_MS); const a = st?.actors.ranger;
+          if (a?.visible) { seen.visible = true; seen.gap = Math.min(seen.gap, Math.round(a.x - player.x)); if (a.facing === -1 && a.pose === 'idle') { seen.faced = true; if (__sayN['canopy-move']) seen.linesWhenSeen = true; } } }
+        const horn = __sfxAt.filter(e => e.id === 'war-horn'); return { started, early, ...seen, ended: !ambient.includes(st), horn, log: stageLog.filter(l => l.id === 'canopy-watcher'), enemies: enemies.map(e => e.type) }; })()`);
+      check('jungle staging: the first ranger crosses the far canopy catwalk (across a gap, out of the line of fire), stops facing the Commando, and the lines come as it is seen; it withdraws before any fight; the horn answers once, with no line up or waiting', s.started.includes('canopy-watcher') && !s.early && s.visible && s.faced && s.linesWhenSeen && s.gap > 200 && s.ended && !s.log.some(l => l.unseen) && s.horn.length === 1 && !s.horn[0].caption && !s.horn[0].queued && !s.enemies.length, JSON.stringify(s));
+      // The naming: a title and a ranger until the Commander says it; the name after.
+      s = await g.ev(`(() => { campaignAt('jungle'); fillCaption(captionBox, lineFor('elf-kneel')); const before = { label: captionBox.querySelector('.caption-speaker').textContent, attack: attackSource('jungle-dark-elf', 'special').label };
+        campaignAt('desert'); story.heard.add('uplink-lying'); fillCaption(captionBox, lineFor('uplink-cut')); const after = { label: captionBox.querySelector('.caption-speaker').textContent, attack: attackSource('jungle-dark-elf', 'special').label }; return { before, after }; })()`);
+      check('naming: the Priestess and the rangers are unnamed ("Priestess", "Ranger violet lance") until the Commander says "dark elves" during the uplink; named after', s.before.label === 'Priestess' && s.before.attack === 'Ranger violet lance' && s.after.label === 'Dark Elf Priestess' && s.after.attack === 'Dark elf violet lance', JSON.stringify(s));
+      check('narrative (desktop): no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing NPC art: the stagings don't appear, their lines stay radio calls.
+    {
+      const g = await page({ films: false, block: ['**/sprites/squad-leader/**', '**/expansion-enemies/jungle-dark-elf.webp'] });
+      await g.ev(NV);
+      const s = await g.ev(`(() => { campaignAt('station'); story.queue = []; story.caption = null; feet(570, 528); updateGame(STEP_MS); const a = ambient.map(x => x.id); const q1 = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        campaignAt('jungle'); story.heard.add('jungle-orders'); story.queue = []; story.caption = null; feet(1420, 528); updateGame(STEP_MS); const b = ambient.map(x => x.id); const q2 = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        return { a, b, q1, q2, falls: stageLog.filter(l => l.fallback).map(l => l.id + ':' + l.fallback) }; })()`);
+      check('missing NPC art: no Squad Leader or ranger appears; the halt and the canopy lines still play as radio; nothing else changes', !s.a.length && !s.b.length && s.q1.includes('collar-halt') && s.q2.includes('canopy-move') && s.falls.some(f => /collar-point:actor art/.test(f)) && s.falls.some(f => /canopy-watcher:actor art/.test(f)), JSON.stringify(s));
+      check('missing NPC art: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- The reveal's still and captions within the viewport on phones (no scroll).
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['short landscape 568×320', { width: 568, height: 320 }]]) {
+      const g = await page({ films: false, device: 'Pixel 5', viewport });
+      await g.ev(NV);
+      await g.ev(`toHauler(); playFor(60 * 2); 1`); await wait(400);
+      const s = await g.page.evaluate(() => { const box = el => { const r = document.querySelector(el)?.getBoundingClientRect(); return r && { t: Math.round(r.top), b: Math.round(r.bottom), l: Math.round(r.left), r: Math.round(r.right) }; };
+        return { gs: window.__ev('gameState + ":" + (scene && scene.id)'), caption: box('.scene-caption:not(.film-caption)'), skip: box('#scene-skip'), next: box('#scene-next'), w: innerWidth, h: innerHeight, scroll: document.scrollingElement.scrollHeight > innerHeight + 1 || document.scrollingElement.scrollWidth > innerWidth + 1 }; });
+      const inside = b => b && b.t >= 0 && b.l >= 0 && b.b <= s.h && b.r <= s.w;
+      check(`hauler reveal ${label}: the still scene's caption and its Next and Skip sit within the viewport, nothing scrolls`, s.gs === 'scene:hauler-arrival' && inside(s.caption) && inside(s.skip) && inside(s.next) && !s.scroll, JSON.stringify(s));
+      await g.close();
+    }
+  },
+
   // ------------------------------------------------------ desktop keyboard
   async keyboard() {
     const g = await page({ films: false });
@@ -710,6 +1154,7 @@ const GROUPS = {
       s = await P();
       const gate = await g.page.locator('#mobile-controls').evaluate(e => getComputedStyle(e).display);
       check(`${label}: Shop opens on press; controls hidden and cleared`, s.gs === 'shop' && gate === 'none' && s.held === '', JSON.stringify({ s, gate }));
+      await reveal(g, g.page.locator('.shop-row', { hasText: 'Grenade' }));
       await g.page.locator('.shop-row', { hasText: 'Grenade' }).tap(); await wait(150);
       check(`${label}: after a cancelled press, a legitimate tap buys exactly one`, (await g.ev(`player.grenades`)) === 2 && (await g.ev(`player.gold`)) === 460);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
@@ -724,6 +1169,790 @@ const GROUPS = {
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
       await g.close();
+    }
+  },
+
+  // ------------------------------------------- stall hints, pickup silhouettes and HUD gains
+  async lasthostile() {
+    const LH = `window.campaignAt = (id, diff = 'normal') => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; SETTINGS.difficulty = diff; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true);
+        for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 0; v.next = Infinity; } enemies = []; enemyBullets = []; spawnCooldown = 1e9; return 1; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.statusText = () => { const el = document.getElementById('story-status'); return el.hidden ? '' : el.querySelector('.status-text').textContent; };
+      // The quarantine deck's required fight, one defeat short (or n short), with the last hostiles placed by hand.
+      window.qsetup = (n = 1, spots = [[1700, 388]]) => { campaignAt('station'); const q = quotaSet('quarantine-deck', 'recover'); const target = quotaTarget(q.set);
+        encounterState[q.key] = { left: 0, next: Infinity, spawned: target, stalled: 0, startedAt: elapsedTime, kills: target - n };
+        at(900, 528); player.invulnTimer = 1e9; player.facing = -1; snapCamera();
+        const far = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 1850 && k.x1 >= 1850); const placed = spots.map(([x, y]) => { const n0 = enemies.length; spawnEnemy({ type: 'zombie', points: [{ x: 1850, y: 528, region: far.id, room: 'quarantine-deck' }] }); if (enemies.length === n0) throw new Error('spawn refused'); const e = enemies.at(-1); e.encounter = q.key; e.x = x; e.y = y - e.height; e.spawnGrace = 1e9; return e; });
+        window.__pin = placed.map(e => [e, e.x, e.y]); return { key: q.key, target }; };
+      window.run = ms => { for (let i = 0; i < ms / STEP_MS && gameState === 'play'; i++) { player.vx = 0; for (const [e, x, y] of window.__pin || []) if (enemies.includes(e)) { e.x = x; e.y = y; e.vx = 0; } updateGame(STEP_MS); } };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(LH);
+    // ---- The final enemy on another deck: one hint, pointing at the ladder, once per stall; cleared by a hit, the gate or leaving.
+    const deck = await g.ev(`(() => { const out = {}; const q = qsetup(1); run(3000); out.early = statusText();
+      run(5600); out.hint = statusText(); out.mark = activeQuotaHint && { kind: activeQuotaHint.kind, x: Math.round(activeQuotaHint.point.x), side: activeQuotaHint.side };
+      const n0 = quotaHintLog.length; const e = window.__pin[0][0]; damageEnemy(e, 0.5, 'pistol', 1); run(100); out.afterHit = { text: statusText(), mark: activeQuotaHint, logged: quotaHintLog.length - n0 };
+      run(8500); out.second = statusText(); run(6500); out.expired = statusText(); run(9000); out.notAgain = statusText(); out.hints = quotaHintLog.filter(h => h.text).length;
+      at(500, 528); run(200); out.left = { text: statusText(), mark: activeQuotaHint }; at(900, 528); run(300); out.back = statusText();
+      out.killsBefore = encounterState[q.key].kills; damageEnemy(e, 99, 'pistol', 1); run(200); out.gate = { text: statusText(), mark: activeQuotaHint, kills: encounterState[q.key].kills, target: q.target, open: gateProgress('quarantine-deck').open };
+      return out; })()`);
+    check('last hostile: one short with the last Breach Infantry up on the deck, after 8 s of stall the status line adds "Last hostile: upper deck, ladder to your right" and an up-chevron marks the ladder', /ELIMINATE HOSTILES · 22 \/ 23$|ELIMINATE HOSTILES · \d+ \/ \d+$/.test(deck.early) && /· Last hostile: upper deck, ladder to your right$/.test(deck.hint) && deck.mark?.kind === 'up' && deck.mark.side === 'right' && Math.abs(deck.mark.x - 1316) < 20, JSON.stringify({ early: deck.early, hint: deck.hint, mark: deck.mark }));
+    check('last hostile: a hit on it clears the hint (the fight resumed); a fresh stall hints once more; an expired hint is not repeated within its stall', !/Last hostile/.test(deck.afterHit.text) && deck.afterHit.mark === null && /Last hostile/.test(deck.second) && !/Last hostile/.test(deck.expired) && !/Last hostile/.test(deck.notAgain) && deck.hints === 2, JSON.stringify({ a: deck.afterHit, s: deck.second, e: deck.expired, n: deck.notAgain, hints: deck.hints }));
+    check('last hostile: leaving the room clears it (and it is not re-shown on return within the same stall); the last defeat opens the gate and the line reads clear, with the count exact', !/Last hostile/.test(deck.left.text) && deck.left.mark === null && !/Last hostile/.test(deck.back) && deck.gate.kills === deck.gate.target && deck.gate.open && /clear · (\d+) \/ \1 eliminated/.test(deck.gate.text) && deck.gate.mark === null, JSON.stringify({ l: deck.left, b: deck.back, g: deck.gate }));
+    // ---- Unreachable, despawned, not yet spawned: no hint; the existing recovery and an exact count.
+    const rec = await g.ev(`(() => { const out = {}; const q = qsetup(1); const h0 = quotaHintLog.length; const nr = navRoute; navRoute = () => null; window.__pin = []; run(9000); const st = encounterState[q.key];
+      // No route: no hint; out of view and off route, the game's own despawn gives the slot back.
+      out.unreachable = { text: statusText(), mark: activeQuotaHint, hints: quotaHintLog.slice(h0).filter(h => h.text).length }; navRoute = nr;
+      out.despawn = { left: st.left, kills: st.kills, requeued: st.requeued, alive: enemies.filter(x => x.encounter === q.key).length };
+      run(9000); out.waiting = { text: statusText(), alive: enemies.filter(x => x.encounter === q.key).length };
+      st.next = 0; run(400); out.respawn = { alive: enemies.filter(x => x.encounter === q.key).length, left: st.left, kills: st.kills };
+      // The lock limit still applies: the gate releases as before, with the true count.
+      st.startedAt = elapsedTime - lockLimit(layout.rooms.find(r => r.id === 'quarantine-deck'), 'recover') - 1000; run(100);
+      const gate = encounterState['gate:station/quarantine-deck:recover']; out.timeout = { state: gate.state, why: gate.why, kills: gate.kills, text: statusText() };
+      return out; })()`);
+    check('last hostile: with no route to it (unreachable) no hint shows and the game despawns it, giving the slot back with the count unchanged; no hint while none is left; it respawns from the set; the lock limit still releases the gate with the true count', !/Last hostile/.test(rec.unreachable.text) && rec.unreachable.mark === null && rec.unreachable.hints === 0 && rec.despawn.alive === 0 && rec.despawn.left === 1 && rec.despawn.requeued === 1 && rec.waiting.alive === 0 && !/Last hostile/.test(rec.waiting.text) && rec.respawn.alive === 1 && rec.respawn.left === 0 && rec.timeout.state === 'released' && rec.timeout.why === 'timeout' && rec.timeout.kills === rec.despawn.kills, JSON.stringify(rec));
+    // ---- A grenade double kill at one short: both credited, the count never reads past the target.
+    const gren = await g.ev(`(() => { const q = qsetup(1, [[1240, 528], [1272, 528]]); run(3000); const before = encounterState[q.key].kills;
+      detonate({ x: 1262, y: 528 - 8, width: 8, height: 8 }); run(100); const st = encounterState[q.key]; return { before, kills: st.kills, target: q.target, text: statusText(), alive: enemies.filter(x => x.encounter === q.key).length, open: gateProgress('quarantine-deck').open }; })()`);
+    check('last hostile: a grenade double kill at one short credits both defeats and opens the gate; the status reads "T / T", never past it', gren.kills === gren.before + 2 && gren.alive === 0 && gren.open && new RegExp(`${gren.target} \\/ ${gren.target} eliminated`).test(gren.text), JSON.stringify(gren));
+    // ---- FIREFIGHT keeps its wave tracker: no quota hint there.
+    const ffw = await g.ev(`(() => { campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); const n = quotaHintLog.length; player.invulnTimer = 1e9; for (let i = 0; i < 60 * 12 && gameState === 'play'; i++) updateGame(STEP_MS); return { hints: quotaHintLog.length - n, phase: ff.phase, wave: ff.wave }; })()`);
+    check('last hostile: FIREFIGHT keeps its wave tracking and never shows a quota hint', ffw.hints === 0 && typeof ffw.wave === 'number' && ffw.phase, JSON.stringify(ffw));
+    // ---- Stacked pickups: one combined gain per readout, the actual amount, shown in the HUD.
+    const stack = await g.ev(`(() => { campaignAt('station'); at(1200, 528); player.health = 95; pickups = []; const y = 528 - 12;
+      for (let i = 0; i < 3; i++) pickups.push({ type: 'ammo', ammoType: 'rifle', value: 10, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 });
+      pickups.push({ type: 'gold', value: 7, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 }, { type: 'gold', value: 5, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 }, { type: 'health', value: 15, x: 1205, y, restY: y, vy: 0, width: 12, height: 12 });
+      updateGame(STEP_MS); const texts = []; const f = hudStripCtx.fillText; hudStripCtx.fillText = function (t, ...a) { texts.push(String(t)); return f.call(this, t, ...a); }; renderHud(); hudStripCtx.fillText = f;
+      const out = { texts: texts.filter(t => /\\+/.test(t)), health: player.health, floating: floatingTexts.filter(t => /RIFLE|GOLD|HP/.test(t.text)).length };
+      for (let i = 0; i < 30; i++) updateGame(STEP_MS); pickups.push({ type: 'ammo', ammoType: 'rifle', value: 10, x: player.x + 4, y, restY: y, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); out.repeat = activeGain('ammo')?.amount;
+      pickups.push({ type: 'ammo', ammoType: 'pistol', value: 6, x: player.x + 4, y, restY: y, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); out.other = { key: activeGain('ammo')?.key, amount: activeGain('ammo')?.amount };
+      for (let i = 0; i < 120; i++) updateGame(STEP_MS); out.gone = [activeGain('ammo'), activeGain('gold'), activeGain('health')].every(x => !x); return out; })()`);
+    check('pickups stacked: three rifle packs, two gold and a health pack in one step read "RIFLE +30", "GOLD +12" and "+5" (the health actually gained, capped at 100) in the HUD, with no floating text over the player', stack.texts.includes('RIFLE +30') && stack.texts.includes('GOLD +12') && stack.texts.includes('+5') && stack.health === 100 && stack.floating === 0, JSON.stringify(stack));
+    check('pickups repeats: another rifle pack inside the window adds up ("+40"); a different ammo type starts its own gain; all gains clear after 1.6 s', stack.repeat === 40 && stack.other.key === 'pistol' && stack.other.amount === 6 && stack.gone, JSON.stringify(stack));
+    // ---- Sound off: the hint and the gains still read (and are announced), with no cue.
+    await g.ev(`SETTINGS.sfx = false; 1`);
+    const quiet = await g.ev(`(() => { qsetup(1); window.combatAudio.fxLog.length = 0; run(8700); const hint = statusText(); pickups.push({ type: 'gold', value: 9, x: player.x + 4, y: 516, restY: 516, vy: 0, width: 12, height: 12 }); updateGame(STEP_MS); return { hint, gain: activeGain('gold')?.amount, fx: window.combatAudio.fxLog.length }; })()`);
+    await wait(500);
+    const live = await g.ev(`({ live: document.getElementById('hud-live').textContent, status: document.getElementById('status-live').textContent })`);
+    await g.ev(`SETTINGS.sfx = true; 1`);
+    check('sound off: the last-hostile hint shows in the status lane and the gold gain in the HUD, both announced to assistive tech, with no cue played', /Last hostile/.test(quiet.hint) && quiet.gain === 9 && quiet.fx === 0 && /Gold \+9/.test(live.live) && /Last hostile/.test(live.status), JSON.stringify({ quiet, live }));
+    check('last hostile: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Pickup silhouettes at phone size: a capsule, a cross, a coin; at least 18 px tall on screen.
+    for (const [label, opts] of [['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }], ['desktop', {}]]) {
+      const m = await page({ films: false, ...opts });
+      await m.ev(HELPERS); await m.ev(LH);
+      const r = await m.ev(`(() => { campaignAt('station'); at(1200, 528); pickups = []; const y = 516;
+        for (const [i, q] of [[0, { type: 'ammo', ammoType: 'rifle', value: 10 }], [1, { type: 'health', value: 15 }], [2, { type: 'gold', value: 5 }]]) pickups.push({ x: 1260 + i * 40, y, restY: y, vy: 0, width: 12, height: 12, life: 1e9, ...q });
+        const shapes = {}; let cur = null; const sizes = {}; const dp = drawPickup; drawPickup = (p, cx, cy, s) => { cur = p.type; sizes[p.type] = s; shapes[p.type] = { arc: 0, rr: 0, line: 0 }; const r = dp(p, cx, cy, s); cur = null; return r; };
+        const a = ctx.arc, rr = ctx.roundRect, li = ctx.lineTo; ctx.arc = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'arc'; if (cur) shapes[cur].arc++; return a.apply(this, x); }; ctx.roundRect = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'capsule'; if (cur) shapes[cur].rr++; return rr.apply(this, x); }; ctx.lineTo = function (...x) { if (cur && !shapes[cur].first) shapes[cur].first = 'polygon'; if (cur) shapes[cur].line++; return li.apply(this, x); };
+        drawGame(); ctx.arc = a; ctx.roundRect = rr; ctx.lineTo = li; drawPickup = dp;
+        const f = canvas.getBoundingClientRect(); const k = f.width / width * CAMERA.zoom;
+        return { first: Object.fromEntries(Object.entries(shapes).map(([t, v]) => [t, v.first])), crossCorners: shapes.health?.line, css: Object.fromEntries(Object.entries(sizes).map(([t, s]) => [t, Math.round(s * k * 10) / 10])) }; })()`);
+      check(`pickups ${label}: ammo draws as an upright capsule, health as a 12-corner cross and gold as a round coin, each at least 18 px tall on screen`, r.first.ammo === 'capsule' && r.first.health === 'polygon' && r.crossCorners === 11 && r.first.gold === 'arc' && Object.values(r.css).every(v => v >= 17.9), JSON.stringify(r));
+      check(`pickups ${label}: no console errors`, !m.errors.length, m.errors.join(' | '));
+      await m.close();
+    }
+  },
+
+  // ------------------------------------------- hits: damage sources, the hit indicator, the fatal hit, the ravine tuning
+  async hits() {
+    const HX = `window.campaignAt = (id, diff = 'normal') => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; SETTINGS.difficulty = diff; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true);
+        for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 0; v.next = Infinity; } enemies = []; enemyBullets = []; spawnCooldown = 1e9; return 1; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.step = (n = 1) => { for (let i = 0; i < n && gameState === 'play'; i++) updateGame(STEP_MS); };
+      window.marks = () => Object.fromEntries(Object.entries(hitMarks).filter(([, m]) => m).map(([k, m]) => [k, m.count]));
+      window.drawnWords = () => { const words = []; const f = ctx.fillText; ctx.fillText = function (t, ...a) { if (/^HIT/.test(t)) words.push(t); return f.call(this, t, ...a); }; drawGame(); ctx.fillText = f; return words; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(HX);
+    await g.ev(`warmStageArt('jungle'); warmStageArt('cyber'); 1`);
+    await g.page.waitForFunction(() => window.__ev(`Boolean(expansionArt['jungle-dinosaur'])`), null, { timeout: 15000 });
+    // ---- Real attacks from both sides: a Sentry bolt from the right, a dinosaur pounce from the left.
+    const sides = await g.ev(`(() => { const out = {}; campaignAt('station'); at(1200, 528); player.facing = 1; player.invulnTimer = 0; const hp = player.health;
+      enemyBullets.push({ x: player.x + 120, y: player.y + 14, vx: -4.1, vy: 0, width: 8, height: 4, damage: 8, kind: 'robot', source: 'robot', origin: { x: player.x + 300, y: player.y + 16 } });
+      for (let i = 0; i < 60 && player.health === hp; i++) step(); out.bolt = { label: lastHit?.label, side: lastHit?.side, marks: marks(), words: drawnWords() };
+      campaignAt('jungle'); at(2600, 528); player.facing = -1; player.invulnTimer = 0; clearHits();
+      const reg = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 2600 && k.x1 >= 2600);
+      spawnEnemy({ type: 'jungle-dinosaur', points: [{ x: 2200, y: 528, region: reg.id, room: 'ravine-floor' }] }); const e = enemies.at(-1); e.x = player.x - e.width - 2; e.y = 528 - e.height; e.dir = 1; e.spawnGrace = 0; e.shootTimer = 0; e.onGround = true;
+      const hp2 = player.health; for (let i = 0; i < 90 && player.health === hp2; i++) step(); out.pounce = { label: lastHit?.label, side: lastHit?.side, marks: marks(), words: drawnWords() };
+      return out; })()`);
+    check('hits sides: a Sentry bolt from the right marks the right edge ("Sentry bolt"); a dinosaur pounce from the left marks the left edge ("Jungle dinosaur pounce"); each draws the word HIT', sides.bolt.label === 'Sentry bolt' && sides.bolt.side === 1 && sides.bolt.marks['1'] === 1 && sides.bolt.words.join() === 'HIT' && sides.pounce.label === 'Jungle dinosaur pounce' && sides.pounce.side === -1 && sides.pounce.marks['-1'] === 1, JSON.stringify(sides));
+    // ---- Blocked and invulnerable hits leave no trace; overlapping hits stack or show both sides; unknown is neutral.
+    const blk = await g.ev(`(() => { const out = {}; campaignAt('station'); clearHits(); at(1040, 528); player.facing = -1; player.invulnTimer = 0; const hp = player.health; const n0 = hitLog.length;
+      // A bolt from the left into the barricade at 980.
+      enemyBullets.push({ x: 900, y: player.y + 20, vx: 4.1, vy: 0, width: 8, height: 4, damage: 8, kind: 'robot', source: 'robot', origin: { x: 880, y: player.y + 20 } });
+      step(60); out.blocked = { hp: player.health === hp, log: hitLog.length - n0, marks: marks() };
+      player.invulnTimer = 300; out.invuln = { took: damagePlayer(5, attackSource('zombie', 'melee', player.x - 30)), log: hitLog.length - n0, marks: marks() };
+      player.invulnTimer = 0; damagePlayer(3, attackSource('zombie', 'melee', player.x - 30)); step(Math.ceil(540 / STEP_MS)); damagePlayer(3, attackSource('zombie', 'melee', player.x - 30)); out.stack = marks();
+      player.invulnTimer = 0; damagePlayer(3, attackSource('robot', 'shot', player.x + 400)); out.both = { marks: marks(), words: drawnWords() };
+      player.invulnTimer = 0; damagePlayer(2, null); out.neutral = { side: lastHit.side, label: lastHit.label, marks: marks() };
+      step(Math.ceil(800 / STEP_MS)); out.faded = drawnWords(); return out; })()`);
+    check('hits blocked/invulnerable: a bolt stopped by cover and a hit during invulnerability take no health and add no record or marker', blk.blocked.hp && blk.blocked.log === 0 && Object.keys(blk.blocked.marks).length === 0 && blk.invuln.took === false && blk.invuln.log === 0 && Object.keys(blk.invuln.marks).length === 0, JSON.stringify({ b: blk.blocked, i: blk.invuln }));
+    check('hits overlapping: two hits from one side within the marker window read "HIT ×2"; a hit from the other side shows its own marker alongside; an unknown direction shows the neutral marker; all clear after 0.7 s', blk.stack['-1'] === 2 && blk.both.marks['-1'] === 2 && blk.both.marks['1'] === 1 && blk.both.words.includes('HIT ×2') && blk.both.words.includes('HIT') && blk.neutral.side === 0 && blk.neutral.marks['0'] === 1 && blk.neutral.label === 'an unknown attack' && blk.faded.length === 0, JSON.stringify(blk));
+    // ---- Sound off: the marker and its word still show; no suit-hit cue.
+    const quiet = await g.ev(`(() => { SETTINGS.sfx = false; campaignAt('station'); at(1200, 528); player.invulnTimer = 0; window.combatAudio.fxLog.length = 0; damagePlayer(3, attackSource('zombie', 'melee', player.x + 50)); const r = { marks: marks(), words: drawnWords(), fx: window.combatAudio.fxLog.map(e => e.name) }; SETTINGS.sfx = true; return r; })()`);
+    check('hits sound off: with Sound effects off the marker and the word HIT still show, and no hit cue plays', quiet.marks['1'] === 1 && quiet.words.join() === 'HIT' && quiet.fx.length === 0, JSON.stringify(quiet));
+    // ---- Death: the fatal source in the results; retry clears it; the Station countdown keeps its own reason.
+    const death = await g.ev(`(() => { const out = {}; campaignAt('jungle'); at(2600, 528); player.health = 3; player.invulnTimer = 0; damagePlayer(9, attackSource('jungle-dinosaur', 'special', player.x - 40));
+      syncMenu(true); out.state = gameState; out.summary = [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent);
+      retryStage(); if (scene) closeScene(true); syncMenu(); out.retry = { last: lastHit, fatal: fatalHit, reason: endReason, marks: marks() };
+      campaignAt('station'); syncMenu(); const esc = story.data.steps.findIndex(st => st.id === 'escape'); story.step = esc; beginStep(); story.timer = 1; player.invulnTimer = 1e9; step(5);
+      syncMenu(true); out.countdown = [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent); out.countdownFatal = fatalHit;
+      return out; })()`);
+    check('hits death: the results screen names the fatal hit ("Downed by a Jungle dinosaur pounce."); a retry starts with no last hit, fatal hit, reason or marker; the Station countdown still reports its own failure', death.state === 'gameover' && death.summary.includes('Downed by a Jungle dinosaur pounce.') && death.retry.last === null && death.retry.fatal === null && death.retry.reason === '' && Object.keys(death.retry.marks).length === 0 && death.countdown.some(t => /self-destruct/i.test(t)) && !death.countdown.some(t => /Downed by/.test(t)) && death.countdownFatal === null, JSON.stringify(death));
+    const ffd = await g.ev(`(() => { campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); syncMenu(); enemies = []; spawnCooldown = 1e9; player.health = 2; player.invulnTimer = 0; damagePlayer(8, attackSource('jungle-dark-elf', 'special', player.x + 200)); syncMenu(true); return { state: gameState, kind: endKind, text: [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent) }; })()`);
+    check('hits FIREFIGHT: an overrun run names its fatal hit too ("Downed by a Dark elf violet lance.")', ffd.kind === 'firefight' && ffd.text.includes('Downed by a Dark elf violet lance.'), JSON.stringify(ffd));
+    // ---- The ravine tuning: its dinosaurs hold off, never leap from under 90, and aim; nowhere else changes.
+    const rv = await g.ev(`(() => { const out = {}; campaignAt('jungle', 'hard'); at(2150, 528); player.invulnTimer = 1e9; for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 15; v.next = 0; }
+      const starts = []; const seen = new Set();
+      for (let i = 0; i < 60 * 40; i++) { keyboardKeys.clear(); updateGame(STEP_MS); if (scene) closeScene(true); for (const e of enemies) if (e.special && !seen.has(e.special)) { seen.add(e.special); const dir = e.special.dir; starts.push(Math.round(dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width))); } }
+      out.starts = starts; out.tuned = enemies.filter(e => e.type === 'jungle-dinosaur').every(e => e.pounceTune?.minGap === 90);
+      const perim = layout.rooms.find(r => r.id === 'relay-perimeter'); const gantry = layout.rooms.find(r => r.id === 'freight-gantry');
+      out.elsewhere = [...(perim.encounters || []), ...(gantry.encounters || [])].every(s => !s.tuning) && EXPANSION['jungle-dinosaur'].pounce[0] === 4.2 && EXPANSION['jungle-dinosaur'].preferredRange === 40;
+      campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); out.ffUntuned = true; SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('hits ravine: on Hard its dinosaurs pounce (from 90 units or more, never point blank) and carry the local tuning; other rooms, the base dinosaur and FIREFIGHT are untouched', rv.starts.length >= 3 && rv.starts.every(gap => gap >= 89) && rv.tuned && rv.elsewhere, JSON.stringify(rv));
+    const dodge = await g.ev(`(() => { const out = {}; for (const [name, act] of [['stand', null], ['stepBack', 300], ['doubleJump', 250]]) {
+        campaignAt('jungle', 'hard'); at(2600, 528); player.facing = 1; player.invulnTimer = 0; player.health = 100;
+        const reg = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 2600 && k.x1 >= 2600);
+        spawnEnemy({ type: 'jungle-dinosaur', points: [{ x: 2900, y: 528, region: reg.id, room: 'ravine-floor' }] }); const e = enemies.at(-1); e.x = player.x + player.width + 120; e.y = 528 - e.height; e.dir = -1; e.spawnGrace = 0; e.shootTimer = 0; e.onGround = true;
+        e.pounceTune = layout.rooms.find(r => r.id === 'ravine-floor').encounters[0].tuning.pounce; e.preferredRange = e.pounceTune.holdRange;
+        let t0 = null, hit = false, fired = false;
+        for (let i = 0; i < 150; i++) { keyboardKeys.clear(); if (e.special && t0 === null) t0 = elapsedTime; const since = t0 === null ? -1 : elapsedTime - t0;
+          if (act !== null && since >= act && since < act + 500) { if (name === 'stepBack') keyboardKeys.set('ArrowLeft', 1); if (name === 'doubleJump' && since - act < STEP_MS) pressedKeys.add('Space'); if (name === 'doubleJump' && since - act - 230 >= 0 && since - act - 230 < STEP_MS) pressedKeys.add('Space'); }
+          const hp = player.health; updateGame(STEP_MS); if (player.health < hp) hit = true; if (e.special?.fired) fired = true; }
+        out[name] = { hit, fired }; } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('hits ravine response: a tuned pounce from 120 lands on a player who stands still, and a step back at 300 ms reaction escapes it (a double jump is timing-sensitive and not relied on)', dodge.stand.hit && dodge.stand.fired && !dodge.stepBack.hit && dodge.stepBack.fired, JSON.stringify(dodge));
+    check('hits: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Phones: the markers are readable size and clear of the HUD, objective, status, comms panel and touch controls; reduced effects hold still.
+    for (const [label, opts] of [['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }]]) {
+      for (const reducedMotion of [null, 'reduce']) {
+        const m = await page({ films: false, ...opts, reducedMotion: reducedMotion || undefined });
+        await m.ev(HELPERS); await m.ev(HX);
+        await m.ev(`campaignAt('station'); at(1200, 528); say(['dock-orders']); showStatus('x', 'Quarantine deck sealed · eliminate 18 hostiles', { critical: true }); 1`);
+        await wait(600);
+        const r = await m.ev(`(() => { player.invulnTimer = 0; damagePlayer(2, attackSource('zombie', 'melee', player.x - 40)); player.invulnTimer = 0; damagePlayer(2, attackSource('robot', 'shot', player.x + 300)); player.invulnTimer = 0; damagePlayer(2, null); player.invulnTimer = 1e9;
+          const field = canvas.getBoundingClientRect(); const k = field.width / width; const R = hitMarkRects();
+          const css = ['-1', '0', '1'].map(sd => { const q = R[sd]; return [field.left + q.x * k, field.top + q.y * k, q.w * k, q.h * k]; });
+          const boxes = [...document.querySelectorAll('#hud-strip, #story-objective-text, #story-status, #story-caption, .touch-controls button, .touch-controls [data-key]')].filter(el => !el.closest('[hidden]') && el.getBoundingClientRect().width).map(el => { const b = el.getBoundingClientRect(); return [el.id || el.textContent.trim().slice(0, 8), b.left, b.top, b.width, b.height]; });
+          const hit = (a, b) => a[0] < b[1] + b[3] && a[0] + a[2] > b[1] && a[1] < b[2] + b[4] && a[1] + a[3] > b[2];
+          const clashes = []; css.forEach((c, i) => boxes.forEach(b => { if (hit(c, b)) clashes.push(['-1', '0', '1'][i] + ' vs ' + b[0]); }));
+          const inside = css.every(c => c[0] >= field.left - 0.5 && c[0] + c[2] <= field.right + 0.5 && c[1] >= field.top - 0.5 && c[1] + c[3] <= field.bottom + 0.5);
+          // Reduced effects: the same position and opacity early and late in the marker's life.
+          const pos = []; const tr = ctx.translate; ctx.translate = function (x, y) { pos.push(Math.round(x * 10) / 10 + ':' + Math.round(ctx.globalAlpha * 100)); return tr.call(this, x, y); };
+          drawHitMarks(effectsReduced()); const early = pos.splice(0); for (const s of ['-1', '0', '1']) if (hitMarks[s]) hitMarks[s].at -= 500; drawHitMarks(effectsReduced()); const late = pos.splice(0); ctx.translate = tr;
+          return { minPx: Math.min(...css.map(c => c[3])), clashes, inside, reduced: effectsReduced(), still: early.join() === late.join(), early, late }; })()`);
+        check(`hits ${label}${reducedMotion ? ' (reduced effects)' : ''}: the left, neutral and right markers sit inside the playfield, at least 30 px tall, clear of the HUD, objective, status lane, comms panel and every touch control${reducedMotion ? '; with reduced effects they hold still (no slide or fade)' : '; with effects on they slide and fade'}`,
+          r.inside && r.minPx >= 29.5 && r.clashes.length === 0 && (reducedMotion ? r.reduced && r.still : !r.still), JSON.stringify(r));
+        check(`hits ${label}${reducedMotion ? ' (reduced)' : ''}: no console errors`, !m.errors.length, m.errors.join(' | '));
+        await m.close();
+      }
+    }
+  },
+
+  // ------------------------------------------- audio: foley, jumps, comms channels, buses and cleanup
+  async audio() {
+    const AU = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.step = (n = 1) => { for (let i = 0; i < n; i++) updateGame(STEP_MS); };
+      window.fx = () => window.combatAudio.fxLog.map(e => e.name);
+      window.openFloor = (len = 500) => { const r = layout.regions.filter(r => r.x1 - r.x0 > len).sort((a, b) => b.y - a.y)[0]; return r; };
+      window.capLines = (ids, ticks) => { closeCaption(); story.channel = null; story.voice = null; storySfxLog.length = 0; const beds = []; say(ids); for (let i = 0; i < ticks; i++) { updateCaptions(STEP_MS); const b = window.combatAudio.bed(); if (beds.at(-1)?.[0] !== b) beds.push([b, story.caption?.line.id || null]); }
+        return { cues: storySfxLog.map(e => e.id), beds }; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(AU);
+    // ---- The new recipes: short, under -1 dBFS at their gains, deterministic.
+    const rec = await g.ev(`(async () => { const out = {}; for (const n of window.combatAudio.fxNames()) { const a = await window.combatAudio.renderFx(n), b = await window.combatAudio.renderFx(n); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3), same: a.hash === b.hash, hash: a.hash }; }
+      for (const n of ['commsOpen', 'commsClose', 'commsSwitch', 'playbackStart', 'playbackStop']) { const a = await window.combatAudio.renderStory({ synth: n, gain: 0.2 }); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3) }; }
+      const al = await window.combatAudio.renderUi('alert'); out.alert = { len: +al.length.toFixed(3), peak: +al.peak.toFixed(3) }; return out; })()`);
+    check('audio recipes: every foley, comms, playback and alert cue renders short (≤ 0.45 s) and peaks under -1 dBFS; foley renders sample-identical each time', Object.values(rec).every(r => r.len > 0 && r.len <= 0.45 && r.peak > 0.005 && r.peak < 0.89) && Object.entries(rec).filter(([k]) => !/^comms|^playback|alert/.test(k)).every(([, r]) => r.same), JSON.stringify(rec));
+    check('audio recipes: the ground jump (boot and gear, ~0.12 s) and the air jump (suit assist, ~0.15 s) are different sounds, the air one the quieter', rec.jumpGround.hash !== rec.jumpAir.hash && rec.jumpGround.len < rec.jumpAir.len && rec.jumpAir.peak < rec.jumpGround.peak, JSON.stringify({ g: rec.jumpGround, a: rec.jumpAir }));
+    // ---- Jumps sound only when they happen.
+    // (The foley repeat guard runs on the audio clock, so presses are spaced in real time.)
+    const J = async src => { await wait(130); return g.ev(`(() => { const take = () => { const l = fx().filter(n => /^jump/.test(n)); window.combatAudio.fxLog.length = 0; return l.join(); }; ${src} })()`); };
+    await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); calm(); const r = openFloor(); feet(r.x0 + 80, r.y); step(3); window.combatAudio.fxLog.length = 0; return 1; })()`);
+    const j = {};
+    j.ground = await J(`pressedKeys.add('Space'); step(1); return take();`);
+    j.air = await J(`step(8); pressedKeys.add('Space'); step(1); return take();`);
+    j.spent = await J(`step(8); pressedKeys.add('Space'); step(1); const t = take(); for (let i = 0; i < 200 && !player.onGround; i++) step(); step(2); take(); return t;`);
+    j.held = await J(`pressedKeys.add('Space'); keyboardKeys.set('Space', 1); step(40); keyboardKeys.delete('Space'); const t = take(); for (let i = 0; i < 200 && !player.onGround; i++) step(); return t;`);
+    j.off = await J(`SETTINGS.sfx = false; feet(500, 528); step(2); pressedKeys.add('Space'); step(1); const t = take(); SETTINGS.sfx = true; for (let i = 0; i < 200 && !player.onGround; i++) step(); return t;`);
+    check('audio jumps: a ground jump plays the boot-and-gear cue, a fresh press in the air the suit-assist pulse, a press with the air jump spent nothing (no jump, no sound); a held key sounds once, never repeating; nothing with Sound effects off', j.ground === 'jumpGround' && j.air === 'jumpAir' && j.spent === '' && j.held === 'jumpGround' && j.off === '', JSON.stringify(j));
+    // ---- Comms: one open per exchange, a click per new remote voice, nothing for the same voice or a present reply; playback has its own texture.
+    const c = await g.ev(`(() => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = []; campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (scene) closeScene(true); calm();
+      return capLines(['dock-orders', 'scuttle-time', 'dock-door', 'scuttle-time', 'dock-seal', 'dock-seal', 'analyst-log', 'dock-door'], 60 * 70); })()`);
+    check('audio comms: commander, commander, a Commando reply, commander, Squad Leader ×2, a recording, a reply → open once, no cue for the same voice or the present reply, one click when the Squad Leader takes the channel, the radio closes as the recording starts (its own start and stop), and nothing more', c.cues.join() === 'radio-in,comms-switch,radio-out,playback-start,analyst-signature,playback-stop', JSON.stringify(c.cues));
+    check('audio comms beds: a faint carrier bed under remote lines (one bed across both remote voices), tape texture under the recording, dry (none) under the Commando, none once the exchange ends', JSON.stringify(c.beds.map(b => b[0])) === JSON.stringify(['radio', null, 'radio', 'recording', null]), JSON.stringify(c.beds));
+    const gap = await g.ev(`(() => { closeCaption(); story.channel = null; storySfxLog.length = 0; say(['dock-orders']); for (let i = 0; i < 60 * 9; i++) updateCaptions(STEP_MS); say(['scuttle-time']); for (let i = 0; i < 60 * 9; i++) updateCaptions(STEP_MS); return storySfxLog.map(e => e.id); })()`);
+    check('audio comms: a line queued within a moment of the last keeps the channel; one after a real pause closes and reopens it', gap.join() === 'radio-in,radio-out,radio-in,radio-out', gap.join());
+    const quiet = await g.ev(`(() => { SETTINGS.sfx = false; const r = capLines(['dock-orders', 'analyst-log'], 60 * 3); const shown = !captionBox.hidden && captionBox.textContent.length > 20; SETTINGS.sfx = true; return { ...r, shown }; })()`);
+    check('audio comms: with Sound effects off the captions still show in full, and no comms cue or bed plays', quiet.shown && quiet.cues.length === 0 && quiet.beds.every(b => b[0] === null), JSON.stringify(quiet));
+    // ---- Levels are independent; caps hold; tells have their own group (once the cue bank has decoded).
+    await g.page.waitForFunction(() => window.__ev(`Boolean(window.combatAudio.source('zombieAttack'))`), null, { timeout: 20000 });
+    const lv = await g.ev(`(() => { const out = {}; const m0 = SETTINGS.musicLevel, s0 = SETTINGS.sfxLevel; SETTINGS.sfxLevel = 1; applySfxLevel(); out.sfx = window.combatAudio.level(); out.music = SETTINGS.musicVolume * AUDIO_LEVELS[SETTINGS.musicLevel];
+      SETTINGS.musicLevel = 0; applySfxLevel(); out.sfxAfterMusic = window.combatAudio.level(); SETTINGS.musicLevel = m0; SETTINGS.sfxLevel = s0; applySfxLevel(); out.restored = window.combatAudio.level(); return out; })()`);
+    check('audio levels: the Sound effects level sets the effects master only, and the Music level leaves it alone', Math.abs(lv.sfx - 0.35) < 1e-6 && lv.sfxAfterMusic === lv.sfx && lv.restored === 1, JSON.stringify(lv));
+    const caps = await g.ev(`(() => { const out = {}; window.combatAudio.stop(); for (let i = 0; i < 9; i++) window.combatAudio.play('zombieAttack', 'enemy', 0.3); out.enemy = window.combatAudio.voices('enemy');
+      out.warn = window.combatAudio.play('zombieWarn', 'enemy', 0.3); for (let i = 0; i < 4; i++) window.combatAudio.play('zombieAttack', 'enemy', 0.3); out.tell = window.combatAudio.voices('tell');
+      for (const n of ['pickupAmmo', 'pickupGold', 'pickupHealth']) window.combatAudio.playFx(n); out.pickup = window.combatAudio.fxVoices('pickup');
+      out.gap = [window.combatAudio.playFx('suitHit'), window.combatAudio.playFx('suitHit')]; window.combatAudio.stop(); out.after = window.combatAudio.voices() + window.combatAudio.fxVoices(); return out; })()`);
+    check('audio caps: enemy cues hold at 6; a tell lives in its own group so later attacks never cut it; pickups hold at 2; a second suit hit within 120 ms is dropped; stop() clears everything', caps.enemy === 6 && caps.warn && caps.tell === 1 && caps.pickup <= 2 && caps.gap.join() === 'true,false' && caps.after === 0, JSON.stringify(caps));
+    const duck = await g.ev(`(() => { tellDuckUntil = 0; const before = musicDuck(); playCueAt(player.x + 120, player.y + 20, 'zombieWarn', 'Warn'); return { before, during: musicDuck(), tell: MUSIC_DUCK.tell }; })()`);
+    check('audio tells: a tell near the player dips the music (and the gun bus) for its windup', duck.before === 1 && duck.during === duck.tell, JSON.stringify(duck));
+    // ---- Skip, pause/resume and a hidden tab leave nothing playing.
+    const sk = await g.ev(`(() => { const out = {}; closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); out.bed = window.combatAudio.bed();
+      handleMenuInput({ key: 'Escape' }); out.paused = [gameState, window.combatAudio.bed(), window.combatAudio.storyVoices()]; handleMenuInput({ key: 'Escape' }); updateGame(STEP_MS); out.resumed = [gameState, window.combatAudio.bed()];
+      openScene('docking'); out.scene = window.combatAudio.storyVoices(); closeScene(true); out.skipped = [window.combatAudio.storyVoices(), window.combatAudio.bed()]; return out; })()`);
+    check('audio skip/pause: pausing cuts the comms bed and story cues, resuming brings the bed back under the line; Skip on a scene stops every scene cue and bed', sk.bed === 'radio' && sk.paused[0] === 'menu' && sk.paused[1] === null && sk.paused[2] === 0 && sk.resumed.join() === 'play,radio' && sk.scene > 0 && sk.skipped.join() === '0,', JSON.stringify(sk));
+    await g.ev(`closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); window.combatAudio.playFx('pickupGold'); 1`);
+    await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+    const hid = await g.ev(`({ bed: window.combatAudio.bed(), story: window.combatAudio.storyVoices(), fx: window.combatAudio.fxVoices(), ui: window.combatAudio.uiVoices(), play: window.combatAudio.playFx('pickupAmmo') })`);
+    await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+    check('audio hidden tab: the bed, story, foley and interface cues all stop, and none start while hidden', hid.bed === null && hid.story === 0 && hid.fx === 0 && hid.ui === 0 && hid.play === false, JSON.stringify(hid));
+    check('audio: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Before a gesture: nothing. Missing audio files: everything carries on, foley and comms are synthesized.
+    {
+      const b = await page({ boot: false });
+      const r = await b.ev(`({ fx: window.combatAudio.playFx('jumpGround'), story: window.combatAudio.playStory('radio-in', { synth: 'commsOpen' }) })`);
+      check('audio unlock: no foley or comms cue plays before a gesture unlocks audio', r.fx === false && r.story === false, JSON.stringify(r));
+      await b.close();
+    }
+    {
+      const m = await page({ films: false, block: ['**/assets/audio/**', '**/*.mp3'] });
+      await m.ev(HELPERS); await m.ev(AU);
+      await wait(1500);
+      const r = await m.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); calm(); const f = openFloor(); feet(f.x0 + 80, f.y); step(2); window.combatAudio.fxLog.length = 0; pressedKeys.add('Space'); step(1);
+        const jump = fx().join(); const src = window.combatAudio.source('pistolFire'); playShot('pistol'); damagePlayer(1); step(30);
+        const ids = STAGES.map(st => st.id); campaign.cleared = []; campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (scene) closeScene(true); calm(); const cap = capLines(['dock-orders'], 30);
+        return { jump, src, cap: cap.cues, shown: !captionBox.hidden, state: gameState }; })()`);
+      check('audio missing files: with every MP3 blocked the game plays on: jumps and comms are synthesized, combat cues fall silent (no bank), captions show, no errors', r.jump === 'jumpGround' && r.src === null && r.cap.join() === 'radio-in' && r.shown && r.state === 'play', JSON.stringify(r));
+      check('audio missing files: no console errors beyond the blocked loads', !m.errors.filter(e => !/Failed to load|ERR_FAILED|net::/.test(e)).length, m.errors.join(' | '));
+      await m.close();
+    }
+  },
+
+  // ------------------------------------------- level art: room decor, art sets, the Squad Leader
+  async levelart() {
+    const LA = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.frame = () => { drawGame(); };
+      window.pieces = () => { let n = 0; const f = drawDecorPiece; drawDecorPiece = (b, a) => { n++; return f(b, a); }; drawGame(); drawDecorPiece = f; return n; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(LA);
+    // ---- Sets load with their destination: nothing new on the title screen.
+    const sets = /assets\/environments\/(industrial\/props|cyberpunk-city\/strips|desert-temple-ruins\/strips)\.webp|squad-leader\.webp/;
+    check('level art: no prop atlas, strip set or Squad Leader sheet is requested on the title screen', !g.requests.some(u => sets.test(u)), g.requests.filter(u => sets.test(u)).join());
+    await g.ev(`campaignAt('desert'); 1`);
+    await wait(400);
+    const early = g.requests.filter(u => sets.test(u)).map(u => u.replace(/.*assets\//, '').replace(/\?.*/, ''));
+    check('level art: entering the Ruins requests the Ruins strips only (no industrial props, no Squad Leader)', early.length === 1 && /desert-temple-ruins\/strips/.test(early[0]), early.join());
+    await g.ev(`campaignAt('station'); 1`); await g.page.waitForFunction(() => window.__ev('Boolean(artSets["industrial-props"] && leaderArt)'), null, { timeout: 10000 });
+    check('level art: entering the Station loads the industrial props and the Squad Leader', await g.ev(`Boolean(artSets['industrial-props'] && leaderArt)`));
+    // ---- Every mission draws its decor; set dressing is data, the same on every retry.
+    const missions = {};
+    for (const [id, x, y] of [['station', 3420, 388], ['jungle', 5380, 528], ['cyber', 2700, 388], ['desert', 2250, 388]]) {
+      await g.ev(`campaignAt('${id}'); warmStageArt('${id}'); 1`);
+      await g.page.waitForFunction(id => window.__ev(`(STAGE_SETS['${id}'] || []).every(k => artSets[k])`), id, { timeout: 15000 });
+      missions[id] = await g.ev(`(() => { at(${x}, ${y}); const n = pieces(); const decor = JSON.stringify(layout.rooms.map(r => r.decor || null)); const seeded = decorations.length;
+        retryStage(); if (scene) closeScene(true); calm(); at(${x}, ${y}); const again = JSON.stringify(layout.rooms.map(r => r.decor || null));
+        return { n, same: decor === again, seeded, rooms: layout.rooms.filter(r => r.decor?.length).length, of: layout.rooms.length }; })()`);
+    }
+    check('level art: every campaign mission draws its rooms\' set pieces at a framed spot, every room has decor, and none use the old seeded floor props', Object.values(missions).every(m => m.n >= 3 && m.rooms === m.of && m.seeded === 0), JSON.stringify(missions));
+    check('level art: room decor is identical after a retry (placement is room data, not a roll)', Object.values(missions).every(m => m.same));
+    const qp = await g.ev(`(() => { startQuickplay('cyber'); calm(); const q = decorations.length; startFirefight('jungle', 7); calm(); return { q, ff: decorations.length, authored: Boolean(layout.authored) }; })()`);
+    check('level art: Quickplay and FIREFIGHT keep their seeded kit props (and draw without room decor)', qp.q > 0 && qp.ff > 0, JSON.stringify(qp));
+    // ---- Front occluders ease out over the player or a live enemy, and back.
+    await g.page.waitForFunction(() => window.__ev('Boolean(envArt["jungle-planet"]?.objects)'), null, { timeout: 15000 });
+    const fade = await g.ev(`(() => { campaignAt('jungle'); const room = layout.rooms.find(r => r.id === 'canopy'); const d = room.decor.find(e => e[0] === 'front');
+      const reg = layout.regions.find(k => Math.abs(k.y - 248) < 1 && k.x0 <= d[2] + 10 && k.x1 >= d[2] + 60);
+      at(d[2] + 160, 248); frame(); const clear = occluderFade.get(d) ?? 1;
+      const box = { x: d[2], y: d[3], width: 92, height: d[4] };
+      const fake = { x: d[2] + 20, y: 248 - 40, width: 32, height: 40, health: 3 }; enemies = [fake]; const byEnemy = occluderCovers(box); fake.health = 0; const byDead = occluderCovers(box); enemies = [];
+      at(d[2] + 30, 248); const e = byEnemy && !byDead;
+      const t0 = performance.now(); let first = null; for (let i = 0; i < 12; i++) { const t = t0 + i * 16; occluderFade.set('__t', t - 16); const n = performance.now; performance.now = () => t; frame(); performance.now = n; if (first === null) first = occluderFade.get(d); }
+      const covered = occluderFade.get(d); enemies = []; return { clear: +clear.toFixed(2), first: +first.toFixed(2), covered: +covered.toFixed(2), enemy: Boolean(e) }; })()`);
+    check('level art: a front-layer vine eases to see-through over the player (not a pop) and is opaque when clear; a live enemy under it counts as covered, a dead one does not', fade.enemy && fade.clear > 0.9 && fade.first > 0.4 && fade.covered < 0.4, JSON.stringify(fade));
+    // ---- The breach handoff: the Squad Leader at the quarantine bulkhead, his poses on his own lines.
+    const ld = await g.ev(`(() => { campaignAt('station'); at(900, 528); const poses = []; let shown = false;
+      for (let i = 0; i < 60 * 24 && !(poses.includes('go') && !ambient.length); i++) { enemies = []; updateGame(STEP_MS); const st = ambient.find(a => a.id === 'breach-handoff'); const a = st && st.actors.leader;
+        if (a?.visible) { shown = true; const cap = story.caption?.line.id || ''; const tag = a.pose + (cap.startsWith('breach-') ? '@' + cap : ''); if (poses.at(-1) !== tag) poses.push(tag); } }
+      return { shown, poses, fired: story.fired.has('breach'), log: stageLog.filter(l => l.id === 'breach-handoff') }; })()`);
+    check('level art: the breach handoff stages the Squad Leader at the quarantine door, braced on "Breach!" and signalling on "Go", then he steps back out', ld.shown && ld.poses.includes('brace@breach-hold') && ld.poses.includes('go@breach-go') && ld.log.some(l => l.ended), JSON.stringify(ld));
+    check('level art: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing art: the new sheets blocked. Rooms draw with kit art, the breach lines stay radio, nothing throws.
+    {
+      const m = await page({ films: false, block: ['**/assets/environments/industrial/**', '**/assets/environments/cyberpunk-city/strips.webp', '**/assets/environments/desert-temple-ruins/strips.webp', '**/assets/sprites/squad-leader/**'] });
+      await m.ev(HELPERS); await m.ev(LA);
+      const out = await m.ev(`(() => { const r = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); warmStageArt(id); } return 1; })()`);
+      await wait(2500);
+      const miss = await m.ev(`(() => { const r = {}; for (const [id, x, y] of [['station', 3420, 388], ['jungle', 5380, 528], ['cyber', 2700, 388], ['desert', 2250, 388]]) { campaignAt(id); at(x, y); r[id] = pieces(); }
+        campaignAt('station'); at(900, 528); const seen = []; for (let i = 0; i < 60 * 14; i++) { enemies = []; updateGame(STEP_MS); const c = story.caption?.line.id; if (c && seen.at(-1) !== c) seen.push(c); }
+        return { r, sets: Object.keys(artSets), leader: Boolean(leaderArt), seen, log: stageLog.filter(l => l.id === 'breach-handoff'), kit: Boolean(envArt['jungle-planet']?.objects) }; })()`);
+      check('level art: with the new sheets missing, no new-set piece draws (kit pieces still can), the kit art stays, and the breach lines play as radio with no actor', miss.sets.length === 0 && !miss.leader && miss.r.station === 0 && miss.kit && miss.seen.includes('breach-hold') && miss.seen.includes('breach-go') && miss.log.some(l => l.fallback === 'actor art'), JSON.stringify(miss));
+      check('level art (missing sheets): no console errors', !m.errors.filter(e => !/Failed to load resource/.test(e)).length, m.errors.join(' | '));
+      await m.close();
+    }
+    // ---- Reduced motion: lights hold still, power runs show still taps, occluders cut.
+    {
+      const r = await page({ films: false, reducedMotion: 'reduce' });
+      await r.ev(HELPERS); await r.ev(LA);
+      await r.ev(`campaignAt('station'); warmStageArt('station'); 1`);
+      await r.page.waitForFunction(() => window.__ev('Boolean(artSets["industrial-props"])'), null, { timeout: 10000 });
+      const still = await r.ev(`(() => { at(5560, 108); const snap = () => { const calls = []; const f = ctx.drawImage; ctx.drawImage = function (...a) { if (a[0] && a[0].width === 64 && a[0].height === 64) calls.push([a[1], a[2], a[3], +ctx.globalAlpha.toFixed(3)].join()); return f.apply(this, a); }; const n = performance.now; const t = window.__t = (window.__t || 1000) + 777; performance.now = () => t; drawGame(); performance.now = n; ctx.drawImage = f; return calls.join('|'); };
+        const a = snap(), b = snap(); return { same: a === b, n: a.split('|').length }; })()`);
+      check('level art: under reduced motion, lights and power-run taps are identical frame to frame (no flicker, pulse or travel)', still.same && still.n > 3, JSON.stringify(still));
+      check('level art (reduced motion): no console errors', !r.errors.length, r.errors.join(' | '));
+      await r.close();
+    }
+  },
+
+  // ------------------------------------------- double jump and encounter roles
+  async airjump() {
+    const AJ = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.step = (n = 1) => { for (let i = 0; i < n; i++) updateGame(STEP_MS); };
+      window.press = k => { pressedKeys.add(k); };
+      // A clear stretch of floor at least 'len' long on the lowest deck.
+      window.openFloor = (len = 500) => { const r = layout.regions.filter(r => r.x1 - r.x0 > len).sort((a, b) => b.y - a.y)[0]; for (const o of obstacles.filter(o => o.role === 'cover' && o.x < r.x0 + len && o.x + o.width > r.x0 && Math.abs(o.y + o.height - r.y) < 2)) obstacles.splice(obstacles.indexOf(o), 1); return r; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(AJ);
+    // ---- Keyboard: one fresh press in the air, a smaller impulse, lateral speed kept, held and repeated presses ignored.
+    const k = await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 60, r.y); step(3);
+      jumpEvents.length = 0; const e0 = 0; keyboardKeys.set('ArrowRight', 1); step(20); const vxRun = player.vx;
+      press('Space'); keyboardKeys.set('Space', 1); step(1); const ground = player.vy;
+      step(8); const vxAir = player.vx; const holdOnly = player.vy; step(1); const heldNoAir = player.vy > holdOnly - 0.5;   // still held: no new press
+      press('Space'); step(1); const air = player.vy; const fx = airJumpFx.length;
+      for (let i = 0; i < 5; i++) { press('Space'); step(2); }
+      const ev = jumpEvents.slice(e0).map(e => e.kind);
+      keyboardKeys.delete('Space'); let landed = 0; for (let i = 0; i < 200 && !player.onGround; i++) step(); landed = player.onGround;
+      const left = airJumpsLeft; keyboardKeys.delete('ArrowRight');
+      return { ground: +ground.toFixed(2), air: +air.toFixed(2), vxRun: +vxRun.toFixed(2), vxAir: +vxAir.toFixed(2), heldNoAir, fx, ev, landed, left }; })()`);
+    check('double jump keyboard: Space jumps (vy −8); a fresh press in the air jumps again with a smaller impulse (−5); a held key and five more taps add nothing; run speed is kept; the thruster ring shows; a landing recharges it; ground and air sound events are separate', k.ground < -7.5 && k.air <= -4.5 && k.air > -5.5 && Math.abs(k.vxAir - k.vxRun) < 0.6 && k.heldNoAir && k.fx === 1 && k.ev.join() === 'jump-ground,jump-air' && k.landed && k.left === 1, JSON.stringify(k));
+    // ---- Coyote time and buffering kept: a press just after walking off a ledge is the ground jump; a buffered press before landing jumps on landing.
+    const c = await g.ev(`(() => { const out = {}; startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      const ledge = layout.regions.filter(r => r.y < 520 && r.x1 - r.x0 > 120).sort((a, b) => b.y - a.y)[0]; feet(ledge.x1 - 34, ledge.y); step(2);
+      keyboardKeys.set('ArrowRight', 1); let off = 0; for (let i = 0; i < 40 && player.onGround; i++) { step(); off++; } jumpEvents.length = 0; const e0 = 0; press('Space'); step(1); keyboardKeys.delete('ArrowRight');
+      out.coyote = jumpEvents.slice(e0).map(e => e.kind).join(); out.vy = +player.vy.toFixed(2);
+      // Falling onto the floor, Space pressed ~3 ticks before touchdown: a buffered ground jump, not an air jump.
+      const r = openFloor(); feet(r.x0 + 100, r.y - 120); player.onGround = false; airJumpsLeft = 0; let t = 0; for (; t < 200; t++) { if (player.y + player.height > r.y - 6 && player.vy > 0) break; step(); }
+      jumpEvents.length = 0; const e1 = 0; press('Space'); for (let i = 0; i < 8; i++) step(); out.buffered = jumpEvents.slice(e1).map(e => e.kind).join();
+      return out; })()`);
+    check('double jump keeps coyote time (a press just after walking off is a full ground jump) and the jump buffer (a press before touchdown jumps on landing)', c.coyote === 'jump-ground' && c.vy < -7 && c.buffered === 'jump-ground', JSON.stringify(c));
+    // ---- No recharge from ladders, walls, pause or scenes; low ceilings stop it cleanly.
+    const x = await g.ev(`(() => { const out = {}; campaignAt('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      const lad = ladders.find(l => l.bottom - l.top > 100); feet(lad.x + lad.width / 2 - 16, lad.bottom); step(2); press('Space'); step(6); press('Space'); step(1); const spent = airJumpsLeft;
+      keyboardKeys.set('ArrowUp', 1); for (let i = 0; i < 20 && !player.isClimbing; i++) step(); const climbing = player.isClimbing; step(10); const onLadder = airJumpsLeft; keyboardKeys.delete('ArrowUp');
+      keyboardKeys.set('ArrowRight', 1); step(2); keyboardKeys.delete('ArrowRight'); const offLadder = { left: airJumpsLeft, ground: player.onGround, climbing: player.isClimbing };
+      out.ladder = { spent, climbing, onLadder, offLadder };
+      // A wall: jump into it with the air jump spent; touching it never recharges.
+      const r = openFloor(500); const wall = { x: r.x0 + 200, y: r.y - 300, width: 30, height: 300, role: 'wall' }; obstacles.push(wall);
+      feet(Math.min(wall.x - 40, r.x1 - 40), r.y); step(2); keyboardKeys.set('ArrowRight', 1); press('Space'); step(4); press('Space'); step(1); const wallSpent = airJumpsLeft; step(10); out.wall = { spent: wallSpent, touching: airJumpsLeft, airborne: !player.onGround }; keyboardKeys.delete('ArrowRight');
+      for (let i = 0; i < 200 && !player.onGround; i++) step(); obstacles.splice(obstacles.indexOf(wall), 1);
+      // Pause and resume mid-air: still spent until the landing.
+      const f = openFloor(); feet(f.x0 + 80, f.y); step(2); press('Space'); step(5); press('Space'); step(1); handleMenuInput({ key: 'Escape' }); const paused = gameState; handleMenuInput({ key: 'Escape' }); out.pause = { paused, after: airJumpsLeft, airborne: !player.onGround };
+      for (let i = 0; i < 200 && !player.onGround; i++) step();
+      return out; })()`);
+    check('double jump: a ladder grab and step-off, a wall contact, and pause/resume never recharge the air jump (only a landing does)', x.ladder.spent === 0 && x.ladder.climbing && x.ladder.onLadder === 0 && x.wall.spent === 0 && x.wall.touching === 0 && x.pause.paused === 'menu' && x.pause.after === 0 && x.pause.airborne, JSON.stringify(x));
+    const lc = await g.ev(`(() => { campaignAt('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const duct = layout.rooms.find(r => r.id === 'service-crawlway');
+      feet(duct.x0 + 300, duct.floor); step(2); const ceiling = 482; let minTop = Infinity, stuck = false; press('Space'); step(3); press('Space');
+      for (let i = 0; i < 80; i++) { step(); minTop = Math.min(minTop, player.y); if (obstacles.some(o => rectIntersect(player, o))) stuck = true; } return { minTop: Math.round(minTop), ceiling, stuck, ground: player.onGround, jumps: jumpEvents.slice(-2).map(e => e.kind) }; })()`);
+    check('double jump under a low ceiling (the 46-unit service crawlway): the head stops at the duct roof, never inside a solid, and the player lands', lc.minTop >= lc.ceiling - 0.5 && !lc.stuck && lc.ground && lc.jumps.join() === 'jump-ground,jump-air', JSON.stringify(lc));
+    // ---- No gate is bypassed: at every encounter seal of every mission, run and double-jump at it for 4 s from both of its floors.
+    const gates = await g.ev(`(() => { const out = []; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9;
+        for (const conn of layout.connectors.filter(k => k.lock)) { const [x, top, bottom] = conn.at; const solid = window.SpaceStation.gateSolid(layout.solids, x, top, bottom, { door: conn.id });
+          story.locks = [{ id: conn.id, label: 'probe', solid, lock: true }]; obstacles = [...layout.solids, ...story.closedDoors.map(d => d.solid), solid];
+          for (const side of [-1, 1]) { const r = layout.regions.find(g => Math.abs(g.y - bottom) < 1 && (side < 0 ? g.x1 >= x - 1 && g.x0 < x - 40 : g.x0 <= x + 17 && g.x1 > x + 56)); if (!r) continue;
+            feet(side < 0 ? x - 48 : x + 32, bottom); const startSide = Math.sign(player.x + 16 - (x + 8)); let crossed = false;
+            for (let i = 0; i < 240; i++) { keyboardKeys.set(side < 0 ? 'ArrowRight' : 'ArrowLeft', 1); if (i % 24 === 0) press('Space'); if (i % 24 === 9) press('Space'); updatePlayer(STEP_MS); if (Math.sign(player.x + 16 - (x + 8)) !== startSide && player.x + 32 > x && player.x < x + 16 === false) crossed = true; }
+            keyboardKeys.clear(); out.push({ id: id + ':' + conn.id + (side < 0 ? '>' : '<'), crossed }); } }
+        story.locks = []; } return out; })()`);
+    check(`double jump: running and double-jumping at every encounter seal in all four missions from either floor (${gates.length} attempts) never gets past it`, gates.length >= 16 && gates.every(gg => !gg.crossed), JSON.stringify(gates.filter(gg => gg.crossed)));
+    // ---- All modes.
+    const modes = await g.ev(`(() => { const out = {}; const trial = () => { enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 80, r.y); step(2); jumpEvents.length = 0; press('Space'); step(6); press('Space'); step(1); const k = jumpEvents.map(e => e.kind).join(); for (let i = 0; i < 200 && !player.onGround; i++) step(); return k; };
+      campaignAt('station'); out.campaign = trial(); campaign.unlocked = STAGES.map(s => s.id); startQuickplay('cyber'); out.quickplay = trial(); campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 5); out.firefight = trial(); return out; })()`);
+    check('double jump works the same in Campaign, Quickplay and FIREFIGHT', Object.values(modes).every(v => v === 'jump-ground,jump-air'), JSON.stringify(modes));
+    // ---- Enemy roles: a Sentry facing cover takes a spot with a clear line; decisions are bounded; HP and damage are as before.
+    const role = await g.ev(`(() => { startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9; const r = openFloor(900); const out = {};
+      const run = (ex, crate) => { enemies = []; feet(r.x0 + 100, r.y); if (crate) obstacles.push(crate);
+        spawnEnemy({ type: 'robot', points: [{ x: r.x0 + 760, y: r.y, region: r.id, room: 'x' }] }); const e = enemies.at(-1); e.x = ex; e.spawnGrace = 0; e.shootTimer = 1e9;
+        let calls = 0; const fs = firingSpot; firingSpot = (a, b) => { calls++; return fs(a, b); }; const xs = [];
+        for (let i = 0; i < 60 * 4; i++) { player.x = r.x0 + 100; player.vx = 0; updateGame(STEP_MS); xs.push(e.x); }
+        firingSpot = fs; if (crate) obstacles.splice(obstacles.indexOf(crate), 1);
+        return { calls, holds: !!e.holdPos, range: Math.round(e.x + e.width / 2 - (r.x0 + 116)), minX: Math.round(Math.min(...xs) - r.x0), line: firstSolidAlong(e.x + e.width / 2, r.x0 + 116, e.y + e.height / 2 - 1) === null }; };
+      out.close = run(r.x0 + 230);
+      out.blocked = run(r.x0 + 420, { x: r.x0 + 250, y: r.y - 30, width: 30, height: 30, role: 'cover' });
+      // A perch on a 48-unit block: inside the attack's own height band, but above the player's level shots.
+      enemies = []; feet(r.x0 + 100, r.y); const block = { x: r.x0 + 300, y: r.y - 48, width: 110, height: 48, role: 'wall' }; obstacles.push(block);
+      spawnEnemy({ type: 'robot', points: [{ x: r.x0 + 760, y: r.y, region: r.id, room: 'x' }] }); const elf = enemies.at(-1); elf.x = r.x0 + 330; elf.y = block.y - elf.height;
+      out.perch = firingSpot(elf, { x0: block.x, x1: block.x + block.width }); obstacles.splice(obstacles.indexOf(block), 1); enemies = [];
+      return out; })()`);
+    check('enemy roles: a Sentry on a perch the player\u2019s level shots can\u2019t reach (a 48-unit block) gets no firing spot there', role.perch && role.perch.los === false, JSON.stringify(role.perch));
+    check('enemy roles: a Sentry too close backs off to a firing spot near its preferred range with a clear line and holds it; one whose lane is blocked by a crate it can\'t cross never walks into it or past the player; it re-decides at most about once a second (≤ 5 decisions in 4 s)', role.close.line && role.close.holds && role.close.range > 180 && role.close.range < 300 && role.blocked.minX >= 280 && role.close.calls <= 5 && role.close.calls >= 2 && role.blocked.calls <= 5, JSON.stringify(role));
+    const stag = await g.ev(`(() => { startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9; const r = openFloor(700); feet(r.x0 + 300, r.y);
+      for (const [t, dx] of [['zombie', 60], ['zombie', -60], ['robot', 250]]) { spawnEnemy({ type: t, points: [{ x: r.x0 + 300 + (dx > 0 ? 300 : -260), y: r.y, region: r.id, room: 'x' }] }); const e = enemies.at(-1); e.x = r.x0 + 300 + dx; e.spawnGrace = 0; e.shootTimer = 0; e.encounter = 'probe#0'; }
+      const starts = [], overlapRangedMelee = []; const prev = new Map();
+      for (let i = 0; i < 60 * 6; i++) { player.x = r.x0 + 300; player.vx = 0; player.health = 1e9; updateGame(STEP_MS);
+        for (const e of enemies) { const w = e.windupTimer > 0 || e.queuedShot; if (w && !prev.get(e)) starts.push([e.type, Math.round(elapsedTime)]); prev.set(e, w); }
+        const melee = enemies.some(e => e.type === 'zombie' && (e.windupTimer > 0 || e.attackTimer > 115)); const robotStarts = starts.at(-1) && starts.at(-1)[0] === 'robot' && starts.at(-1)[1] === Math.round(elapsedTime); if (melee && robotStarts) overlapRangedMelee.push(Math.round(elapsedTime)); }
+      const gaps = starts.slice(1).map((s, i) => s[1] - starts[i][1]); return { starts: starts.slice(0, 8), minGap: Math.min(...gaps), overlap: overlapRangedMelee.length }; })()`);
+    check('enemy roles: in a mixed group (two Breach Infantry and a Sentry) attacks start at least 550 ms apart on Normal, and the Sentry never starts its brace while an infantry strike is under way', stag.starts.length >= 3 && stag.minGap >= 540 && stag.overlap === 0, JSON.stringify(stag));
+    const flank = await g.ev(`(() => { campaignAt('cyber'); enemies = []; spawnCooldown = 1e9; const out = [];
+      // Every region pair with two different first moves: a primary route and a flank route of similar length.
+      let pairs = 0, found = null; for (const a of layout.regions) for (const b of layout.regions) { if (a === b) continue; const p = navRoute(a, b); if (!p) continue; const q = navRoute(a, b, true, p.edge); if (q && q.depth <= p.depth + 2) { pairs++; if (!found) found = { a, b, p, q }; } }
+      return { pairs, differ: found ? found.p.edge !== found.q.edge : false }; })()`);
+    check('enemy roles: CyberCity offers flank routes (pairs of decks with a second way of similar length), and a flanker’s first move differs from the primary route', flank.pairs > 0 && flank.differ, JSON.stringify(flank));
+    const stats = await g.ev(`JSON.stringify([RANGED, CLOSE_ATTACK, Object.fromEntries(Object.entries(EXPANSION).map(([k, v]) => [k, [v.health, v.damage]]))])`);
+    check('enemy roles: HP and per-hit damage tables are unchanged (no escalation alongside the new decisions)', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70 }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [4, 7], 'cybercity-thug': [4, 7], 'jungle-dinosaur': [7, 9], 'jungle-dark-elf': [3, 8] }]), stats);
+    check('airjump: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Multitouch: move held, Fire held, Jump tapped twice (the second airborne), Grenade tapped in the air.
+    {
+      const t0 = await page({ device: 'Pixel 5', viewport: { width: 844, height: 390 }, films: false });
+      await t0.ev(HELPERS); await t0.ev(AJ);
+      const t = await touch(t0);
+      await t0.ev(`campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 60, r.y); player.weapon = 'rifle'; player.ownedWeapons.rifle = true; player.ammoInClip.rifle = 50; window.__shots = 0; { const o = fireRound; fireRound = (a, b, u) => { __shots++; return o(a, b, u); }; } 1`);
+      await t.down(1, await t.at('#stick-move', 0.85)); await t.down(3, await t.at('#stick-aim .stick-center')); await wait(150);
+      const e0 = await t0.ev(`jumpEvents.length`);
+      await t.down(2, await t.at('#jump-bar')); await wait(40); await t.up(2); await wait(180);
+      const mid = await t0.ev(`({ vy: player.vy, ground: player.onGround, shots: __shots })`);
+      await t.down(2, await t.at('#jump-bar')); await wait(40); await t.up(2); await wait(40);
+      await t.down(4, await t.at('#grenade-btn')); await wait(40); await t.up(4); await wait(300);
+      const after = await t0.ev(`({ events: jumpEvents.slice(${e0}).map(e => e.kind), shots: __shots, grenades: player.grenades, vx: player.vx, held: [...touchKeys.keys()].sort().join() })`);
+      await t.up(1); await t.up(3);
+      check('double jump multitouch: with move and Fire held, two Jump-bar taps give a ground jump then an air jump; firing continues, a Grenade tap in the air throws, and the run speed holds', after.events.join() === 'jump-ground,jump-air' && after.shots > mid.shots && after.grenades === 1 && after.vx > 2 && /ArrowRight/.test(after.held), JSON.stringify({ mid, after }));
+      check('airjump touch: no console errors', !t0.errors.length, t0.errors.join(' | '));
+      await t0.close();
+    }
+  },
+
+  // ------------------------------------------- viewport: no scrolling, everything reachable
+  async viewport() {
+    const VH = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Each screen, as a player reaches it.
+      window.toScreen = mode => { if (scene) closeScene(true); campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle'], entry: null }; endKind = null;
+        if (mode === 'start') gameState = 'start';
+        else if (mode === 'settings') { prevSettingsState = 'start'; settingsSelection = 0; gameState = 'settings'; }
+        else if (mode === 'credits') openCredits('start');
+        else if (mode === 'map') { mapRow = 0; mapPick = 0; openStarMap(); }
+        else if (mode === 'shop') { startQuickplay('station'); player.gold = 999; menuSelection = 0; gameState = 'shop'; }
+        else if (mode === 'menu') { startQuickplay('station'); mainMenuSelection = 0; gameState = 'menu'; }
+        else if (mode === 'results') { campaignAt('desert'); showEnd('complete'); }
+        else if (mode === 'firefight') { startFirefight('station', 3); ff.result = 'lost'; ff.cleared = 2; showEnd('firefight'); }
+        syncMenu(true); return gameState; };
+      // Scroll state, and every visible control: fully inside the viewport, a full-size target, nothing clipped.
+      window.vpCheck = (touch) => { const L = menuLayer, vw = innerWidth, vh = innerHeight;
+        const vis = [...document.querySelectorAll('#game-menu button, #story-scene button, #game-menu .menu-row')].filter(b => b.getClientRects().length && !b.closest('[hidden]'));
+        const off = vis.filter(b => { const r = b.getBoundingClientRect(); return r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5; }).map(b => b.textContent.trim().slice(0, 24));
+        const small = touch ? vis.filter(b => b.getBoundingClientRect().height < 43.5).map(b => b.textContent.trim().slice(0, 24)) : [];
+        const clipped = [...L.querySelectorAll('.menu-panel *')].filter(e => e.getClientRects().length && !e.closest('[hidden]') && getComputedStyle(e).overflow !== 'visible' && !e.classList.contains('star-map') && !e.classList.contains('map-plane') && e.tagName !== 'IMG' && e.tagName !== 'CANVAS' && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1)).map(e => e.className);
+        return { scroll: [L.scrollTop, Math.max(0, L.scrollHeight - L.clientHeight), Math.max(0, L.scrollWidth - L.clientWidth), Math.round(scrollY), document.scrollingElement.scrollTop, document.scrollingElement.scrollHeight - innerHeight > 0.5 ? 1 : 0], off, small, clipped, n: vis.length }; };
+      // Every row of the screen: brought into view when selected, focused, fully on screen.
+      window.vpRows = () => { const bad = []; for (let i = 0; i < menuRows.length; i++) { if (!menuRows[i]) continue; selectRow(i); syncMenu(true); const r = menuRows[i].row, b = r.getBoundingClientRect();
+          if (!isShown(r) || document.activeElement !== r && !r.disabled || b.top < -0.5 || b.bottom > innerHeight + 0.5 || b.left < -0.5 || b.right > innerWidth + 0.5) bad.push(i + ':' + r.textContent.trim().slice(0, 16) + ':' + [isShown(r), document.activeElement === r, Math.round(b.top), Math.round(b.bottom), innerHeight, document.activeElement && document.activeElement.className].join('/')); } return { rows: menuRows.filter(Boolean).length, bad }; };
+      1`;
+    const sizes = [['320×568', 'iPhone SE', { width: 320, height: 568 }], ['390×844', 'Pixel 5', { width: 390, height: 844 }], ['568×320', 'iPhone SE', { width: 568, height: 320 }], ['844×390', 'Pixel 5', { width: 844, height: 390 }], ['desktop', null, null]];
+    for (const [label, device, viewport] of sizes) {
+      const touch = Boolean(device);
+      const g = await page({ films: false, ...(device ? { device, viewport } : {}) });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.page.evaluate(() => document.fonts.ready);
+      const bad = [];
+      for (const mode of ['start', 'settings', 'credits', 'map', 'shop', 'menu', 'results', 'firefight']) {
+        await g.ev(`toScreen('${mode}'); 1`); await wait(160);
+        // A wheel and a swipe over the menu never move it.
+        const mid = await g.page.evaluate(() => [innerWidth / 2, innerHeight / 2]);
+        await g.page.mouse.move(mid[0], mid[1]); await g.page.mouse.wheel(0, 600); await wait(60);
+        const c = await g.ev(`vpCheck(${touch})`);
+        const rows = await g.ev(`vpRows()`);
+        if (c.scroll.some(v => v) || c.off.length || c.small.length || c.clipped.length || rows.bad.length) bad.push({ mode, c, rows });
+      }
+      check(`viewport ${label}: every screen (title, Settings, Credits, Star Map, Armory, pause, results, FIREFIGHT report) stays at scroll 0 under wheel input; every visible control is fully on screen${touch ? ' and ≥ 44 px' : ''}; nothing is clipped; every row is reachable, focused and on screen`, !bad.length, JSON.stringify(bad).slice(0, 1500));
+      // Real keyboard: Down through the whole Armory, focus always on a visible row; Left/Right switch its tabs.
+      await g.ev(`toScreen('shop'); 1`); await wait(120);
+      const kb = [];
+      for (let i = 0; i < 12; i++) { await g.page.keyboard.press('ArrowDown'); await wait(30); kb.push(await g.page.evaluate(() => { const a = document.activeElement; const r = a.getBoundingClientRect(); return a.classList.contains('menu-row') && r.bottom <= innerHeight + 0.5 && r.top >= -0.5 && !a.closest('[hidden]'); })); }
+      check(`viewport ${label}: ArrowDown through the whole Armory keeps focus on a visible, on-screen row (tabs and pages follow)`, kb.every(Boolean), JSON.stringify(kb));
+      // Real taps or clicks: Ammo tab and its pages; buy a grenade on whatever page it sits.
+      const before = await g.ev(`player.grenades`);
+      const grenade = g.page.locator('.menu-layer .shop-row', { hasText: 'Grenade' });
+      const presses = await reveal(g, grenade, { tap: touch });
+      if (touch) await grenade.tap(); else await grenade.click();
+      await wait(150);
+      const live = await g.page.evaluate(() => document.querySelector('.menu-layer .menu-live')?.textContent || '');
+      check(`viewport ${label}: the grenade is reached by real ${touch ? 'taps' : 'clicks'} (${presses.join(', ') || 'already shown'}) and bought once; tab and page changes are announced`, (await g.ev(`player.grenades`)) === before + 1 && (!presses.length || /tab|Page/.test(live)), JSON.stringify({ presses, live }));
+      // Settings: every tab by touch or click, a value changed, Back returns focus to Settings on the title.
+      await g.ev(`toScreen('start'); startMenuSelection = 1; syncMenu(true); 1`); await wait(80);
+      if (touch) await g.page.locator('.menu-layer .menu-row', { hasText: 'Settings' }).tap(); else await g.page.keyboard.press('Enter');
+      await wait(150);
+      const tabs = await g.page.locator('.menu-layer .menu-tab').count();
+      const seen = [];
+      for (let t = 0; t < tabs; t++) { const tab = g.page.locator('.menu-layer .menu-tab').nth(t); if (await tab.isVisible()) { if (touch) await tab.tap(); else await tab.click(); await wait(80); } seen.push(await g.page.locator('.menu-layer .menu-row:visible').count()); }
+      const music0 = await g.ev(`SETTINGS.musicLevel`);
+      const musicRow = g.page.locator('.menu-layer .menu-row', { hasText: 'Music' });
+      await reveal(g, musicRow, { tap: touch });
+      if (touch) await musicRow.tap(); else await musicRow.click();
+      await wait(80);
+      const music1 = await g.ev(`SETTINGS.musicLevel`);
+      const backBtn = g.page.locator('.menu-layer .menu-back');
+      if (touch) await backBtn.tap(); else await backBtn.click();
+      await wait(150);
+      const focus = await g.page.evaluate(() => document.activeElement?.textContent?.trim());
+      check(`viewport ${label}: Settings tabs (${tabs || 'one view'}) each show their rows, a value changes by ${touch ? 'tap' : 'click'}, and Back returns to the title with focus on Settings`, seen.every(n => n >= 1) && music1 !== music0 && (await g.ev(`gameState`)) === 'start' && /Settings/.test(focus || ''), JSON.stringify({ seen, music0, music1, focus }));
+      await g.ev(`SETTINGS.musicLevel = ${music0}; 1`);
+      // Credits: every page by Next (and the arrow keys), each fully on screen, then Back.
+      await g.ev(`toScreen('credits'); 1`); await wait(120);
+      const pages = [];
+      for (let i = 0; i < 20; i++) { const st = await g.page.evaluate(() => ({ where: document.querySelector('.menu-layer .pager-status')?.textContent || 'single', shown: [...document.querySelectorAll('.credits-roll section > *')].filter(e => !e.hidden && !e.parentElement.hidden).map(e => e.textContent), ok: [...document.querySelectorAll('.credits-roll section > *')].filter(e => !e.hidden && !e.parentElement.hidden).every(e => e.getBoundingClientRect().bottom <= innerHeight + 0.5) }));
+        pages.push(st); const next = g.page.locator('.menu-layer .pager-next'); if (!(await next.isVisible()) || (await next.getAttribute('aria-disabled')) === 'true') break; if (touch) await next.tap(); else await next.click(); await wait(80); }
+      await g.page.keyboard.press('Home'); await wait(60);
+      const homed = await g.page.evaluate(() => document.querySelector('.menu-layer .pager-status')?.textContent || 'single');
+      const sections = await g.ev(`CREDITS.reduce((n, [, lines]) => n + 1 + lines.filter(Boolean).length, 0)`);
+      check(`viewport ${label}: Credits are fixed pages (${pages.length}), every heading and line shown on exactly one page and fully on screen, Home returns to page 1, nothing scrolls on its own`, pages.flatMap(p => p.shown).length === sections && new Set(pages.flatMap(p => p.shown)).size >= sections - 2 && pages.every(p => p.ok) && (pages.length === 1 || /1 of/.test(homed)), JSON.stringify(pages.map(p => p.where + ':' + p.shown.length)));
+      // Star Map: Mission tab (when tabbed) by real input; Back returns to the title with focus on Star map.
+      await g.ev(`toScreen('map'); 1`); await wait(120);
+      const fire = g.page.locator('.menu-layer .action-firefight');
+      await reveal(g, fire, { tap: touch });
+      const fireOn = await fire.isVisible();
+      const back = g.page.locator('.menu-layer .action-back');
+      const backOn = await back.isVisible();
+      if (touch) await back.tap(); else await back.click();
+      await wait(150);
+      const mapFocus = await g.page.evaluate(() => document.activeElement?.textContent?.trim());
+      check(`viewport ${label}: on the Star Map, FIREFIGHT is reached by real input with Back still in view; Back returns focus to Star map`, fireOn && backOn && (await g.ev(`gameState`)) === 'start' && /Star map/.test(mapFocus || ''), JSON.stringify({ fireOn, backOn, mapFocus }));
+      // Scenes (a still and a staged one) and play: captions, Next and Skip, HUD lanes and controls inside the viewport.
+      const sc = await g.ev(`(() => { const out = {}; const inside = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; };
+        campaignAt('station'); openScene('docking'); syncMenu(); out.still = [sceneNext, sceneSkip, sceneCaption].every(inside);
+        closeScene(true); window.__saves = 0; use('analyst', true); syncMenu(); for (let t = 0; t < 4000; t += 100) { stageAdvance(100); stageCamera(100); } out.staged = !!(scene && scene.stage) && [sceneNext, sceneSkip].every(inside) && (sceneCaption.hidden || inside(sceneCaption));
+        while (scene) closeScene(true); syncMenu(); syncStoryHud();
+        const els = [canvas, objectivePanel, ...document.querySelectorAll('#mobile-controls .control-btn, #mobile-controls .stick')].filter(e => e.getClientRects().length && !e.closest('[hidden]') && getComputedStyle(e).display !== 'none');
+        out.play = els.every(inside); out.n = els.length; return out; })()`);
+      check(`viewport ${label}: a still scene and a staged scene keep Next, Skip and the caption inside the viewport; in play the canvas, objective and ${touch ? 'touch controls' : 'HUD'} stay inside it`, sc.still && sc.staged && sc.play, JSON.stringify(sc));
+      check(`viewport ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Rotation and larger text: the Armory re-fits, focus stays on a visible control.
+    {
+      const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 390, height: 844 } });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.ev(`toScreen('shop'); menuSelection = SHOP_ITEMS.length - 1; syncMenu(true); 1`); await wait(120);
+      // (Tap to start went fullscreen; a rotation is emulated by resizing the restored window.)
+      await g.page.evaluate(() => document.fullscreenElement && document.exitFullscreen()).catch(() => {}); await wait(200);
+      await g.page.setViewportSize({ width: 844, height: 390 }); await wait(400);
+      const rot = await g.ev(`({ ...vpCheck(true), focus: isShown(document.activeElement) && document.activeElement.classList.contains('menu-row'), sel: isShown(menuRows[menuSelection].row) })`);
+      await g.page.setViewportSize({ width: 568, height: 320 }); await wait(300);
+      await g.page.addStyleTag({ content: '.menu-layer { zoom: 1.25 }' }); await wait(400);
+      const big = await g.ev(`(() => { fitMenu(); const c = vpCheck(true); return { scroll: c.scroll, off: c.off, rows: vpRows().bad }; })()`);
+      check('viewport rotation: portrait → landscape re-fits the Armory (no scroll, nothing off screen) with the selected row still shown and focused; at 125% text on 568×320 it pages further and every row stays reachable', !rot.scroll.some(Boolean) && !rot.off.length && rot.focus && rot.sel && !big.scroll.some(Boolean) && !big.off.length && !big.rows.length, JSON.stringify({ rot, big }));
+      check('viewport rotation: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Continue, Skip, checkpoint retry, Quickplay and FIREFIGHT by taps on the shortest landscape.
+    {
+      const g = await page({ device: 'iPhone SE', viewport: { width: 568, height: 320 } });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      await g.page.locator('.menu-layer .action-campaign').tap(); await wait(700);
+      if (await g.page.locator('#film-skip').isVisible()) { await g.page.locator('#film-skip').tap(); await wait(900); }
+      if (await g.page.locator('#scene-skip').isVisible()) { await g.page.locator('#scene-skip').tap(); await wait(500); }
+      const cont = await g.ev(`gameState + ':' + playMode`);
+      await g.ev(`calm(); story.step = 1; beginStep(); saveCheckpoint('analyst'); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(true); 1`); await wait(350);
+      const retry = g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' });
+      const retryOn = await retry.isVisible(); await retry.tap(); await wait(400);
+      const cp = await g.ev(`gameState + ':' + story.data.steps[story.step].id`);
+      await g.ev(`mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      const quick = g.page.locator('.menu-layer .action-quickplay'); await reveal(g, quick); await quick.tap(); await wait(400);
+      const qp = await g.ev(`gameState + ':' + playMode`);
+      await g.ev(`mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      const fire = g.page.locator('.menu-layer .action-firefight'); await reveal(g, fire); await fire.tap(); await wait(400);
+      const ff = await g.ev(`gameState + ':' + playMode`);
+      check('viewport 568×320 flows by tap: Continue (film and scene skipped) starts the campaign, checkpoint retry resumes on scuttle, Quickplay and FIREFIGHT start from the paged Star Map', cont === 'play:campaign' && retryOn && cp === 'play:scuttle' && qp === 'play:quickplay' && ff === 'play:firefight', JSON.stringify({ cont, retryOn, cp, qp, ff }));
+      check('viewport flows: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- staged story beats: Jungle, CyberCity, Ruins
+  async storystage() {
+    const SS = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      { const sv = saveCheckpoint; saveCheckpoint = at => { window.__saves = (window.__saves || 0) + 1; return sv(at); }; }
+      window.toStep = (stage, stepId) => { campaignAt(stage); quiet(); const i = story.data.steps.findIndex(s => s.id === stepId); while (story.step < i) { story.step++; } beginStep(); syncDoors(true); window.__saves = 0; };
+      // Screen box of a staged actor vs the scene caption (both in CSS px).
+      window.actorBox = a => { const cb = canvas.getBoundingClientRect(), sx = cb.width / width, z = CAMERA.zoom; return { l: cb.left + (a.x - camera.x) * z * sx, r: cb.left + (a.x + 32 - camera.x) * z * sx, t: cb.top + (a.y - 50 - camera.y) * z * sx, b: cb.top + (a.y - camera.y) * z * sx }; };
+      // Play a staged scene through on its own clock, recording poses, view and caption clearance.
+      window.playStage = () => { const st = scene.stage; const out = { poses: new Set(), inView: true, clear: true, said: [] };
+        for (let t = 0; t < 60000 && scene && scene.stage === st; t += 100) { stageAdvance(100); stageCamera(100); if (!scene || scene.stage !== st) break;
+          for (const a of Object.values(st.actors)) { if (!a.visible) continue; out.poses.add(a.pose); const b = actorBox(a), vb = canvas.getBoundingClientRect();
+            if (b.l < vb.left - 1 || b.r > vb.right + 1) out.inView = false; if (!sceneCaption.hidden) { const c = sceneCaption.getBoundingClientRect(); if (b.l < c.right && c.left < b.r && b.t < c.bottom - 2 && c.top + 2 < b.b) out.clear = false; } } }
+        return { poses: [...out.poses], inView: out.inView, clear: out.clear, said: [...st.said] }; };
+      1`;
+    for (const [label, opts] of [['desktop', {}], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }], ['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('cyber'); warmStageArt('jungle'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'jungle-dark-elf'].every(t => expansionArt[t])`), null, { timeout: 20000 }).catch(() => {});
+      // ---- Jungle relay: the Commando works the console, then the upload defense.
+      const jr = await g.ev(`(() => { toStep('jungle', 'relay'); const room = layout.rooms.find(r => r.id === 'relay-chamber'); use('relay', true); const open = { id: scene && scene.id, staged: !!(scene && scene.stage) };
+        const play = playStage(); return { open, play, step: story.data.steps[story.step].id, saves: __saves, room: roomAt(player.x + 16, player.y + player.height)?.id, gs: gameState, heard: story.heard.has('relay-up'), inHold: inHoldZone('relay') }; })()`);
+      check(`story staging ${label} · Jungle relay: a staged console scene (walk, hands at work, "Relay live"), framed in view and clear of the caption; hands back in the relay chamber inside the upload zone, upload next, one checkpoint`, jr.open.id === 'relay-boot' && jr.open.staged && jr.play.poses.includes('work') && jr.play.inView && jr.play.clear && jr.play.said.includes('relay-up') && jr.step === 'upload' && jr.saves === 1 && jr.room === 'relay-chamber' && jr.gs === 'play' && jr.heard && jr.inHold, JSON.stringify(jr));
+      const js = await g.ev(`(() => { toStep('jungle', 'relay'); use('relay', true); closeScene(true); closeScene(true); const q = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); return { gs: gameState, step: story.data.steps[story.step].id, saves: __saves, relayUp: q.filter(id => id === 'relay-up').length }; })()`);
+      check(`story staging ${label} · Jungle relay skipped (twice): the same outcome once (upload, one checkpoint) and "Relay live" replays once`, js.gs === 'play' && js.step === 'upload' && js.saves === 1 && js.relayUp === 1, JSON.stringify(js));
+      // ---- Ruins archive: the drive goes in (staged), the reveal stills follow, then the uplink.
+      const da = await g.ev(`(() => { toStep('desert', 'activate'); use('archive', true); const lead = scene && scene.id; const play = playStage(); const reveal = scene && scene.id; const handRoom = roomAt(player.x + 16, player.y + player.height)?.id; while (scene) advanceScene();
+        return { lead, play, reveal, handRoom, step: story.data.steps[story.step].id, saves: __saves, hold: inHoldZone('archive'), queued: story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []) }; })()`);
+      check(`story staging ${label} · Ruins archive: the drive goes in on screen (hands at work), then the reveal stills, then the uplink with the hold line queued; the player is handed back in the archive's hold zone, one checkpoint`, da.lead === 'archive-insert' && da.play.poses.includes('work') && da.play.inView && da.reveal === 'archive' && da.handRoom === 'archive' && da.step === 'uplink' && da.saves === 1 && da.hold && da.queued.includes('archive-hold'), JSON.stringify(da));
+      const dk = await g.ev(`(() => { toStep('desert', 'activate'); use('archive', true); const chain = []; while (scene && chain.length < 4) { chain.push(scene.id); closeScene(true); } return { chain: chain.join('>'), step: story.data.steps[story.step].id, saves: __saves, gs: gameState }; })()`);
+      check(`story staging ${label} · Ruins archive skipped: insert > reveal, then the uplink, one checkpoint`, dk.chain === 'archive-insert>archive' && dk.step === 'uplink' && dk.saves === 1 && dk.gs === 'play', JSON.stringify(dk));
+      // ---- CyberCity: the lockdown patrol (walk-and-talk), then boarding at the berth and the launch stills.
+      const cp = await g.ev(`(() => { toStep('cyber', 'terminal'); const z = layout.zones.lockdown; const n0 = stageLog.length; feet(z.x0 + 40, 528); const x0 = player.x;
+        let seen = false, gesture = false, kb = 0, inView = 0; for (let i = 0; i < 60 * 10; i++) { if (player.x < 3990) keyboardKeys.set('ArrowRight', 1); else keyboardKeys.delete('ArrowRight'); updateGame(STEP_MS); for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible && a.x + 32 > camera.x && a.x < camera.x + viewWidth) inView++; if (i === 30) kb = player.x - x0; for (const st of ambient) for (const a of Object.values(st.actors)) { if (a.visible) seen = true; if (a.pose === 'gesture') gesture = true; } } keyboardKeys.clear();
+        const started = stageLog.slice(n0).filter(e => e.id === 'impound-patrol' && e.ambient).length, ended = stageLog.slice(n0).some(e => e.id === 'impound-patrol' && e.ended);
+        feet(z.x0 + 40, 528); for (let i = 0; i < 60; i++) updateGame(STEP_MS);
+        return { started, inView, again: stageLog.slice(n0).filter(e => e.id === 'impound-patrol' && e.ambient).length, ended, seen, gesture, moved: Math.round(kb), lockdown: story.heard.has('cyber-lockdown') || story.queue.some(l => l.id === 'cyber-lockdown') || story.caption?.line.id === 'cyber-lockdown', asEnemy: enemies.some(e => e.type === 'cybercity-police' && e.encounter == null && e.firefight == null) }; })()`);
+      check(`story staging ${label} · CyberCity lockdown: a police patrol crosses the gantry (walks, gestures, exits) once, with the lockdown call on the radio; the player keeps moving (keyboard) and the patrol is never an enemy`, cp.started === 1 && cp.again === 1 && cp.ended && cp.seen && cp.inView > 60 && cp.gesture && cp.moved > 20 && cp.lockdown && !cp.asEnemy, JSON.stringify(cp));
+      const cb = await g.ev(`(() => { toStep('cyber', 'courier'); quiet(); toExit(); tick(30); const lead = scene && scene.id; const st = scene && scene.stage; const play = st ? playStage() : null; const hidden = st ? !st.actors.commando.visible : null; const next = scene && scene.id; while (scene) advanceScene(); tick(5);
+        return { lead, play, hidden, next, gs: gameState, end: endKind }; })()`);
+      check(`story staging ${label} · CyberCity boarding: at the berth the Commando walks to the hatch, keys it and boards (gone), then the launch stills, then the clear`, cb.lead === 'courier-board' && cb.play && cb.play.poses.includes('work') && cb.play.inView && cb.hidden && cb.next === 'escape' && cb.gs === 'gameover' && cb.end === 'cleared', JSON.stringify(cb));
+      check(`story staging ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Jungle walk-and-talk: the elf patrol on the confrontation, once; essential lines survive a fast crossing; checkpoints never replay it.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('jungle'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf']`), null, { timeout: 20000 }).catch(() => {});
+      const ep = await g.ev(`(() => { toStep('jungle', 'relay'); const z = layout.zones.elves, gate = layout.zones['relay-gate']; const n0 = stageLog.length;
+        // A fast crossing: through the confrontation zone and past its end in two ticks.
+        feet(z.x0 + 30, 528); updateGame(STEP_MS); feet(gate.x1 + 20, 528); updateGame(STEP_MS);
+        const queued = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        // Back in the perimeter, walking on: the patrol enters once its post is in view.
+        feet(z.x1 + 20, 528); let visibleOnCatwalk = false; for (let i = 0; i < 60 * 10; i++) { player.health = 100; player.invulnTimer = 1e9; enemies = []; if (player.x < 4420) keyboardKeys.set('ArrowRight', 1); else keyboardKeys.delete('ArrowRight'); updateGame(STEP_MS); for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible && Math.abs(a.y - 388) < 1 && roomAt(a.x + 16, a.y)?.id === 'relay-perimeter' && a.x + 32 > camera.x && a.x < camera.x + viewWidth) visibleOnCatwalk = true; }
+        return { started: stageLog.slice(n0).filter(e => e.id === 'elf-patrol' && e.ambient).length, ended: stageLog.slice(n0).some(e => e.id === 'elf-patrol' && e.ended), visibleOnCatwalk, queued, fired: story.fired.has('elves') }; })()`);
+      check('story staging Jungle elves: crossing the confrontation in two ticks still fires it once — the ranger patrol enters on the perimeter catwalk once it is in view, then withdraws; the Priestess lines are all queued in the comms panel (none dropped as stale)', ep.started === 1 && ep.ended && ep.visibleOnCatwalk && ep.fired && ['elf-kneel', 'elf-you-first', 'elf-mudborn', 'elf-ears', 'elf-drive'].every(id => ep.queued.includes(id)), JSON.stringify(ep));
+      // Checkpoint reload past the confrontation and the relay: no patrol replay, the scene's line counted as heard.
+      const cr = await g.ev(`(() => { campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'jungle', seed: 2024, loadout: defaultLoadout(), elapsed: 0, checkpoint: { step: 1, at: 'relay', done: ['relay'], fired: ['mast', 'ravine', 'annex', 'elves'], loadout: defaultLoadout(), elapsed: 0 } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); const n0 = stageLog.length; for (let i = 0; i < 120; i++) updateGame(STEP_MS);
+        return { step: story.data.steps[story.step].id, relayUp: story.heard.has('relay-up'), patrol: ambient.length + stageLog.slice(n0).filter(e => e.ambient).length }; })()`);
+      check('story staging checkpoint: an old-style save past the relay resumes on the upload with "Relay live" counted as heard and no walk-and-talk replay', cr.step === 'upload' && cr.relayUp && cr.patrol === 0, JSON.stringify(cr));
+      // A wall across a staged walk: the scene falls back (stills) rather than walking into it.
+      const wl = await g.ev(`(() => { toStep('jungle', 'relay'); const a = storyPlan.anchors.relay; feet(a.x, a.y); const wall = { x: a.x - 30, y: a.y - 60, width: 10, height: 60, role: 'wall' }; obstacles.push(wall);
+        const ok = stageReady('relay-boot'); obstacles = obstacles.filter(o => o !== wall); return { ok, plain: stageReady('relay-boot') }; })()`);
+      check('story staging paths: a wall across a staged walk makes the scene fall back instead of walking through it', wl.ok === false && wl.plain === true, JSON.stringify(wl));
+      // Every staging resolves room-local marks on its room's floor, in all four missions' layouts.
+      const all = await g.ev(`(() => { const out = {}; for (const [stage, ids] of [['jungle', ['relay-boot', 'elf-patrol']], ['cyber', ['courier-board', 'impound-patrol']], ['desert', ['archive-insert']], ['station', ['analyst-recovery']]]) { campaignAt(stage);
+        for (const id of ids) { const def = STORY.STAGED[id]; out[id] = Object.entries(def.marks).map(([k, m]) => [k, !!stageMark(def, m)]).filter(([, ok]) => !ok).map(([k]) => k); } } return out; })()`);
+      check('story staging marks: every mark of every staging lands in its own room on a walkable floor', Object.values(all).every(v => !v.length), JSON.stringify(all));
+      // Quickplay and FIREFIGHT carry no campaign staging.
+      const iso = await g.ev(`(() => { const n0 = stageLog.length; campaign.unlocked = STAGES.map(s => s.id); campaign.cleared = STAGES.map(s => s.id); startQuickplay('jungle'); for (let i = 0; i < 600; i++) { player.x += 8; enemies = []; updateGame(STEP_MS); }
+        const quick = { story: !!story, ambient: ambient.length }; startFirefight('cyber', 4); for (let i = 0; i < 300; i++) { enemies = []; updateGame(STEP_MS); } return { quick, ff: { story: !!story, ambient: ambient.length }, logged: stageLog.length - n0 }; })()`);
+      check('story staging isolation: Quickplay and FIREFIGHT run no stagings or walk-and-talk', !iso.quick.story && !iso.quick.ambient && !iso.ff.story && !iso.ff.ambient && iso.logged === 0, JSON.stringify(iso));
+      check('story staging walk-and-talk: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing art: patrols simply don't appear (lines still play); a staged lead-in without the Commando atlas falls back or goes straight to its stills.
+    {
+      const g = await page({ films: false, block: ['**/assets/sprites/player*.webp', '**/expansion-enemies/*.webp'] });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('cyber'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`!!expansionFailed['cybercity-police']`), null, { timeout: 15000 }).catch(() => {});
+      const r = await g.ev(`(() => { toStep('cyber', 'terminal'); const n0 = stageLog.length; feet(layout.zones.lockdown.x0 + 40, 528); for (let i = 0; i < 30; i++) updateGame(STEP_MS);
+        const patrol = stageLog.slice(n0).find(e => e.id === 'impound-patrol'); const radio = story.queue.some(l => l.id === 'cyber-lockdown') || story.caption?.line.id === 'cyber-lockdown' || story.heard.has('cyber-lockdown');
+        toStep('jungle', 'relay'); use('relay', true); const relay = { id: scene && scene.id, staged: !!(scene && scene.stage), art: !sceneArt.hidden }; while (scene) advanceScene();
+        toStep('desert', 'activate'); use('archive', true); const archive = scene && scene.id; while (scene) advanceScene();
+        return { patrol, radio, relay, relayStep: 'n/a', archive, step: story.data.steps[story.step].id }; })()`);
+      check('story staging missing art: without the faction sheets the patrol is skipped (its radio line still plays); without the Commando atlas the relay plays as stills and the archive goes straight to its reveal', r.patrol && r.patrol.fallback === 'actor art' && r.radio && r.relay.id === 'relay-boot' && !r.relay.staged && r.relay.art && r.archive === 'archive' && r.step === 'uplink', JSON.stringify(r));
+      const errs = g.errors.filter(e => !/Failed to load resource/.test(e));
+      check('story staging missing art: no script errors (only the blocked downloads)', !errs.length, errs.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- staged (in-engine) scenes: the Station pilot
+  async staged() {
+    const SH = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // To the analyst with the bay quiet, counting checkpoint saves; returns once the recovery scene is open.
+      { const sv = saveCheckpoint; saveCheckpoint = at => { window.__saves++; return sv(at); }; }
+      window.toAnalyst = () => { campaignAt('station'); window.__saves = 0; use('analyst', true); return { gs: gameState, id: scene && scene.id, staged: !!(scene && scene.stage) }; };
+      // Drive the scene's own clock (the frame loop's work) in 100 ms steps.
+      window.drain = () => { for (let i = 0; i < 60 * 90 && (story.caption || story.queue.length) && gameState === 'play'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); } };
+      window.runScene = (maxMs = 60000, onStep) => { const seen = []; for (let t = 0; t < maxMs && scene && scene.stage; t += 100) { stageAdvance(100); stageCamera(100); if (onStep) onStep(seen); } return seen; };
+      window.outcome = () => ({ gs: gameState, scene: scene && scene.id, step: story.data.steps[story.step].id, saves: __saves, cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, heardPocket: story.heard.has('analyst-pocket'), bayOpen: !story.closedDoors.some(d => d.id === 'bay-lock'),
+        px: Math.round(player.x), py: Math.round(player.y + player.height), focusInScene: sceneLayer.contains(document.activeElement), keys: keyboardKeys.size + touchKeys.size + pressedKeys.size, camOk: Math.abs(camera.x - cameraTargetX()) < 1, staged: sceneLayer.classList.contains('staged') });
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(SH);
+    // ---- Normal completion: the Commando walks up, kneels, hears the recording; the camera frames actor and room; same objective outcome.
+    const a = await g.ev(`(() => { const open = toAnalyst(); const enemiesBefore = JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])); const t0 = elapsedTime;
+      const st = scene.stage; const kneel = st.marks.kneel, remains = st.marks.remains; const log = { poses: new Set(), lines: [], marker: {}, inView: true, framed: false, mode: {} };
+      const firstCaption = sceneCaption.hidden; runScene(60000, () => { const c = st.actors.commando; log.poses.add(c.pose); if (sceneCaption.hidden) return; const line = sceneCaption.querySelector('.caption-text').textContent; const sp = sceneCaption.querySelector('.caption-speaker').textContent;
+        if (!log.lines.length || log.lines.at(-1) !== sp + ':' + line) { log.lines.push(sp + ':' + line); log.mode[sp] = sceneCaption.querySelector('.comms-mode').textContent; }
+        if (st.marker) log.marker[st.marker.actor || st.marker.mark] = st.marker.recording ? 'REC' : 'chevron';
+        if (c.visible && (c.x < camera.x || c.x + 32 > camera.x + viewWidth)) log.inView = false;
+        if (remains.x >= camera.x && remains.x + 32 <= camera.x + viewWidth && Math.abs(camera.x - clamp(kneel.x + 16 - viewWidth / 2, 0, worldWidth - viewWidth)) < 4) log.framed = true; });
+      return { open, firstCaption, kneel, approach: st.marks.approach, poses: [...log.poses], lines: log.lines, marker: log.marker, mode: log.mode, inView: log.inView, framed: log.framed, out: outcome(), frozen: JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])) === enemiesBefore && elapsedTime === t0, actorsAsEnemies: enemies.some(e => e.presentation) }; })()`);
+    check('staged pilot: interacting with the remains opens the in-engine recovery scene (not a still) with the simulation paused', a.open.gs === 'scene' && a.open.id === 'analyst-recovery' && a.open.staged && a.frozen && !a.actorsAsEnemies, JSON.stringify(a.open));
+    check('staged pilot: the Commando walks up, crouches at the remains and stands again; the camera frames the bay with actor and remains in view throughout', a.poses.includes('run') && a.poses.includes('crouch') && a.poses.includes('idle') && a.inView && a.framed, JSON.stringify({ poses: a.poses, inView: a.inView, framed: a.framed }));
+    check('staged pilot: all six lines in order, ending on the order to scuttle; the analyst is a recording (Playback, PKT-06 signature, a REC marker over the remains); the Commando\'s lines get a chevron', a.firstCaption && a.lines.length === 6 && /Found her/.test(a.lines[0]) && /Packet six/.test(a.lines[1]) && /left pocket/.test(a.lines[2]) && /self-destruct/.test(a.lines[5]) && a.mode['Analyst · recovered log'] === 'Playback' && a.marker.remains === 'REC' && a.marker.commando === 'chevron', JSON.stringify({ lines: a.lines, mode: a.mode, marker: a.marker }));
+    check('staged pilot: completion hands back in play where the Commando stepped back toward the door, camera on the player, focus out of the scene, inputs clear; scuttle is next, the checkpoint saved once, the bay lock open, the pocket line heard', a.out.gs === 'play' && !a.out.scene && a.out.step === 'scuttle' && a.out.saves === 1 && a.out.cp === 'analyst' && a.out.heardPocket && a.out.bayOpen && a.out.px === a.approach.x && a.out.camOk && !a.out.focusInScene && a.out.keys === 0 && !a.out.staged, JSON.stringify(a.out));
+    // ---- Next spam: every line still shown once, same outcome.
+    const n = await g.ev(`(() => { toAnalyst(); const lines = []; for (let i = 0; i < 30 && scene; i++) { advanceScene(); if (scene) lines.push(sceneCaption.querySelector('.caption-text').textContent); } return { distinct: new Set(lines).size, out: outcome() }; })()`);
+    check('staged Next: pressing Next through the scene shows each line, then the same outcome (scuttle, one checkpoint, pocket heard)', n.distinct === 6 && n.out.step === 'scuttle' && n.out.saves === 1 && n.out.heardPocket && n.out.gs === 'play', JSON.stringify(n));
+    // ---- Rapid Skip: real presses, Escape spam; the same outcome exactly once and the essential lines replayed once.
+    await g.ev(`toAnalyst(); 1`);
+    await g.page.click('#scene-skip').catch(() => {});
+    for (let i = 0; i < 4; i++) { await g.page.keyboard.press('Escape'); await wait(20); await g.ev(`if (gameState === 'menu') handleMenuInput({ key: 'Escape' }); 1`); }
+    const k = await g.ev(`(() => { const queued = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); const out = outcome(); const essential = STORY.SCENES['analyst-recovery'].essential;
+      drain(); return { out, counts: essential.map(id => queued.filter(x => x === id).length), heardAfter: story.heard.has('analyst-pocket'), scuttleReady: activeAnchors().includes('scuttle') || anchorSecured('scuttle') || story.heard.has('analyst-pocket') }; })()`);
+    check('staged Skip spam: Skip then Escape ×4 reaches the same outcome exactly once (scuttle, one checkpoint, bay open, focus and inputs clean); each essential line replays once; the scuttle prerequisite is heard after', k.out.gs === 'play' && k.out.step === 'scuttle' && k.out.saves === 1 && k.out.bayOpen && !k.out.focusInScene && k.out.keys === 0 && k.out.camOk && k.counts.every(c => c === 1) && k.heardAfter, JSON.stringify(k));
+    // ---- Checkpoint retry after the scene: resumes at the analyst on scuttle, no replay, the prerequisite counted as heard.
+    const r = await g.ev(`(() => { toAnalyst(); runScene(); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); retryCheckpoint(); if (window.commandoFilm.open()) finishFilm('t');
+      return { gs: gameState, scene: scene && scene.id, step: story.data.steps[story.step].id, pocket: story.heard.has('analyst-pocket'), at: sessionEntry.checkpoint.at }; })()`);
+    check('staged checkpoint retry: back at the analyst on the scuttle step, the scene not replayed, its lines counted as heard (the console prerequisite holds)', r.gs === 'play' && !r.scene && r.step === 'scuttle' && r.pocket && r.at === 'analyst', JSON.stringify(r));
+    // An older save resuming past the recovery counts the scene's lines too.
+    const o = await g.ev(`(() => { campaign = { unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, loadout: defaultLoadout(), elapsed: 0, checkpoint: { step: 1, at: 'analyst', done: ['analyst'], fired: ['corridor', 'breach', 'packet'], loadout: defaultLoadout(), elapsed: 0 } } };
+      saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); return { step: story.data.steps[story.step].id, pocket: story.heard.has('analyst-pocket') }; })()`);
+    check('staged old save: an untagged checkpoint past the recovery resumes on scuttle with the scene\'s lines heard', o.step === 'scuttle' && o.pocket, JSON.stringify(o));
+    // ---- A missing mark (off the room's floor): the still fallback plays, with the same outcome.
+    const m = await g.ev(`(() => { const marks = STORY.STAGED['analyst-recovery'].marks; const keep = marks.approach; marks.approach = { anchor: 'analyst', dx: -2600 };
+      const open = toAnalyst(); const art = sceneArt.hidden ? null : sceneArt.dataset.frame; let i = 0; while (scene && i++ < 20) advanceScene(); marks.approach = keep;
+      return { open, art, log: stageLog.filter(x => x.fallback).at(-1), out: outcome() }; })()`);
+    check('staged missing mark: a mark outside the room falls back to the still scene (readable art, same lines) and the same outcome', m.open.gs === 'scene' && !m.open.staged && /distant\.webp|orbital-breach/.test(m.art || '') && m.log && /mark approach/.test(m.log.fallback) && m.out.step === 'scuttle' && m.out.saves === 1 && m.out.heardPocket, JSON.stringify(m));
+    check('staged: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing actor art: the player atlas blocked → the still fallback.
+    {
+      const b = await page({ films: false, block: ['**/assets/sprites/player*.webp', '**/assets/sprites/player*.png'] });
+      await b.ev(HELPERS); await b.ev(SH);
+      const r2 = await b.ev(`(() => { const open = toAnalyst(); const log = stageLog.filter(x => x.fallback).at(-1); let i = 0; while (scene && i++ < 20) advanceScene(); return { open, log, out: outcome(), atlas: !!atlases.player }; })()`);
+      check('staged missing art: without the Commando atlas the recovery plays as stills, reaching the same outcome', !r2.atlas && r2.open.gs === 'scene' && !r2.open.staged && r2.log && r2.log.fallback === 'actor art' && r2.out.step === 'scuttle' && r2.out.heardPocket && r2.out.saves === 1, JSON.stringify(r2));
+      await b.close();
+    }
+    // ---- Held touch inputs on a phone: a stick held into the scene is dropped, never moves the actor or the player, and needs a fresh press after.
+    {
+      const t0 = await page({ device: 'Pixel 5', viewport: { width: 844, height: 390 }, films: false });
+      await t0.ev(HELPERS); await t0.ev(SH);
+      const t = await touch(t0);
+      await t0.ev(`campaignAt('station'); window.__saves = 0; tp('analyst'); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; 1`);
+      await wait(300);
+      await t.down(1, await t.at('#stick-move', 0.85)); await wait(120);
+      const held = await t0.ev(`[...touchKeys.keys()].join()`);
+      await t0.ev(`pressedKeys.add('e'); updateGame(STEP_MS); 1`);
+      const during = await t0.ev(`({ gs: gameState, keys: touchKeys.size + keyboardKeys.size, x: player.x, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x) })`);
+      await wait(1500);
+      const later = await t0.ev(`({ keys: touchKeys.size, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x), visibleControls: getComputedStyle(document.getElementById('mobile-controls')).display !== 'none' })`);
+      await t0.page.locator('#scene-skip').tap(); await wait(400);
+      const after = await t0.ev(`(() => { const x = player.x; for (let i = 0; i < 30; i++) updateGame(STEP_MS); return { gs: gameState, moved: Math.round(player.x - x), keys: [...touchKeys.keys()].join() }; })()`);
+      await t.up(1);
+      check('staged held touch: a move stick held into the scene is cleared on entry, hidden controls take no input during it, and after Skip the still-held stick does not move the player until pressed again', held === 'ArrowRight' && during.gs === 'scene' && during.keys === 0 && !later.visibleControls && later.keys === 0 && after.gs === 'play' && after.moved === 0, JSON.stringify({ held, during, later, after }));
+      check('staged touch: no console errors', !t0.errors.length, t0.errors.join(' | '));
+      await t0.close();
     }
   },
 
@@ -964,7 +2193,7 @@ const GROUPS = {
       Q.enter('cyber', 'impound'); Q.pump(5); out.terminal = { gate: Q.g().id, locked: anchorSecured('terminal'), near: activeAnchors().includes('terminal') };
       while (Q.g().state === 'active') if (!Q.killOne()) break; out.terminal.after = anchorSecured('terminal'); out.terminal.state = Q.g().state;
       // Jungle: the hauler exit waits on the freight gantry gate during the hauler step.
-      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); story.fired.add('hauler-reveal'); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
       Q.pump(5); out.exit = { gate: Q.g() && Q.g().id, open: storyExitOpen() }; let k = 0; while (Q.g().state === 'active' && k++ < 60) Q.killOne(); out.exit.after = storyExitOpen(); out.exit.state = Q.g().state;
       // Station: the timed escape step has no quota anywhere, and its encounters never hold the shuttle.
       campaignAt('station'); story.step = story.data.steps.findIndex(s => s.timer); beginStep(); out.escape = layout.rooms.filter(r => gateProgress(r.id)).length;
@@ -1262,7 +2491,7 @@ const GROUPS = {
         await g.close();
       }
       const { loaded: a, missing: m } = sizes;
-      check('missing portrait: speaker identity survives (name, Voice, initials "DE" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'DE' && m.speaker === 'Dark Elf Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Dark Elf Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
+      check('missing portrait: speaker identity survives (her title, Priestess, Voice, initial "P" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'P' && m.speaker === 'Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
     }
     // Channels and the narrator: words, not only colour.
     {
@@ -1364,8 +2593,8 @@ const GROUPS = {
       await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
       check('UI cues limits: Sound effects Off is silent; eight confirms leave at most two voices; a burst of ticks plays once; a hidden tab stops them and plays none', caps.off === false && caps.voices <= 2 && caps.ticks === 1 && hidden.voices === 0 && hidden.played === false, JSON.stringify({ caps, hidden }));
       // Gameplay and story cues are untouched.
-      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'squelch', gain: 0.16 }), legacy: typeof selectSfx }))()`);
-      check('UI cues: story recipes still render; the in-world interact clip is kept', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
+      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'commsOpen', gain: 0.2 }), legacy: typeof selectSfx }))()`);
+      check('UI cues: story recipes still render; the in-world interact clip is kept as the no-Web-Audio fallback', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
       check('UI cues: no console errors', !g.errors.length, g.errors.join(' | '));
       await g.close();
     }
@@ -1537,7 +2766,7 @@ const GROUPS = {
       const g = await page({ device: 'Pixel 5', viewport: { width: 390, height: 844 } });
       const t = await touch(g);
       await g.ev(`campaign.entry = null; mapRow = STAGES.length; openStarMap(); syncMenu(true); 1`); await wait(150);
-      await g.page.locator('.map-actions .action-campaign').tap(); await wait(600);
+      await g.page.locator('.menu-layer .action-campaign').tap(); await wait(600);
       const at = await t.at('#film-skip');
       await g.ev(`window.__closes = []; { const c = closeScene; closeScene = sk => { __closes.push((sk ? 'skip' : 'end') + ' @' + Math.round(performance.now() - filmClosedAt)); return c(sk); }; const a = advanceScene; advanceScene = () => { __closes.push('adv @' + Math.round(performance.now() - filmClosedAt)); return a(); }; } 1`);
       for (let i = 0; i < 6; i++) { await t.down(1, at); await wait(15); await t.up(1); await wait(35); }
@@ -1859,7 +3088,7 @@ const GROUPS = {
   for (const [name, run] of Object.entries(GROUPS)) {
     if (only.length && !only.includes(name)) continue;
     console.log(`\n# ${name}`);
-    try { await run(); } catch (e) { check(`${name}: group ran to completion`, false, String(e).split('\n')[0]); }
+    try { await run(); } catch (e) { check(`${name}: group ran to completion`, false, String(e).split('\n').slice(0, 6).join(' / ')); }
   }
   const version = browser.version();
   await browser.close(); server.close();

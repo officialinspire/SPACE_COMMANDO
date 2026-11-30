@@ -53,6 +53,10 @@ node tests/playthrough.mjs --stage=cyber --difficulty=hard
 node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1
 ```
 
+```bash
+node tests/playthrough.mjs --stage=cyber --short --sound=off
+```
+
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
 - `smoke.mjs` takes about 70 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
@@ -233,11 +237,59 @@ Hit points, projectile speeds and per-hit damage are unchanged. A volley splits 
 
 Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle runs vary from run to run even with a fixed `--rng`, because expansion sprites load at different times. Its rows span three seeds.
 
-- **Hard ravine-floor:** the first-clear bot death-loops here (15 retries) on the ravine's dinosaurs both before and after the change. Before: 2 of 2 runs, one never clearing. After: 2 of 3 runs, neither clearing; the third cleared with 3 deaths. This is still unresolved and needs a human pass.
+- **Hard ravine-floor:** the first-clear bot death-looped here (15 retries) on the ravine's dinosaurs. Resolved by a local pounce tuning; see Hits and the ravine tuning below.
 - **Expert profile on Station:** it never picks up drops, so it still runs dry. Emergency releases stayed at 6 in total (no-ammo releases 4 → 6, timeouts 2 → 0).
 - **Arc check:** an earlier arc check that also treated low cover and ceilings as blocking stopped dinosaur pounces at relay-perimeter. That doubled the Hard canopy deaths and added a lock timeout. It now blocks only bulkheads and doors.
 
 **Evidence:** all of this is automated (the smoke `combat` group and the bots above). No human has played the new behaviors yet. Touch and keyboard counterplay rely on existing moves (step back, crouch behind cover, change deck, jump) and the timings above, not on a new input.
+
+## Last-hostile hints, pickups and the supply audit
+
+**The last-hostile hint** (`quotaHint` in `index.js`)
+
+- **When:** a required (quota) fight that is one defeat short and has stalled for 8 s. Stalled means no credited defeat, no hit on its remaining enemies, and none of them in view.
+- **What:** the existing status line adds where the last one is, e.g. "ELIMINATE HOSTILES · 22 / 23 · Last hostile: upper deck, ladder to your right". It names the deck (upper, lower or this one) and the way there (a ladder, a drop or a doorway). An up or down chevron marks the ladder or drop.
+- **Which enemies:** only the current set's own eligible enemies that are alive, in the room and on a route the player can follow.
+- **How often:** once per stall, for up to 6 s. It clears when:
+  - the fight resumes (the enemy is hit, a defeat lands, or it comes into view on the player's deck);
+  - the gate opens;
+  - the player leaves the room.
+
+  A new stall after the fight resumes may hint once more.
+- **No hint, existing recovery:** an unreachable enemy, a despawned one (the game's own off-route despawn gives the slot back), or one yet to spawn gets no hint. The existing bounded recovery handles them: requeue, stalled spawns, the lock limit, the no-ammo release.
+- **Count:** it only moves through `creditDefeat`. A grenade double kill at one short credits both, and the line never reads past the target ("23 / 23").
+- **Unchanged:** FIREFIGHT's wave tracking; it never hints.
+
+**Pickups**
+
+- **Silhouettes:** each type draws on its own plate shape, readable without colour.
+
+  | Type | Plate |
+  | --- | --- |
+  | Ammo | upright capsule (the cartridge icon, with its colour band at the foot) |
+  | Health | 12-corner cross |
+  | Gold | round coin |
+
+  The tinted rim follows the shape. Plates grow to at least 18 CSS px on screen, since a 14-unit pickup is only about 12 px in phone portrait; the pickup's box is unchanged. Reduced effects: no bob or pulse.
+- **Gains in the HUD:** collection shows the actual gain in the HUD, in place of the readout's secondary label, for 1.6 s:
+  - "RIFLE +10" in the ammo row;
+  - "+15" beside the HP;
+  - "GOLD +12" in the status row.
+
+  Repeats within the window add up, so three packs read "RIFLE +30". A different ammo type starts its own gain. Health shows what was actually gained (capped at 100). The words also reach assistive tech once a run of drops settles. The floating "+N" text over the player is gone.
+
+**Supply audit** (`playthrough.mjs` prints `supply in required fights`: the fewest rounds held across all owned weapons, time spent with none, and authored caches taken)
+
+- **Runs:** first-clear, `--rng=1`, Normal and Hard, every stage and route.
+- **Every required fight but one** kept 33 or more rounds.
+- **The one risk: the Station quarantine deck on Hard.** Its quota is 23 Breach Infantry against the starting 36 pistol rounds. Runs went dry for 1–12 s at 19–21 of 23. The bot held the barricade at x 948, out of reach of both caches: one beyond the barricade at 1180, one up on the deck at 1700.
+- **Supply change:** one Hard-only cache of 12 pistol rounds behind that barricade, `['ammo', 'pistol', 936, L0, 12, { difficulty: ['hard'] }]`. Supply records now take an optional `{ difficulty: [...] }`.
+- **After (Hard, seeds 1–3, both routes):**
+  - 5 of 6 runs never went dry; the fewest rounds held was 1–15, so the room stays scarce;
+  - no-ammo releases 3 → 0;
+  - one run still went dry for 7 s at 20/23, and the existing no-ammo release opened the gate.
+- **Unchanged:** Normal and every other room.
+- **Bot tweak:** below 8 rounds it now dashes for the room's nearest ammo, as a player would.
 
 ## Kill quotas
 
@@ -286,6 +338,467 @@ This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
 - **Tap to start:** it works throughout. Starting the game drops any pending check or navigation, so a late reply changes nothing. The control never starts the game by click, Enter or Space, and it keeps keyboard focus while busy.
 - **Storage:** campaign saves, settings and FIREFIGHT records are untouched; an update is only a navigation.
 - **Older tabs:** pages from builds before the updater get it on their next normal reload. GitHub Pages serves HTML with a 10-minute cache.
+
+## Staged (in-engine) scenes
+
+A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then plays over the live room instead of as stills; Veo films and still scenes are unchanged.
+
+- **Beats:** small declarative steps: `reveal`, `frame` (the camera), `move` (walk to a mark), `turn`, `pose` (`idle` or `crouch`, optional hold), `say` (a caption, with a speaker marker over an actor or a mark) and `wait`.
+- **Marks:** room-local, as an anchor plus an offset or in from a room wall. Each is checked to be inside the scene's room and on a walkable floor there. A missing mark, or a missing Commando atlas, plays the scene's `frames` as stills, with the same lines and outcome.
+- **Actors:** presentation only. They are drawn with the player's sprite clips in place of the player, and never enter enemy AI, collision, drops or kill credit.
+- **Paused and clean:** the simulation is paused (combat, encounters and objective timers hold) and held inputs are cleared on entry. Next finishes the current line and plays the non-speaking beats up to the next one at once. Skip works as for any scene.
+- **Ending:** the scene hands back with the player where the actor stands and the camera snapped to it. Focus returns as for still scenes.
+- **Heard lines:** a full play marks every line heard. A skip replays only the essential lines it hadn't finished. Checkpoint resumes count a finished step's scene lines as heard, so gated anchors (the scuttle console's `after: 'analyst-pocket'`) still open, including for older saves.
+
+**Jungle, CyberCity and Ruins.** Two treatments, both in `STAGED`.
+
+- **Scripted scenes** are compact blocking for moments the room has to show:
+  - Jungle `relay-boot`: in the relay chamber the Commando walks to the console, works it ("Relay live"), steps back, and the upload defense begins with the player in the hold zone.
+  - CyberCity `courier-board`: at the berth the Commando walks to the hatch, keys it and boards (the actor leaves). The launch stills (`escape`) follow, because the room can't show the lift-off or the orbit.
+  - Ruins `archive-insert`: the Commando inserts the drive and steps back, then the reveal stills (`archive`), which show what the room's sprites can't: the FLYZRDS and the host. Control returns for the uplink.
+
+  A lead-in names its stills with `next`. With no staging available it goes straight to them. A chained scene keeps a shared music cue running.
+- **Walk-and-talk** (`ambient: true`) is started by a story trigger's `stage`, once, and plays during play. It has no camera, pause or input change, and its lines stay the trigger's own, in the comms panel:
+  - Jungle `elf-patrol`: an unnamed Dark Elf ranger on the perimeter catwalk during the Priestess's confrontation.
+  - CyberCity `impound-patrol`: an unnamed police officer crossing the impound's mid deck with the lockdown call.
+
+  An `await` beat holds a patrol until its mark is in the camera's view, so it's seen. If it never comes into view, it quietly doesn't appear.
+- **Who is shown:** patrols use the shipped faction sheets and are never named. The Priestess and the Thug Leader have no full-body art, so they stay portrait dialogue in the comms panel. When the Commando speaks in play, a small chevron marks the player in the world. When the framed floor is the world's lowest deck, a staged scene's caption moves to the top.
+- **Safety:**
+  - Every walk is checked before a staging plays: one floor, nothing solid across it. A wall in the way makes the scene fall back instead of walking through it.
+  - Marks are room-local, and handback happens only inside the room the player was already in.
+  - A missing sheet or mark means the patrol doesn't appear, the scene plays its stills, or it goes straight to its `next`.
+  - Fired triggers are saved with checkpoints, so a reload never replays a walk-and-talk.
+  - Quickplay and FIREFIGHT have no story, so they run no staging.
+
+**Station pilot (`analyst-recovery`):** the recover step's `done` now opens this scene instead of speaking its five lines in play.
+
+- **Staging:** the Commando walks up to the remains in the observation bay, crouches for the drive and stands as the Fleet Commander answers. The analyst's line is captioned *Playback · Analyst · recovered log* with its PKT-06 signature, and a small REC tag sits over the remains.
+- **Unchanged:** objective IDs, the bay lock, the checkpoint at `analyst` (saved once, on close) and the scuttle step.
+
+## Menus without scrolling
+
+No game screen or panel scrolls. `.menu-layer` is `overflow: hidden`; wheel and swipe gestures are swallowed, and any scroll a focus change attempts is put back. Screens that don't fit use views instead (`setupViews` and `fitMenu` in `index.js`):
+
+- **Armory:** both columns where they fit, otherwise Weapons and Ammo tabs. Left and Right switch tabs; each tab pages as needed, and the pager shares the footer with Close shop.
+- **Settings:** all six rows where they fit, otherwise Game (Difficulty, Haptics), Audio (Music, Sound effects) and Display (Particles, Camera shake) tabs. Up and Down follow that order.
+- **Credits:** fixed pages, with the automatic and manual scrolling removed. Pages break between lines; a heading never ends a page on its own. Previous and Next, the arrow keys, Page Up and Down, and Home and End turn them.
+- **Star Map:** the full map and briefing where they fit, otherwise Map and Mission tabs, with Continue and Back fixed in the footer so the primary action is never on a later page. When the room is too short for a legible chart (under 400 px), the Map tab lists the waypoints as rows.
+- **Results:** a long report pages; the actions stay put.
+
+**How fitting works**
+
+- **Measured, not guessed:** the real space is measured after fonts load, and again on every resize, rotation or panel size change. Each page is filled greedily with as many items as truly fit, and a compact tier (tighter spacing, no kicker line, targets still ≥ 44 px) is used when it needs fewer pages.
+- **Following input:** keyboard selection, taps and focus move the view to the selected row's tab and page.
+- **Announcements:** tab and page changes are announced once in a polite live region.
+- **Focus:** if a re-fit hides the focused control, focus goes to the selected row. Turning a page never changes the selection (paging the waypoints doesn't pick one). Back returns focus to the row that opened the screen.
+
+## Encounter roles and the double jump
+
+**Enemy roles** (`index.js`: `attackWindowOpen`, `firingSpot`, `navRoute`, the walker block in `updateEnemies`)
+
+- **Bounded decisions:** a ranged enemy picks a firing spot at most once every 0.9–1.3 s (`decideTimer`). Path recalcs stay on their 180–360 ms timer.
+- **Firing spots** (Sentries, Ravel Scouts, CyberCity police, dark elves):
+  - **Candidates:** four per decision — stay, the preferred range on either side, or a short step.
+  - **Walkable only:** a candidate must be on the enemy's own side of the player. It is cut short at the first solid the enemy can't hop, so a Sentry or a cop stops at a crate rather than planning through it.
+  - **A clear line:** a spot counts only where the attack itself can fire (within reach, within 55 units of the player's height, with a clear line). The player's level shot must also reach the spot's hurtbox, so there are no perches that hit without being hittable; a 48-unit corner block is one such perch.
+  - **No fair spot:** the enemy falls back to the usual lane approach.
+  - **Holding:** a spot taken is held (`holdPos`), facing the player.
+  - **From another deck:** a spot there with a clear line holds that deck (catwalk pressure) instead of coming down.
+- **Flankers:** every second melee spawn in an encounter or FIREFIGHT takes the other route to the player's deck. It does so only when that route's first move differs and it is at most two edges longer.
+- **Staggered windows:**
+  - **Spacing:** attack starts within one encounter (or FIREFIGHT, or roaming) are spaced by 900 / 550 / 380 ms on Easy / Normal / Hard.
+  - **Melee first:** a ranged enemy waits while an ally's melee windup, strike or special is under way. For example, a Sentry holds its brace while Breach Infantry swings.
+  - **Unchanged:** the threat cap, the family telegraphs and the windup-completion line-of-sight and validity rechecks are as before.
+- **No escalation:** HP, per-hit damage, budgets and caps are unchanged; the smoke suite pins the tables.
+
+**Double jump** (`MOVEMENT.airJumpSpeed` 5, `airJumps` 1)
+
+- **The press:** a fresh Space or Jump-bar press while airborne and past coyote time. Held keys and key repeats never press, and the press is spent, so it never also buffers a landing jump.
+- **The impulse:** it sets `vy` to −5 (the ground jump is −8). Run speed, firing and grenades carry on.
+- **Recharge:** only on a confirmed landing (`onGround` with `vy ≥ 0`). A ladder grab or step-off, a wall contact, pause/resume or a scene handoff never recharges it. `enterStage` resets it.
+- **Kept rules:** ground buffering, coyote time, crouch clearance (no jump without standing room) and ladder rules are unchanged.
+- **Feedback:** a cyan thruster ring at the feet.
+- **Sound events:** `jump-ground` and `jump-air` are dispatched as `commando-sfx` events and logged in `jumpEvents`. The air jump plays the jump cue pitched up until it gets its own sound.
+
+**Gates against the double jump**
+
+- **Closed doors and seals:** these now rise 160 units above the doorway (or up to the solid overhead), via `SpaceStation.gateSolid`. Only the doorway is drawn (`solid.vis`).
+- **Gaps found and closed:** before this, a double jump could clear two gaps: the Station upper-gantry→scuttle-console connector at the world top, and the Desert dunes→terrace barrier from a crate.
+- **The probe:** node-checks rebuilds each mission's movement graph with `airJumpProbe`, which adds air-jump edges and a wider collision window. Every gate must still block, and ground rise plus air rise must stay under one deck (< 132).
+- **The original jump suffices:** the playthrough bot never double-jumps, so every required route is still proven with the original jump.
+- **In the browser:** the `airjump` smoke group runs and double-jumps at every encounter seal of all four missions from both floors.
+
+**Before/after** (first-clear, `--rng=1`, desktop; the baseline is the previous commit)
+
+| Run | Before: time · kills · damage · deaths | After: time · kills · damage · deaths |
+|---|---|---|
+| Station, service crawlway | 6:29 · 119 · 12 · 0 | 6:31 · 125 · 8 · 0 |
+| Station, cargo catwalk | — | 5:54 · 104 · 11 · 0 |
+| CyberCity, utility tunnel | 5:24 · 75 · 0 · 0 | 5:26 · 79 · 0 · 0 |
+| CyberCity, neon roof | 5:24 · — · 0 · 0 | 5:25 · 78 · 0 · 0 |
+| Jungle, ravine floor | 8:12 · 43 · 213 · 1 (1 timeout release) | 7:53 · 36 · 216 · 2 (no releases) |
+| Jungle, canopy | 6:05 · 62 · 185 · 1 | 6:07 · 63 · 200 · 1 |
+| Desert, lower tunnel | 5:31 · 100 · 8 · 0 | 5:43 · 103 · 0 · 0 |
+| Desert, pillared gallery | 6:53 · 91 · 8 · 0 | 7:04 · 93 · 16 · 0 |
+| FIREFIGHT Jungle, seed 1 | 3:00 · 33 · 0 · 0 | 3:15 · 33 · 0 · 0 |
+
+No emergency lock releases occurred after the change.
+
+**Variance:** runs vary by a few seconds under machine load, and the baseline does too. In one of five loaded CyberCity utility-tunnel runs, the bot stalled in the impound; three later runs, alone and under load, cleared in about 5:26–5:31.
+
+## Hits, the fatal hit and the ravine tuning
+
+**Damage sources**
+
+- **What gets recorded:** every hit that lands goes through `damagePlayer(amount, source)`, where the source is a named attack and the world x it came from. Hits absorbed by invulnerability or stopped by cover leave no record.
+- **Names:**
+
+  | Attacker | Attack names |
+  | --- | --- |
+  | Breach Infantry | lunge |
+  | Phase Echo | strike |
+  | Sentry | bolt, collision |
+  | Ravel Scout | volley, contact |
+  | CyberCity police | breach pulse |
+  | CyberCity thug | shock dash |
+  | Jungle dinosaur | pounce |
+  | Dark elf | violet lance |
+
+  The table is `ATTACK_NAME` in `index.js`.
+- **The hit indicator:**
+  - **Placement:** a brief marker at the left or right screen edge on the side the damage came from, or a neutral diamond at the centre when the direction is unknown.
+  - **Form:** a chevron and the word HIT on a dark plate, so it reads without colour or sound; "HIT ×2" when hits stack on one side within 0.7 s.
+  - **Position:** the top of the band every layout keeps clear, canvas y 182–243. That is below the HUD, the objective and status lanes and the comms panel, and above the touch controls (the landscape Shop and Reload buttons reach up to y 243).
+  - **Size:** at least 30 CSS px tall on any screen.
+  - **Motion:** with effects on it slides out and fades; with reduced effects it holds still and cuts.
+- **The results screen:**
+  - **A damage death** names the fatal hit: "Downed by a Jungle dinosaur pounce."
+  - **FIREFIGHT:** an overrun run does too.
+  - **Mission failures keep their own reasons**, such as the Station countdown's "The self-destruct went off…".
+  - **Reset:** stage entry and every retry clear the last hit, the fatal hit and any marker.
+- **The playthrough bot** now logs each death's cause.
+
+**The Hard ravine death loop**
+
+- **Reproduced:** `playthrough.mjs --stage=jungle --route=ravine-floor --profile=first-clear --difficulty=hard`. Seed 2 died 15 times in the ravine, every death a "Jungle dinosaur pounce". Seed 3 died 10 times there, then 5 more times to dark elf lances.
+- **Why:** the logged hits showed the bot empty-handed and pinned against the shield at x 1700, with a dinosaur pouncing from point blank about every 4.5 s. The empty rifle is the bot's own weakness: it never switches weapons, and it still had pistol rounds and drops nearby.
+- **The player's side:** probed deterministically, each response at 250 ms and 380 ms reaction.
+  - **The warning:** the pounce warning is 433–450 ms on every difficulty, and the landing holds a 600 ms vulnerable recovery.
+  - **Untuned:** the full-length arc (about 155 units) overshoots anyone more than about 60 away. Its real hits come from 0–60 units, where stepping back, jumping, double-jumping and crouching all fail; only running through the dinosaur escapes. Ravine dinosaurs crowd in to 40 units, so a point-blank leap was the normal case.
+- **The local tuning:** on the ravine encounter only (`missions.js` `tuning.pounce`, read by `pounceSpeed` in `index.js`), dinosaurs:
+  - hold off about 150 units from centre;
+  - never start a pounce closer than 90;
+  - aim the leap to land on where the player stood at launch.
+- **Result:**
+  - **Response:** a player standing still is bitten; a step back at 300 ms escapes. A double jump escapes at some timings, so it isn't relied on.
+  - **Measured on Hard (first-clear, seeds 1–3):** 0 ravine deaths, where before it was 2, 15 and 10, and all three runs cleared. The remaining Hard deaths are dark elf lances in the relay rooms.
+  - **Untouched:** other rooms, the base dinosaur values, FIREFIGHT and other stages.
+- **Smoke group `hits`:**
+  - hits from both sides (a real Sentry bolt and a real pounce);
+  - blocked and invulnerable hits;
+  - stacking and both-sided markers;
+  - the neutral cue;
+  - sound off;
+  - the fatal source, the countdown reason and the retry reset;
+  - the FIREFIGHT overrun line;
+  - the ravine tuning and its response;
+  - marker size and clearance in portrait and landscape, with and without reduced effects.
+
+## Checkpoints, Retry and Restart
+
+**The notice**
+
+- **When it shows:** each time a checkpoint is recorded (a checkpoint step finishing, or a mission's checkpoint mark), "Checkpoint saved" shows once in the status lane for about 2.4 s and is announced once.
+- **Without durable storage:** if storage is unavailable or the write is refused, it says "Checkpoint reached". The checkpoint is still kept for the session, as before.
+- **Where it shows:** the status lane, never the dialogue queue, so a line already speaking carries on.
+
+**The death screen**
+
+- **Campaign with a checkpoint:** the options are Retry checkpoint, Restart mission and Back. Retry checkpoint is the primary action and has keyboard focus, so one tap or Enter resumes.
+- **Campaign without a checkpoint:** Restart mission and Back.
+- **Quickplay:** keeps Retry stage and Star map.
+- **FIREFIGHT:** keeps Retry same map, New map and Return to Star Map.
+- **Taps:** each end screen runs one action. A double tap, an extra Enter or a held key can't start a second retry. On a death or FIREFIGHT results screen, presses in the first 280 ms after going down are ignored, so a thumb still on Fire doesn't retry by accident.
+
+**What a retry restores**
+
+- **Checkpoint retry:**
+  - the checkpoint's step, position, loadout and timer;
+  - gates and locks derived for that point;
+  - the objective in the HUD;
+  - no approach film, no scene that already played, and no stage title card.
+- **Restart mission:** starts from the mission entry without the film. Station's opening scene isn't replayed; its essential order comes over the radio instead.
+- **Left behind on every retry:**
+  - held keyboard and touch input (a thumb still on the stick holds nothing until it's pressed again);
+  - the last and fatal hit and the hit markers;
+  - bullets and grenades;
+  - captions and the queue;
+  - status notices;
+  - effect voices and scene sounds.
+- **Input-to-playable time:** measured from the Enter keydown to the first simulation step of a Jungle checkpoint retry, it is 19–36 ms, or one to two frames. The stage rebuild takes about 2 ms, so there was no delay to fix. The one removed handoff is the title card that used to replay over a retry.
+
+**Smoke group `checkpoint`**
+
+- the notice: once per checkpoint, alongside a speaking line, and for a trigger mark;
+- death just before the first checkpoint and just after one, with focus;
+- every checkpoint in all four missions: footing, objective, no film or scene, no lock held;
+- four failures in a row in the same fight, each restoring the identical state;
+- rapid and early taps;
+- input-to-playable time, which must be under 150 ms;
+- old saves, valid and unusable;
+- refused writes and unavailable storage;
+- held touch controls through death and the retry;
+- FIREFIGHT Retry same map and the Quickplay restart, by tap.
+
+## Route cues and feedback moments
+
+**Route cues**
+
+- **What they are:** a confusing transition gets one environmental pointer to the next action. Each cue is part of the room decor in `missions.js` and follows the story state:
+  - **Cue lamp** (`['cue', x, y, opts]`): a small steady amber lamp in a dark housing. It stays unlit until its way on is usable, then eases up once. It never flickers, unlike the set dressing's lamps.
+  - **Conduit** (a `trace` with state): `lead` pulses toward its anchor until the anchor is done, then holds steady. `powered` stays dark until its anchor is done.
+  - **State options:**
+    - `open: connector` lights once that door has opened and its encounter lock has released.
+    - `step: id` lights from that step on.
+    - `quiet` is for optional or hidden routes: smaller and dimmer.
+- **Where they are:**
+
+  | Mission | Cue |
+  | --- | --- |
+  | Station | the console drop and the shuttle hatch, lit with the escape; the service gate home, lit when it opens |
+  | Jungle | the canopy's annex roof hatch (quiet); the facility fence, the freight shortcut once the relay has power |
+  | CyberCity | the fork's tunnel doorway, plus a quieter lamp at the roof stair, lit once the toll is paid |
+  | CyberCity | the tunnel shutter, and the roof ledge (quiet) |
+  | CyberCity | an amber conduit from the lockdown door up beside each impound ladder to the terminal |
+  | CyberCity | after the terminal, a cyan run along the cargo rail toward the berth, and lamps at the chute and the gate, once they open |
+  | Ruins | a conduit under each power route's roof, leading from the hub ladder to its terminal |
+  | Ruins | in the hub, a dark conduit from each ladder to the inner threshold that lights when its terminal has power; the threshold lamp lights once both do |
+  | Ruins | the crypt ladder (quiet, optional) |
+
+- **Placement rules (node check):** every cue names a real connector, step or anchor. A lamp or a level conduit stays clear of pickups, enemy entries and the standing band above any walkable surface, so a cue never reads as a ledge or crowds a tell.
+- **Checked at gameplay zoom:** the CyberCity fork, tunnel, impound climb, terminal and berth, and both Ruins power routes and the hub. Each was checked on desktop 1280×720, phone portrait and short landscape 568×320.
+
+**Feedback moments**
+
+| Moment | Trigger | Response | Settings |
+| --- | --- | --- | --- |
+| Hard landing | a landing at least 200 units below the fall's highest point: a jump off a deck, or two decks down. A plain step off one deck (140) and any jump on the flat (a double jump rises about 127) stay quiet. Thumps keep 1.2 s apart. | `landHard` in `combat-audio.js`, the jump's boot-and-gear family, lower and heavier (0.2 s, about 2.7 dB over the ground jump and 2.7 dB under a suit hit); a little grit at the boots | SFX Off: no sound. Reduced effects or particles off: no grit. A drop broken by cover doesn't count. |
+| Door opening | a story door that really opens, or an encounter lock releasing | the bulkhead servo and one brief seal hiss (0.42 s). Doors opening together share one, within 0.5 s | SFX Off: none. Restoring doors on entry or retry is silent. |
+| Sector clear | the room's locks releasing | the music dips to 0.6 for 2.6 s of play, then eases back; the "SECTOR CLEAR" marker shows as before | Presentation only: the doors are open and input works at once. A pause holds the lull. |
+
+**Stall and lockout hints (found in play)**
+
+- **The stall:** in the CyberCity impound at 568×320, the bot stood at the terminal deck for over a minute. The impound's gate was at 4 of 18. Three police were camped on the floor below, out of view. The spawner was at its cap of 3, so nobody new came, and the last-hostile hint only fires at one short. Nothing on screen said where to go until the gate's timeout released it.
+- **The quota stall hint:** it now also fires when every hostile the room can field is out and hiding (its cap reached or its budget spent). It needs 8 s without a credit and every one out of view. It reads "3 hostiles held up: lower deck, ladder to your left", with the same chevron. At one short it still reads "Last hostile: …".
+- **The lockout line:** a console locked out by its room adds how many are left and where, when none of them is in view ("Terminal locked out. Take down impound security. 2 left: lower deck, ladder to your left."). The chevron marks the way, and it ends when one comes into view.
+- **The bot:** it now follows both, as a player reading them would. The playthrough line counts lockout hunts and stall hints followed.
+
+**Smoke group `feedback`**
+
+- the cue state transitions:
+  - the fork, before and after the toll;
+  - the impound climb and the berth;
+  - the Ruins hub per terminal;
+  - the Station escape;
+- the hard landing: none on the flat, after a double jump or for a drop broken by cover; one for the console drop; SFX Off and reduced effects;
+- the door hiss: one per opening, shared, silent on restore, none with SFX Off;
+- the lull: once per clear, no wait, and it ends;
+- the lockout line and the stall hint, with guards out of sight on the impound floor.
+
+**Playthrough rough-spots line**
+
+- `playthrough.mjs` now prints:
+  - hits whose source was off camera when they landed;
+  - rooms re-entered (backtracking);
+  - the time from each death back to play;
+  - the feedback moments that fired.
+- It fails a run whose title, Star Map or results screen scrolls or leaves the viewport.
+- New flags: `--short` (568×320) and `--sound=off` (Music and Sound effects Off).
+
+## Story: the hauler reveal, mission handoffs and the naming
+
+**New footage and sound**
+
+- **The hauler reveal:**
+  - **Source:** `Giant_ship_emerging_from_clouds_e0bc7c5c.mp4`, remuxed as `assets/cinematics/jungle-hauler.mp4` (4 s, 720p, engine rumble and no speech). It plays through the stage-film runner: same fades, Skip, caption layout and the stall and block fallbacks.
+  - **When:** in the Jungle, after the upload defense. It is the `hauler` step's `reveal`, and plays once the fight settles: no hostile in view and no hit for 1.5 s, or at 9 s regardless. It never cuts into combat or a timer.
+  - **The still:** the clip's last frame (`assets/story/hauler.webp`) holds as the still scene `hauler-arrival`. The Fleet Commander says who sent the ship (CyberCity, answering the distress call to strip the relay) and gives the way off (the cargo bay at the freight gantry).
+  - **If the film doesn't play:** if it's skipped, blocked, stalls or is missing, the still plays on its own. If the still is skipped, its essential lines replay on the radio.
+  - **Exactly once:** the gantry fight and the exit wait for the reveal. It's marked fired and the checkpoint is saved past it, so a retry never replays it.
+- **The war horn:** trimmed to 5 s, faded and mono as `assets/audio/field-sfx/war-horn.mp3`. It's low, dense and masks speech, so it plays only in the `canopy-watcher` staging, as the ranger withdraws, and only once no line is on screen or waiting.
+
+**What each mission now establishes**
+
+| Mission | At the handoffs |
+| --- | --- |
+| Station | Docking: the station went dark six days ago, and the analyst kept transmitting; recover her and her drive. The Squad Leader takes point at the collar door, signals the halt, then holds the bulkhead. Packet Six and the recording are as before. At the remains: a pause, the pocket, "Standard issue", then the order to scuttle the station ("nothing else leaves") and get to the shuttle. After arming, the Squad Leader names the way home (the service gate). |
+| Jungle | The crash, then the Commander's orders (power the colony relay, send the distress call); the first dinosaur waits 6 s. A ranger is seen on the far canopy catwalk; it looks and withdraws, then the horn. At the relay perimeter the Priestess demands the drive as her rangers attack (that fight starts as before: a 3 s hold there let rangers trap the player mid-room on Hard). During the upload, something answers; then the hauler reveal. |
+| CyberCity | Off the hauler: the freight district, the courier in the impound, and why it matters (the ride out, and the only transmitter for the drive). At launch: the drive's coordinates point to an archive on a desert world. |
+| Ruins | Lance scorch on the steps ("Same burn as the jungle"), which the Commander recognises. At the hub: why the two terminals (they feed the threshold), and that either can come first. The reveal order is unchanged: architect, host, human record. Then copy the record to the drive and extract with it. |
+
+**The naming**
+
+- **Before the archive:** nobody on the human side says elf, elves or elven. The Commando describes what they see ("pointy-eared friends") and asks. The Priestess's label is only her title ("Priestess"), and her rangers' attack is "Ranger violet lance".
+- **The archive's record** first files the human record "beside the elven record".
+- **During the uplink**, the Fleet Commander says "Dark elves lie to buy time". The Commando catches it ("You had a name for them all along"), and the Commander only says "Hold the uplink". From then on, the label is "Dark Elf Priestess" and the attack is "Dark elf violet lance". It's also named after the campaign is through.
+- **Node check:** no early line, label, objective, hint, attack or roster name uses the names. Every line named exists and every line is used.
+
+**Staged NPCs (presentation only: no AI, collision, drops or credit)**
+
+- **Squad Leader:**
+  - `collar-point`: steps out past the cargo crate, takes point, signals the halt on his line, goes through;
+  - `breach-handoff`, as before: braced, waves the Commando on, holds the bulkhead.
+- **A generic ranger:**
+  - `canopy-watcher`: across the gap, never in the line of fire. The Commando's line plays as it's seen (a new `speak` beat), then it withdraws.
+  - `elf-patrol` on the perimeter, as before.
+- **The Priestess** has no full-body sprite, so she stays in portrait dialogue.
+- **Missing sheets:** the staging doesn't appear and its lines stay radio calls (`stagedLines`).
+
+**Smoke group `narrative`**
+
+- **The reveal:**
+  - held under fire, then played at the 9 s cap;
+  - Skip pressed three times;
+  - the still's three lines (who, the reaction, the boarding order);
+  - back in play with input live and the camera on the player;
+  - the elf question follows on the radio;
+  - the exit opens and the checkpoint is saved past it;
+  - a retry doesn't replay it.
+- **Missing and stalled footage:** the still plays in its place, and when skipped, the boarding order comes exactly once.
+- **The openings:** the Jungle orders come before the first dinosaur, and the CyberCity brief plays.
+- **The stagings:** the Squad Leader at point and the canopy ranger with the horn, both with input live.
+- **Missing NPC art.**
+- **The naming,** before and after.
+- **The reveal's still** within the viewport at 390×844 and 568×320.
+
+**Not verified here**
+
+- Headless Chromium in this environment has no H.264 decoder, so the footage itself fails to decode in tests. Every film path runs, but the playing frames were checked by hand from the source (frame sheet and spectrogram), not in a browser.
+
+## Audio auditions
+
+- **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.
+  - **Station:** the breach handoff into the quarantine fight.
+  - **Jungle:** the relay boot and the upload defense.
+  - **CyberCity:** the impound lockdown call, the police patrol and the fight.
+  - **Ruins:** the archive insert and the reveal stills.
+  - **FIREFIGHT:** a Jungle run.
+  - **`tells`:** sustained rifle fire with a tell from each family.
+
+  `--sampler` adds `sampler.wav`: every synthesized cue in turn. `--block=` makes missing-audio runs.
+- **`python3 tests/audio-analyze.py DIR`** writes listenable WAV mixes and stems, and `report.json`:
+  - which cues sounded, and how many times;
+  - the comms sequence, in caption order;
+  - which beds played;
+  - each tell's margin over the mix just before it, over what plays under it, and over the music;
+  - peaks.
+- **These are recordings, not listening tests.** Headless Chromium renders the game's audio without a speaker: they measure the mix, not a device.
+- **Automated in the `audio` smoke group:**
+  - the foley, comms and alert recipes render short, peak under −1 dBFS, and the foley renders deterministically;
+  - jumps sound only when they happen, once per press;
+  - the exchange sequence: open once, a switch click per new remote voice, nothing for the same voice or a present reply, a close after a real pause; recordings get their own start and stop;
+  - the beds per channel;
+  - captions in full with Sound effects off;
+  - the Sound effects and Music levels are independent;
+  - voice caps and the separate tell group;
+  - the tell's music dip;
+  - pause/resume and Skip;
+  - hidden-tab cleanup;
+  - nothing before unlock;
+  - every MP3 blocked.
+
+## Level art: room decor, art sets and the Squad Leader
+
+**Runtime assets** (packed by `python3 tools/pack-art.py` from the source PNGs, which stay untouched)
+
+| Asset | Source | Contents |
+|---|---|---|
+| `assets/environments/industrial/props.webp` | `assets/environments/source/industrial-prop-atlas.png` | 10 props at 0.75×: truss beam, bulkhead trim, ribbed column, cable tray, vent panel, breaker cabinet, wall lamp, conduit junction, observation console, rail endcap |
+| `assets/environments/cyberpunk-city/strips.webp` | `assets/environments/cyberpunk-city/source/parallax-strips.png` | far skyline (with the transit ring), freight district, and the near utility strip cut into left, span and right (feathered cuts) |
+| `assets/environments/desert-temple-ruins/strips.webp` | `assets/environments/desert-temple-ruins/source/parallax-strips.png` | far mesas, colonnade ruin and ring gateway (one strip cut in two, feathered), near arch and glyph colonnades |
+| `assets/sprites/squad-leader/squad-leader.webp` + `manifest.json` | `assets/characters/squad-leader/source/squad-leader-16-pose.png` | 16 poses at 0.42×; clips idle, alert, walk ×4, hold, go, radio, beckon, ready, crouch, brace, rise |
+
+**How the packer works**
+
+- **Rectangles and pixels:**
+  - Each piece's source rectangle was read from the sheet's alpha and checked on neutral grey.
+  - Only that piece's own alpha component is kept, so a neighbour's haze never bleeds in.
+  - Pixels under alpha 8 are cleared: the Ruins sheet hides an invisible red and yellow matte fringe there.
+- **Boot origins:** every pose stands on its boot sole. Its x is the median of the torso band (22–42% of the pose's height), so walk frames with a lifted foot and the crouch poses stay on one spot.
+- **Manifests:** the sets go into `assets/environments/manifest.json` under `sets`, and the leader gets his own manifest.
+
+**Loading** (`index.js`: `STAGE_SETS`, `warmArtSet`, `warmLeaderArt`)
+
+- **On demand:** each set is requested with the destination that uses it (when the stage is warmed or entered), never on the title screen.
+
+  | Destination | Sets |
+  |---|---|
+  | Station | props, Squad Leader |
+  | Jungle | props |
+  | CyberCity | props, city strips |
+  | Ruins | ruins strips |
+
+- **Missing sets:** decor that names a missing set simply isn't drawn. The kit art, painted backdrops, struts (a framing column's plain-strut fallback) and flat fallbacks are unchanged.
+- **Tinted copies:** dim, shade and haze copies are made once per piece, cropped, so the extra texture memory stays small. Toning whole sheets cost an ~18 ms frame on the courier berth, from texture thrash.
+
+**Room decor** (`missions.js`, "Set dressing"; formats above `drawDecorDepth` in `index.js`)
+
+- **Placement:** every authored room has a `decor` list, placed by hand and identical on every retry. Campaign rooms no longer use the seeded random floor props; Quickplay and FIREFIGHT keep theirs.
+- **Layers, back to front:**
+  - `far`, `mid`, `near`: parallax set pieces (rates 0.25 / 0.55 / 0.8), clipped to the room's span.
+  - `back`: dimmed wall props.
+  - `lit`: full-brightness landmarks behind the actors.
+  - `glow`: light pools, drawn additively.
+  - `trace`: power runs.
+  - `wet`: bulkhead sheen.
+  - `front`: occluders. They ease to see-through while they cover the player or a live enemy; reduced motion cuts instead of easing.
+- **Under reduced motion:** lights hold steady, and power runs show still taps instead of a travelling pulse.
+- **Node-check rules:**
+  - every sprite resolves to a set that stage loads;
+  - pieces stay inside their room;
+  - front pieces keep off doors, ladders, anchors and enemy entries;
+  - prop-scale floor pieces keep clear of cover, pickups and entries;
+  - every room is dressed.
+- **Untouched:** collision, routes, kill gates, checkpoints, rosters and the original-jump route. Decor is never solid, and the movement-graph checks are unchanged.
+
+**Per destination**
+
+- **Station:**
+  - **Docking collar:** clamps at the shuttle hatch, a truss under the ceiling, and a cable run that feeds the door's breaker cabinet.
+  - **Quarantine:** doors framed by ribbed columns and bulkhead trim under red warning light.
+  - **Observation:** the analyst's console lit behind her, its twin knocked dark, an instrument mast and the frame's pipework against the planet.
+  - **Power run:** one amber run climbs from the reactor coupling up the gantry to the scuttle console, where every cable tray converges.
+- **Jungle:**
+  - **Natural routes, at three scales:** hazed stone and root masses in the basin and ravine; the canopy hung close with vines and glowing fungi.
+  - **Colony hardware:** grown-over pylons, cabinets, vents and junctions appear from the annex on.
+  - **Relay power:** a green run leaves the annex generator, crosses the perimeter on pylons and drops into the relay console. The relay chamber's four entries stay bare.
+- **CyberCity:**
+  - **Strips:** far skyline and transit ring, freight district, and near utility blocks on the exposed routes (scan lane, neon roof, courier berth).
+  - **Utility tunnel:** ductwork, wet bulkheads and dim lamps.
+  - **One palette per stop:** the scan lane's blue checkpoint, the toll alley's magenta and amber, the impound's red bay lamps over capped cargo rails, the berth's cyan lights.
+- **Ruins:**
+  - **Exterior:** mesas and a broken colonnade (the backdrop paints the distant gateway). The ring gateway then stands dark and close over the climb to the temple doors.
+  - **Two routes, two looks:** low rubble under bronze lamps in the lower tunnel; tall colonnades lit pale from above in the gallery. Mineral glints brighten toward each terminal.
+  - **Archive and extraction:** the archive is framed in shadowed arches around one light; the extraction passage opens out again.
+
+**The Squad Leader** (`story.js` STAGED `breach-handoff`)
+
+- **The staging:** a walk-and-talk at the breach trigger. He appears at the quarantine bulkhead, braces on "Breach! I've got the bulkhead.", and signals on "Go. Bring her home." (the new `cue` beat waits for each line). Then he holds the door and steps back into the frame.
+- **Presentation only:** no AI, collision or credit. A speaker chevron marks him while his line is up.
+- **Without his sheet:** nobody appears and the lines stay radio calls.
+
+**Captures and checks**
+
+- **`node tests/capture-rooms.mjs --out=DIR`** frames six named rooms per mission identically on desktop 1280×720, phone portrait 390×844 and short landscape 844×390. Each room gets a calm view and a combat view (an enemy and a pickup in frame). `--block=` makes missing-art views.
+- **The `levelart` smoke group** covers:
+  - on-demand loading;
+  - decor drawn in every mission and stable across a retry;
+  - Quickplay and FIREFIGHT props;
+  - occluder fades;
+  - the breach handoff synced to its lines;
+  - missing-art recovery;
+  - still lights under reduced motion.
 
 ## What the browser suite covers
 
@@ -413,6 +926,36 @@ This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
   - **Ranged attacks:** the Sentry's lane hold, brace and downtime, and a wasted brace when the lane is left. The Ravel Scout's volley spacing and damage, its reposition, and no volley from point-blank.
   - **Expansion families:** a whiff hold for the thug, the dinosaur's vulnerable landing (and a wall stopping its pounce), the Dark Elf's line-of-sight penalty, and police pushing in on a blocked lane.
   - **Limits:** the threat cap on each difficulty. Pause freezes a brace, and retry clears every attack. Damage steps are ordered by difficulty.
+- **Staged scenes (`--only=staged`):**
+  - **Normal completion:** paused simulation, walk, crouch and stand, the camera on actor and remains, five lines in order, the recording's Playback chip and REC marker. Handback at the kneel mark leaves the scuttle step next, the checkpoint saved once, the bay open, focus and inputs clean.
+  - **Next and Skip:** Next spam shows every line once. Skip plus Escape spam reaches the same outcome once, with each essential line replayed once.
+  - **Checkpoints:** a retry and an untagged old save count the scene's lines as heard.
+  - **Fallbacks:** a mark outside the room, or a missing Commando atlas, plays the still fallback with the same outcome.
+  - **Touch:** a move stick held into the scene, on a phone, is cleared and doesn't move the player after Skip.
+- **Viewport (`--only=viewport`), at 320×568, 390×844, 568×320, 844×390 and desktop:**
+  - **Every screen** (title, Settings, Credits, Star Map, Armory, pause, results, FIREFIGHT report):
+    - scroll positions stay 0 on the menu layer and the document, even under wheel input;
+    - every visible control is fully inside the viewport, and at least 44 px tall on touch;
+    - nothing is clipped;
+    - every row is reachable, focused and on screen when selected.
+  - **Real input:**
+    - ArrowDown through the whole Armory keeps focus on a visible row.
+    - The grenade is reached by real taps or clicks through tabs and pages, and bought once.
+    - Each Settings tab works, a value changes, and Back focuses Settings.
+    - Every Credits page is fully on screen, each line on exactly one page, and Home returns to page 1.
+    - On the Star Map, FIREFIGHT is reached with Back still in view, and Back focuses Star map.
+  - **Scenes and play:** a still and a staged scene keep Next, Skip and the caption on screen. In play, the canvas, the objective and the touch controls stay inside the viewport.
+  - **Rotation and text size:** a portrait-to-landscape rotation re-fits the Armory and keeps focus. At 125% text on 568×320 every row stays reachable.
+  - **Flows by tap on 568×320:** Continue (film and scene skipped), checkpoint retry, Quickplay and FIREFIGHT.
+- **Staged story beats (`--only=storystage`), desktop, landscape 844×390 and portrait 390×844:**
+  - **Jungle relay:** played through (work pose, in view, clear of the caption, handback in the relay chamber's hold zone, upload next, one checkpoint) and skipped twice (same outcome, "Relay live" replayed once).
+  - **Ruins archive:** played through (insert, then reveal, then uplink with the hold line, one checkpoint) and skipped.
+  - **CyberCity:** the lockdown patrol (seen in view, gestures, exits, once, player keeps moving, never an enemy) and the boarding (walk, key the hatch, board, then the launch stills, then the clear).
+  - **Jungle elves:** a two-tick crossing still fires the patrol once and queues all five Priestess lines.
+  - **Checkpoints:** an old-style checkpoint past the relay neither replays the walk-and-talk nor loses "Relay live".
+  - **Safety:** a wall across a walk forces the fallback, and every mark resolves in its room.
+  - **Isolation:** Quickplay and FIREFIGHT run no stagings.
+  - **Missing art:** patrols are skipped but their lines still play, the relay plays as stills, and the archive goes straight to its reveal.
 - **Check for update (`--only=updater`), on both mounts:**
   - **Up to date:** against the served marker, with the marker below the page's path, a cache-busting query, and every script and stylesheet loaded with `?v=<build>`.
   - **Could not check:** a missing marker (404), offline, a malformed marker, and a marker that never answers (8 s timeout).

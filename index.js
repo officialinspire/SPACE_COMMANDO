@@ -244,7 +244,8 @@
     // Every anchor of the finished steps must be done.
     const needed = data.steps.slice(0, step).flatMap(s => s.anchors || []);
     if (!needed.every(id => done.includes(id))) return null;
-    const fired = list(raw.fired, data.triggers.map(t => t.id));
+    // Fired one-shots: the triggers, and the steps' reveals (played once).
+    const fired = list(raw.fired, [...data.triggers.map(t => t.id), ...data.steps.filter(st => st.reveal).map(st => st.reveal.id)]);
     if (mark && !fired.includes(mark.id)) return null;
     const elapsed = Number.isFinite(raw.elapsed) && raw.elapsed >= 0 ? Math.min(raw.elapsed, 3.6e7) : 0;
     // An authored checkpoint names its layout (mission@version); older
@@ -310,14 +311,18 @@
     }
   }
 
+  // True when the write reached durable storage; false when progress lasts
+  // for this session only (no storage, or the write failed).
   function saveCampaign(campaign) {
     const text = JSON.stringify({ version: SAVE_VERSION, ...campaign });
     memorySave = text;
-    if (!saveStorage) return;
+    if (!saveStorage) return false;
     try {
       saveStorage.setItem(SAVE_KEY, text);
+      return true;
     } catch {
       storageNotice = 'Progress couldn’t be saved. It lasts until you close the page.';
+      return false;
     }
   }
 
@@ -387,7 +392,8 @@
   // The manifests are small and read at once; each stage's images are
   // requested by warmStageArt(): when that stage is entered or picked on the
   // Star Map, and otherwise one stage at a time once play has started.
-  const envLevels = fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+  const envManifest = fetch(envManifestURL).then(r => r.ok ? r.json() : null).catch(() => null);
+  const envLevels = envManifest.then(manifest => {
     const levels = {};
     for (const [id, level] of Object.entries(manifest?.levels || {})) {
       if (!ENV_ART[id]) continue;
@@ -396,6 +402,68 @@
     }
     return levels;
   }).catch(() => ({}));
+
+  // Level-art sets (the manifest's `sets`): the industrial prop atlas and the
+  // CyberCity and Ruins parallax strips. Each is requested with the stage
+  // that uses it; room decor naming a set that hasn't loaded (or failed)
+  // is simply not drawn, so the kit art and flat fallbacks stay as they were.
+  // Decor names a sprite as `<set>:<name>`: props, city and ruins name these
+  // sets; kit names the stage's own objects atlas.
+  const SET_ALIAS = { props: 'industrial-props', city: 'cyberpunk-city-strips', ruins: 'desert-temple-ruins-strips' };
+  const STAGE_SETS = { station: ['industrial-props'], jungle: ['industrial-props'], cyber: ['industrial-props', 'cyberpunk-city-strips'], desert: ['desert-temple-ruins-strips'] };
+  const artSets = {};
+  const artSetRequested = {};
+  function warmArtSet(id) {
+    if (artSetRequested[id]) return artSetRequested[id];
+    return (artSetRequested[id] = envManifest.then(manifest => {
+      const set = manifest?.sets?.[id];
+      if (!set?.image || !set.sprites) return;
+      const asset = loadSpriteImage(new URL(set.image, envManifestURL));
+      return asset.ready.then(() => { artSets[id] = { image: asset.image, rects: set.sprites, tones: {} }; }, () => {});
+    }));
+  }
+  // Tones are made once per set on first use: an offscreen copy with a
+  // colour laid over its own pixels (source-atop), so dimming costs nothing
+  // per frame. 'lit' is the art as painted.
+  const DECOR_TONES = {
+    dim: ['#0a1019', 0.56],     // back-wall props: present, never louder than the lane
+    shade: ['#04060a', 0.8],    // near silhouettes and framing occluders
+    haze: [null, 0.5]           // far pieces: toward the stage's haze colour
+  };
+  const STAGE_HAZE = { station: '#121c2b', jungle: '#10241b', cyber: '#1a2240', desert: '#7a5a48' };
+  // Toned copies are cut per piece (only the pieces a room uses, at their own
+  // size), never whole sheets, so the extra texture memory stays small.
+  function toneImage(source, cache, tone, haze, rect) {
+    if (tone === 'lit' || !DECOR_TONES[tone]) return null;
+    const key = rect.join() + tone + (tone === 'haze' ? haze : '');
+    if (cache[key]) return cache[key];
+    const [color, alpha] = DECOR_TONES[tone];
+    const [sx, sy, sw, sh] = rect;
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = sh;
+    const x = c.getContext('2d');
+    x.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+    x.globalCompositeOperation = 'source-atop';
+    x.globalAlpha = alpha;
+    x.fillStyle = color || haze;
+    x.fillRect(0, 0, sw, sh);
+    return (cache[key] = c);
+  }
+
+  // The Squad Leader (assets/sprites/squad-leader): a presentation actor for
+  // stagings. Without the sheet his lines stay radio calls, as before.
+  let leaderArt = null;
+  let leaderRequested = null;
+  const leaderManifestURL = versioned('assets/sprites/squad-leader/manifest.json');
+  function warmLeaderArt() {
+    if (leaderRequested) return leaderRequested;
+    return (leaderRequested = fetch(leaderManifestURL).then(r => r.ok ? r.json() : null).then(entry => {
+      if (!entry?.sheet || !entry.clips?.idle) return;
+      const sheet = loadSpriteImage(new URL(entry.sheet, leaderManifestURL));
+      return sheet.ready.then(() => { leaderArt = { image: sheet.image, scale: entry.drawScale, clips: entry.clips }; });
+    }).catch(() => {}));
+  }
   function warmEnvArt(id) {
     return envLevels.then(levels => {
       const level = levels[id];
@@ -493,7 +561,8 @@
   function warmStageArt(stageId) {
     if (warmedStages[stageId]) return warmedStages[stageId];
     const stage = STAGES.find(s => s.id === stageId);
-    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId)]));
+    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId),
+      ...(STAGE_SETS[stageId] || []).map(warmArtSet), stageId === 'station' ? warmLeaderArt() : null]));
   }
   // After the title screen is up, later stages warm one at a time in
   // route order, so they never compete with the first screen or each other.
@@ -595,7 +664,12 @@
     groundAccel: 0.9, groundBrake: 1.15,
     airAccel: 0.46, airBrake: 0.18,
     jumpSpeed: 8, gravity: 0.35,
-    jumpBufferMs: 110, coyoteMs: 85
+    jumpBufferMs: 110, coyoteMs: 85,
+    // One air jump per landing: a fresh press while airborne. Its impulse
+    // is smaller than the ground jump's, so even at the apex the two
+    // together rise ~127 units, under the 140 between decks: it extends a
+    // jump, it never reaches a deck the ground jump can't.
+    airJumpSpeed: 5, airJumps: 1
   };
   // World camera. The 800×450 canvas shows a zoomed window onto the world;
   // the HUD and screen overlays are drawn afterwards without the zoom.
@@ -770,7 +844,13 @@
   // 0.45, the shop at 0.6, a major radio beat at 0.72. The duck eases in with
   // a 120 ms time constant (about 0.35 s to settle) and releases with 300 ms
   // (about 0.9 s), so leaving a menu swells the music back rather than jumping.
-  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, attackMs: 120, releaseMs: 300 };
+  // An attack tell dips the music to 0.62 for 700 ms so the windup reads
+  // over the theme (the gun bus dips too, in combat-audio.js).
+  // lull: the music dips for lullMs after a sector clears (presentation only; nothing waits on it).
+  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, tell: 0.62, tellMs: 700, attackMs: 120, releaseMs: 300, lull: 0.6, lullMs: 2600 };
+  let tellDuckUntil = 0;
+  // The short lull after a sector clears, on the simulation clock (a pause holds it).
+  let lullUntil = -Infinity;
 
   // -----------------------------------------------------------------------------
   // Sound effects
@@ -790,7 +870,6 @@
     a.src = src;
     return a;
   }
-  const jumpSfx    = quietAudio('player_jump.mp3');
   const pistolSfx  = quietAudio('pistol_shoot.mp3');
   const rifleSfx   = quietAudio('rifle_shoot.mp3');
   const shotgunSfx = quietAudio('shotgun_shoot.mp3');
@@ -803,7 +882,7 @@
   // ignored without throwing an error.
   const playerDamageSfx = quietAudio('player_damage.mp3');
   const enemyDeathSfx   = quietAudio('enemy_death.mp3');
-  [jumpSfx, pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
+  [pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
     if (a) {
       // Fetched once the title and its sprites are up; never interrupts a play.
       // (Raising preload starts the fetch by itself; an extra load() would
@@ -831,7 +910,7 @@
   function applySfxLevel() {
     const level = AUDIO_LEVELS[SETTINGS.sfxLevel];
     window.combatAudio?.setVolume(level);
-    const clips = [jumpSfx, selectSfx, playerDamageSfx, enemyDeathSfx, ...Object.values(shotVoices).flat()];
+    const clips = [selectSfx, playerDamageSfx, enemyDeathSfx, ...Object.values(shotVoices).flat()];
     for (const clip of clips) clip.volume = (clip.baseVolume ?? 0.6) * level;
   }
 
@@ -863,12 +942,30 @@
     clip.play().catch(() => {});
   }
 
+  // The empty click: one per tap, but never closer than 120 ms, so a hammered
+  // trigger on an empty magazine reads as clicks rather than a buzz.
+  let dryFireAt = -Infinity;
+  function playDryFire() {
+    if (!SETTINGS.sfx || performance.now() - dryFireAt < 120) return;
+    dryFireAt = performance.now();
+    window.combatAudio?.play('dryFire', 'fire', 0.32);
+  }
+
+  // A foley cue (combat-audio.js): true if it sounded. Without Web Audio a
+  // legacy clip stands in where one is given; otherwise the cue is silent.
+  function playFoley(name, fallback = null, pan = 0) {
+    if (!SETTINGS.sfx) return false;
+    if (window.combatAudio?.playFx?.(name, pan)) return true;
+    if (fallback && !window.combatAudio?.fxNames) playLegacyEffect(fallback);
+    return false;
+  }
+
   function stopEffects() {
     window.combatAudio?.stop();
     for (const voices of Object.values(shotVoices)) {
       for (const voice of voices) voice.pause();
     }
-    for (const clip of [jumpSfx, playerDamageSfx, enemyDeathSfx]) clip.pause();
+    for (const clip of [selectSfx, playerDamageSfx, enemyDeathSfx]) clip.pause();
   }
 
   // Track total elapsed play time in milliseconds.  This value is incremented
@@ -1148,6 +1245,8 @@
       if (gameState === 'menu' || (gameState === 'settings' && prevSettingsState === 'menu')) return MUSIC_DUCK.pause;
       if (gameState === 'gameover' && endKind === 'dead') return MUSIC_DUCK.pause;
       if (gameState === 'shop') return MUSIC_DUCK.shop;
+      if (gameState === 'play' && performance.now() < tellDuckUntil) return MUSIC_DUCK.tell;
+      if (gameState === 'play' && elapsedTime < lullUntil) return MUSIC_DUCK.lull;
       if (gameState === 'play' && story?.caption?.major) return MUSIC_DUCK.radio;
       return 1;
     }
@@ -1270,6 +1369,22 @@
     }
     let jumpBuffer = 0;
     let coyoteTime = 0;
+    // Air jumps left before the next confirmed landing; a log of jump sound
+    // events (ground and air are separate cues) for tests and the audio pass.
+    let airJumpsLeft = MOVEMENT.airJumps;
+    const jumpEvents = [];
+    let airJumpFx = [];
+    // Jump sounds: one event per jump that happens, 'jump-ground' or
+    // 'jump-air' (called only once the jump has taken effect). The ground
+    // jump is a boot-and-gear push-off, the air jump a restrained suit-assist
+    // pulse (combat-audio.js jumpGround / jumpAir).
+    function playJumpCue(kind) {
+      jumpEvents.push({ kind, t: Math.round(elapsedTime) });
+      if (jumpEvents.length > 100) jumpEvents.shift();
+      document.dispatchEvent(new CustomEvent('commando-sfx', { detail: { event: kind } }));
+      if (!SETTINGS.sfx) return;
+      window.combatAudio?.playFx?.(kind === 'jump-air' ? 'jumpAir' : 'jumpGround');
+    }
     let accumulator = 0;
     let lastTime = null;
 
@@ -1379,12 +1494,21 @@
       if (document.body.dataset.boot !== 'ready') return;
       const previousState = gameState;
       const previousRow = selectedRow();
+      // Page Up / Page Down turn a paged menu's pages (Credits has its own keys).
+      if ((e.key === 'PageUp' || e.key === 'PageDown') && menuView && gameState !== 'credits' && gameState !== 'play') {
+        turnPage(e.key === 'PageDown' ? 1 : -1, true);
+        return;
+      }
       if (gameState === 'shop') {
         // Purchase menu navigation for both weapons and ammo items
         if (e.key === 'ArrowUp') {
           menuSelection = (menuSelection + SHOP_ITEMS.length - 1) % SHOP_ITEMS.length;
         } else if (e.key === 'ArrowDown') {
           menuSelection = (menuSelection + 1) % SHOP_ITEMS.length;
+        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && menuView && !menuView.merged) {
+          // Left and Right switch between the Weapons and Ammo tabs.
+          const weaponTab = SHOP_ITEMS[menuSelection].type === 'weapon';
+          if ((e.key === 'ArrowRight') === weaponTab) menuSelection = weaponTab ? SHOP_ITEMS.findIndex(i => i.type !== 'weapon') : SHOP_ITEMS.findIndex(i => i.type === 'weapon');
         } else if (e.key === 'Enter') {
           const item = SHOP_ITEMS[menuSelection];
           shopNotice = '';
@@ -1485,10 +1609,11 @@
           gameState = 'play';
         }
       } else if (gameState === 'settings') {
+        const at = SETTINGS_ORDER.indexOf(settingsSelection);
         if (e.key === 'ArrowUp') {
-          settingsSelection = (settingsSelection + SETTING_KEYS.length - 1) % SETTING_KEYS.length;
+          settingsSelection = SETTINGS_ORDER[(at + SETTINGS_ORDER.length - 1) % SETTINGS_ORDER.length];
         } else if (e.key === 'ArrowDown') {
-          settingsSelection = (settingsSelection + 1) % SETTING_KEYS.length;
+          settingsSelection = SETTINGS_ORDER[(at + 1) % SETTINGS_ORDER.length];
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Enter') {
           const key = SETTING_KEYS[settingsSelection];
           if (key === 'difficulty') {
@@ -1554,17 +1679,11 @@
         }
         // no escape action on start menu
       } else if (gameState === 'credits') {
-        // Arrows and Page keys scroll the roll; Enter or Escape leaves.
-        const roll = menuLayer.querySelector('.credits-roll');
-        const steps = { ArrowDown: 48, ArrowUp: -48, PageDown: 0.85, PageUp: -0.85 };
-        if (roll && e.key in steps) {
-          const step = steps[e.key];
-          roll.scrollTop += Math.abs(step) < 1 ? step * roll.clientHeight : step;
-          creditsRoll.holdUntil = performance.now() + 3000;
-        } else if (roll && (e.key === 'Home' || e.key === 'End')) {
-          roll.scrollTop = e.key === 'Home' ? 0 : roll.scrollHeight;
-          creditsRoll.holdUntil = performance.now() + 3000;
-        } else if (e.key === 'Enter' || e.key === 'Escape') {
+        // The arrow and Page keys turn the pages; Home and End jump; Enter or Escape leaves.
+        const turns = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 };
+        if (e.key in turns) turnPage(turns[e.key]);
+        else if ((e.key === 'Home' || e.key === 'End') && menuView) { const tab = menuView.tabs[0]; const target = e.key === 'Home' ? 0 : viewPages(tab) - 1; if (target !== tab.page) turnPage(target - tab.page); }
+        else if (e.key === 'Enter' || e.key === 'Escape') {
           uiCue('back');
           leaveCredits();
         }
@@ -1573,6 +1692,9 @@
         if (e.key === 'ArrowUp') endSelection = (endSelection + count - 1) % count;
         else if (e.key === 'ArrowDown') endSelection = (endSelection + 1) % count;
         else if (e.key === 'Enter' && endOptions[endSelection]) {
+          const early = (endKind === 'dead' || endKind === 'firefight') && performance.now() - playerDownAt < END_ARM_MS;
+          if (endActed || early || e.repeat) return;
+          endActed = true;
           uiCue('confirm');
           endOptions[endSelection][1]();
         }
@@ -1936,6 +2058,28 @@
     let pickups = [];
     let fallenSprites = [];
     let lastLanding = -Infinity;
+    // The highest point of the current fall (world y), for the hard landing.
+    let airPeakY = Infinity;
+    // Hard: 200 units or more (a jump off a deck, or two decks down). A
+    // plain step off one deck (140) is routine here and stays quiet, and
+    // thumps keep 1.2 s apart, so a vertical room never chatters.
+    const HARD_LANDING = 200, HARD_LANDING_REST = 1200;
+    const landLog = [];
+    let lastHardLanding = -Infinity;
+    function hardLanding(fell) {
+      if (elapsedTime - lastHardLanding < HARD_LANDING_REST && elapsedTime >= lastHardLanding) return;
+      lastHardLanding = elapsedTime;
+      const sounded = playFoley('landHard');
+      landLog.push({ fell: Math.round(fell), sounded, t: Math.round(elapsedTime) });
+      if (landLog.length > 100) landLog.shift();
+      // A little grit at the boots, with particles on and full effects.
+      if (!SETTINGS.particles || effectsReduced()) return;
+      for (let i = 0; i < 5; i++) {
+        const life = 260 + Math.random() * 140, side = i % 2 ? 1 : -1;
+        particles.push({ x: player.x + player.width / 2 + side * (4 + Math.random() * 8), y: player.y + player.height - 2, vx: side * (0.5 + Math.random() * 0.7), vy: -0.3 - Math.random() * 0.4,
+          drag: 0.92, gravity: 0.012, life, maxLife: life, color: 'rgba(190,180,160,0.8)', kind: 'pickup', size: 1 + Math.random() * 1.2, glow: 0 });
+      }
+    }
     let playerDownAt = 0;
     let playerShot = null;
     // Visual feedback lists for combat readability and impact.
@@ -2038,6 +2182,11 @@
     let endKind = null;
     let endOptions = [];
     let endSelection = 0;
+    // One action per end screen: a second tap or a held key can't run a
+    // retry twice. On a death screen, presses in the first moments after
+    // going down (a thumb still mashing Fire) are ignored.
+    let endActed = false;
+    const END_ARM_MS = 280;
     let mapRow = 0;
     let mapPick = 0;
     // Campaign story: placement, the running attempt and the open scene.
@@ -2102,6 +2251,8 @@
         saveCampaign(campaign);
       }
       enterStage(stageOrder(id), seed);
+      // A retry is the same stage: no title card over the first moments of play.
+      if (retry) stageBanner = null;
       // A checkpoint from another layout version (or from before the
       // authored mission) is kept only if its objective state, anchor and
       // position still hold here; otherwise the mission resumes from its
@@ -2118,13 +2269,14 @@
       // A fresh campaign entry plays the stage's film first; the opening
       // (its scene, if any) runs once the film ends, is skipped or fails.
       const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !checkpointReset && !retry && STORY.FILMS?.[id]?.src);
-      setupStory(sessionEntry.checkpoint, withFilm);
+      // A retry or restart has already seen the opening: it isn't replayed.
+      setupStory(sessionEntry.checkpoint, withFilm, retry);
       if (checkpointReset && story) {
         checkpointReset = false;
         // A system notice, not a line: it goes to the status lane.
         showStatus('resume', STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.', { ms: 7000 });
       }
-      if (withFilm) openFilm(id, openStageOpening);
+      if (withFilm) openFilm(id, () => openStageOpening());
     }
 
     let checkpointReset = false;
@@ -2191,15 +2343,10 @@
     // Credits: after Mission complete the credits track carries on; from the
     // title it starts fresh.
     let creditsFrom = 'start';
-    // The roll scrolls itself slowly unless effects are reduced; any manual
-    // scroll, key or touch holds it for a few seconds.
-    const creditsRoll = { holdUntil: 0, last: null, offset: 0 };
+    // Credits are fixed pages (see setupViews): nothing scrolls, by hand or on its own.
     function openCredits(from) {
       if (from !== 'complete') musicEntry.credits++;
       creditsFrom = from;
-      creditsRoll.holdUntil = performance.now() + 1500;
-      creditsRoll.last = null;
-      creditsRoll.offset = 0;
       resetGameplayInput();
       gameState = 'credits';
     }
@@ -2209,18 +2356,6 @@
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
       else { gameState = 'start'; startMenuSelection = 2; }
-    }
-
-    function updateCreditsRoll(now) {
-      if (gameState !== 'credits') return;
-      const roll = menuLayer.querySelector('.credits-roll');
-      const dt = creditsRoll.last === null ? 0 : Math.min(100, now - creditsRoll.last);
-      creditsRoll.last = now;
-      if (!roll || effectsReduced() || now < creditsRoll.holdUntil || document.hidden) return;
-      // Sub-pixel accumulation keeps the 28 px/s scroll smooth.
-      creditsRoll.offset += dt * 0.028;
-      const whole = Math.floor(creditsRoll.offset);
-      if (whole) { roll.scrollTop += whole; creditsRoll.offset -= whole; }
     }
 
     function openStarMap() {
@@ -2236,11 +2371,14 @@
       endKind = kind;
       setCrouchLatch(false);
       endSelection = 0;
+      endActed = false;
       const next = STAGES[stageIndex + 1];
       const checkpoint = playMode === 'campaign' && sessionEntry?.checkpoint;
       endOptions = {
-        dead: checkpoint ? [['Retry from checkpoint', retryCheckpoint], ['Restart stage', retryStage], ['Star map', openStarMap]]
-          : [['Retry stage', retryStage], ['Star map', openStarMap]],
+        // Retry checkpoint is the primary, focused action; Restart and Back stay one step away.
+        dead: playMode !== 'campaign' ? [['Retry stage', retryStage], ['Star map', openStarMap]]
+          : checkpoint ? [['Retry checkpoint', retryCheckpoint], ['Restart mission', retryStage], ['Back', openStarMap]]
+          : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
         firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
@@ -2289,12 +2427,9 @@
         physicsWorld.width = worldWidth;
         obstacles = layout.solids;
         ladders = layout.ladders;
-        // Floor props stay outdoors and well clear of cover, so they never read as solids.
-        decorations = stage.env ? placeDecorations(stage.env).filter(d => {
-          if (!d.floor) return true;
-          const room = roomAt(d.x + d.w / 2, d.y + d.h);
-          return room?.style === 'open' && !layout.solids.some(o => (o.role === 'cover' || o.role === 'block') && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60);
-        }).map(d => ({ ...d, dim: true })) : [];
+        // Set dressing is the rooms' own `decor` (missions.js): placed by hand,
+        // the same on every retry. The seeded props stay with Quickplay and FIREFIGHT.
+        decorations = [];
         const plan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
         const missing = Object.keys(data.anchors).filter(id => !data.anchors[id].optional && !plan.anchors[id]);
         if (missing.length) throw new Error(`required anchors not in the mission: ${missing.join(', ')}`);
@@ -2368,6 +2503,9 @@
     // place the player at the start. Health, gold, weapons, ammo and
     // difficulty carry over.
     function enterStage(index, seed = stageSeed(STAGES[index].id, runSeed)) {
+      airJumpsLeft = MOVEMENT.airJumps;
+      airJumpFx = [];
+      groupLastAttack.clear();
       // Its art jumps the queue (a no-op once requested).
       warmStageArt(STAGES[index].id);
       stageIndex = index;
@@ -2386,6 +2524,14 @@
       beams = [];
       slashes = [];
       damageOverlayTimer = 0;
+      // A new attempt starts with no damage context: no markers, no last or fatal hit.
+      clearHits();
+      // Nor a door hiss or a lull held over from the last attempt's clock.
+      lastDoorAt = -Infinity;
+      lullUntil = -Infinity;
+      hudGains.health = hudGains.gold = hudGains.ammo = null;
+      activeQuotaHint = null;
+      lockoutHint = null;
       // The opening zombie belongs to the station, wherever it sits in the route.
       const opening = STAGES[index].id === 'station';
       openingEnemyPending = opening;
@@ -2403,6 +2549,7 @@
       player.invulnTimer = 0;
       player.hitFlashTimer = 0;
       lastLanding = -Infinity;
+      airPeakY = Infinity;
       resetGameplayInput();
       setCrouchLatch(false);
       story = null;
@@ -2531,7 +2678,11 @@
       statusBox.classList.add('enter');
       const last = statusState.said.get(key);
       const fresh = !last || last.text !== text || elapsedTime - last.at > quiet;
-      if (fresh) { statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical); }
+      if (fresh) {
+        statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical);
+        // A fresh alert gets one soft warning cue (never for a counter ticking over or a repeat).
+        if (critical && gameState === 'play') uiCue('alert');
+      }
       statusLog.push({ key, text, critical, announced: fresh, t: Math.round(elapsedTime) });
       if (statusLog.length > 200) statusLog.shift();
     }
@@ -2557,6 +2708,14 @@
       statusBox.hidden = true;
     }
 
+    // Every line a scene can speak: its frames' and its staged beats'.
+    function sceneLines(id) {
+      const data = STORY.SCENES[id];
+      if (!data) return [];
+      const staged = data.staged ? (STORY.STAGED?.[data.staged]?.beats || []).filter(b => b.do === 'say').map(b => b.line) : [];
+      return [...new Set([...data.frames.flatMap(f => f.lines), ...staged, ...(data.next ? sceneLines(data.next) : [])])];
+    }
+
     function lineFor(id) {
       return STORY.LINES[id] ? { id, ...STORY.LINES[id] } : { id, speaker: 'narration', text: String(id) };
     }
@@ -2576,15 +2735,24 @@
       if (speaker.radio) return 'radio';
       // An unidentified voice is a signal; a known one on a recording is playback.
       if (speaker.faction === 'signal' && !speaker.portrait) return 'signal';
-      if (speaker.sfx || line.signature) return 'log';
+      if (speaker.channel === 'recording' || line.signature) return 'log';
       return 'voice';
     }
     const CHANNEL_LABEL = { radio: 'Radio', log: 'Playback', signal: 'Signal', voice: 'Voice', narration: '' };
     // A portrait's frame keeps its size whether the art loads or not; a
     // missing or failed portrait shows the speaker's initials instead.
     const monogram = label => label.split('·')[0].split(/\s+/).filter(w => /^[A-Za-z]/.test(w)).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+    // A speaker as shown right now: a name withheld until its line has been
+    // heard (`namedAfter`; the Priestess's people), or once the campaign is through.
+    function namedNow(lineId) {
+      return Boolean(story?.heard.has(lineId) || (story?.caption?.line.id === lineId) || campaign.cleared.includes('desert'));
+    }
+    function speakerOf(id) {
+      const sp = STORY.SPEAKERS[id];
+      return sp?.namedLabel && namedNow(sp.namedAfter) ? { ...sp, label: sp.namedLabel } : sp;
+    }
     function fillCaption(box, line) {
-      const speaker = STORY.SPEAKERS[line.speaker] || { label: '' };
+      const speaker = speakerOf(line.speaker) || { label: '' };
       const portrait = box.querySelector('.caption-portrait');
       const frame = box.querySelector('.comms-frame');
       const channel = lineChannel(line);
@@ -2665,16 +2833,54 @@
       window.combatAudio?.stopStory();
     }
 
-    // The cue for a caption: its own, its speaker's, or a squelch when a
-    // radio speaker keys up. `state.lastRadio` tracks the open transmission.
+    // The cues around a caption, by its speaker's channel (story.js
+    // SPEAKERS): one comms open per radio exchange (and one close, once
+    // nobody follows; see updateCaptions), a soft click when another remote
+    // voice takes the open channel, nothing for a present speaker, and
+    // playback start/stop around a recovered recording. A line's or a
+    // speaker's own `sfx` plays on top. `state` (the story or a scene)
+    // holds the open channel. Captions carry everything; these are texture.
+    const channelOf = speaker => { const sp = STORY.SPEAKERS[speaker] || {}; return sp.channel || (sp.radio ? 'radio' : 'present'); };
     function lineSfx(line, state) {
       const speaker = STORY.SPEAKERS[line.speaker] || {};
+      const channel = channelOf(line.speaker);
       const cues = [];
+      if (channel === 'radio') {
+        if (state.channel === 'recording') cues.push('playback-stop');
+        if (state.channel !== 'radio') cues.push('radio-in');
+        else if (state.voice !== line.speaker) cues.push('comms-switch');
+        state.channel = 'radio';
+        state.voice = line.speaker;
+      } else if (channel === 'recording') {
+        if (state.channel === 'radio') cues.push('radio-out');
+        if (state.channel !== 'recording' || state.voice !== line.speaker) cues.push('playback-start');
+        state.channel = 'recording';
+        state.voice = line.speaker;
+      } else if (state.channel === 'recording') {
+        // A present reply ends a recording; an open radio exchange stays open around it.
+        cues.push('playback-stop');
+        state.channel = null;
+        state.voice = null;
+      }
+      state.channelIdle = 0;
       if (line.sfx) cues.push(line.sfx);
       else if (speaker.sfx) cues.push(speaker.sfx);
-      else if (speaker.radio && state.lastRadio !== line.speaker) cues.push('radio-in');
-      state.lastRadio = speaker.radio ? line.speaker : null;
       storySfx(cues);
+      syncChannelBed(line);
+    }
+    // The faint bed under a remote or recorded line; a present line is dry.
+    function syncChannelBed(line) {
+      const kind = line && SETTINGS.sfx ? channelOf(line.speaker) : null;
+      window.combatAudio?.setBed?.(kind === 'radio' || kind === 'recording' ? kind : null);
+    }
+    // Close the open channel: comms-close or playback-stop.
+    const CHANNEL_IDLE_MS = 650;
+    function closeChannel(state) {
+      if (!state?.channel) return;
+      storySfx([state.channel === 'radio' ? 'radio-out' : 'playback-stop']);
+      state.channel = null;
+      state.voice = null;
+      syncChannelBed(null);
     }
 
     function closeCaption() {
@@ -2688,21 +2894,27 @@
     // Captions age with simulation time, so pause and menus hold them.
     function updateCaptions(dt) {
       if (story.caption) {
+        // Keeps the bed after a pause or a hidden tab cut it (a no-op when it plays).
+        syncChannelBed(story.caption.line);
         story.caption.left -= dt;
         if (story.caption.left > 0) return;
         // `heard` means the line finished (or was cut): gated anchors open now.
         story.heard.add(story.caption.line.id);
         story.caption = null;
         captionBox.hidden = true;
-        // The transmission ends when nothing follows straight away.
-        if (!story.queue.length && story.lastRadio) {
-          storySfx(['radio-out']);
-          story.lastRadio = null;
-        }
+        syncChannelBed(null);
       }
       let line = story.queue.shift();
       while (line && lineStale(line)) line = story.queue.shift();
-      if (!line) return;
+      if (!line) {
+        // The exchange ends once nobody has followed for a moment (a line
+        // queued just after keeps the channel open: no close and reopen).
+        if (story.channel) {
+          story.channelIdle = (story.channelIdle || 0) + dt;
+          if (story.channelIdle >= CHANNEL_IDLE_MS) closeChannel(story);
+        }
+        return;
+      }
       lineSfx(line, story);
       story.caption = { line, left: lineDuration(line), major: Boolean(line.major) };
       fillCaption(captionBox, line);
@@ -2712,14 +2924,15 @@
       void captionBox.offsetWidth;
       captionBox.classList.add('enter');
       captionBox.hidden = false;
-      const label = STORY.SPEAKERS[line.speaker]?.label;
+      const label = speakerOf(line.speaker)?.label;
       announce(label ? `${label}: ${line.text}` : line.text);
     }
 
-    function setupStory(checkpoint, deferOpening = false) {
+    function setupStory(checkpoint, deferOpening = false, seenOpening = false) {
       const data = playMode === 'campaign' && storyPlan ? STORY.STAGES[STAGES[stageIndex].id] : null;
       closeCaption();
       clearStatus();
+      ambient = [];
       hudCache.clear();
       if (!data) {
         story = null;
@@ -2735,7 +2948,7 @@
         checkpoint.fired.forEach(id => story.fired.add(id));
         // Lines behind the checkpoint count as heard, so gated anchors open.
         for (const step of data.steps.slice(0, checkpoint.step)) {
-          for (const id of [...(step.done?.lines || []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
+          for (const id of [...(step.done?.lines || []), ...(step.done?.scene ? sceneLines(step.done.scene) : []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
         }
         for (const trigger of data.triggers) if (story.fired.has(trigger.id)) [...trigger.lines, ...(trigger.then || [])].forEach(id => story.heard.add(id));
         const at = storyPlan.anchors[checkpoint.at] || layout.anchors?.[checkpoint.at];
@@ -2750,19 +2963,26 @@
       }
       syncDoors(true);
       beginStep();
-      if (!checkpoint && !deferOpening) openStageOpening();
+      if (!checkpoint && !deferOpening) openStageOpening(seenOpening);
     }
 
-    // The stage's opening: its still-image scene, if it has one.
-    function openStageOpening() {
+    // The stage's opening: its still-image scene, if it has one. Already
+    // seen this session (Restart mission), only its essential lines replay,
+    // as radio over play, the same as a skipped scene.
+    function openStageOpening(seen = false) {
       const start = story?.data.start;
-      if (start?.scene) openScene(start.scene);
+      // A spoken opening (radio over play, no scene) plays on every entry: it is the objective.
+      if (start?.lines) say(start.lines, true);
+      if (!start?.scene) return;
+      if (!seen) { openScene(start.scene); return; }
+      say(STORY.SCENES[start.scene]?.essential || [], true);
     }
 
     // A step's timer and hold progress always start fresh, including after
     // a checkpoint retry.
     function beginStep() {
       const step = story.data.steps[story.step];
+      story.revealWait = 0;
       story.timer = step?.timer ? step.timer * 1000 : null;
       story.hold = 0;
       story.cues = new Set();
@@ -2785,7 +3005,28 @@
       if (layout.authored) Object.assign(layout, window.SpaceStation.authoredNavigation(layout, shut.map(door => door.solid)));
       if (initial) return;
       const nowClosed = new Set(story.closedDoors.map(door => door.id));
-      for (const id of wasClosed) if (!nowClosed.has(id)) storySfx(STORY.DOOR_SFX);
+      const opened = [...wasClosed].filter(id => !nowClosed.has(id));
+      if (opened.length) doorOpened(opened.join());
+    }
+
+    // A door that really opens (a story door unsealing, or an encounter lock
+    // releasing): the bulkhead servo and one brief hiss. Several opening in
+    // the same moment share it; restoring state on entry or retry is silent.
+    let lastDoorAt = -Infinity;
+    const doorLog = [];
+    function doorOpened(what) {
+      const played = elapsedTime - lastDoorAt >= 500;
+      if (played) { lastDoorAt = elapsedTime; storySfx(STORY.DOOR_SFX); }
+      doorLog.push({ what, played, t: Math.round(elapsedTime) });
+      if (doorLog.length > 100) doorLog.shift();
+    }
+    // A sector clear: the music dips for a moment (a lull in the
+    // presentation only: doors, input and spawns carry on at once).
+    const lullLog = [];
+    function sectorLull(room) {
+      lullUntil = elapsedTime + MUSIC_DUCK.lullMs;
+      lullLog.push({ room, t: Math.round(elapsedTime) });
+      if (lullLog.length > 100) lullLog.shift();
     }
 
     function closedDoorX() {
@@ -2794,7 +3035,8 @@
     }
 
     function storyExitOpen() {
-      return !story || (story.data.steps[story.step]?.type === 'reach' && !roomSecured(layout.exit?.clearOf));
+      const step = story?.data.steps[story.step];
+      return !story || (step?.type === 'reach' && !roomSecured(layout.exit?.clearOf) && !(step.reveal && !story.fired.has(step.reveal.id)));
     }
 
     function anchorInRange(a) {
@@ -2869,6 +3111,9 @@
           story.fired.add(trigger.id);
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
+          // A walk-and-talk staging tied to this beat (once: the trigger is spent).
+          // Its `stagedLines` wait for the staging's `speak` beat; with no staging, they play now.
+          if (trigger.stage && !startAmbient(trigger.stage) && trigger.stagedLines) say(trigger.stagedLines);
           // A checkpoint mark: saved at a mission anchor on the way between
           // objectives, unless a later checkpoint already stands.
           if (trigger.checkpoint && layout.anchors?.[trigger.checkpoint] && !(sessionEntry?.checkpoint?.step > story.step)) saveCheckpoint(trigger.checkpoint);
@@ -2880,8 +3125,11 @@
       const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => !story.done.has(id) && anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
       if (lockedOut && (story.securedHint?.id !== lockedOut || elapsedTime - story.securedHint.at > 5000)) {
         story.securedHint = { id: lockedOut, at: elapsedTime };
-        showStatus('locked:' + lockedOut, data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.', { critical: true, ms: 5200 });
+        const def = data.anchors[lockedOut];
+        const where = def.clearOf ? lockoutWhere(def.clearOf) : null;
+        showStatus('locked:' + lockedOut, (def.clearHint || 'Locked out. Clear the area first.') + (where ? ' ' + where : ''), { critical: true, ms: 5200 });
       }
+      if (lockoutHint && (elapsedTime > lockoutHint.until || lockoutHint.enemies.some(e => e.health > 0 && inCameraView(e, 0)) || lockoutHint.enemies.every(e => e.health <= 0 || e.defeated))) lockoutHint = null;
       // The Use prompt is shown in the objective lane; it is announced there too.
       if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
@@ -2921,12 +3169,41 @@
           return;
         }
       }
+      // A step's reveal (a film, then its still scene): once, when the fight
+      // around the player has settled (no hostile in view, no hit for 1.5 s),
+      // or after `maxWaitMs` regardless. The film never cuts into combat or a timer.
+      if (step?.reveal && !story.fired.has(step.reveal.id) && gameState === 'play' && story.timer === null) {
+        story.revealWait = (story.revealWait || 0) + dt;
+        const calm = !enemies.some(e => e.health > 0 && !e.defeated && inCameraView(e, 0)) && elapsedTime - (lastHit?.at ?? -Infinity) > 1500;
+        if ((calm && story.revealWait > 400) || story.revealWait >= (step.reveal.maxWaitMs ?? 9000)) { playReveal(step.reveal); return; }
+      }
       if (gameState === 'play') updateCaptions(dt);
+    }
+
+    // The reveal: its film through the stage-film runner (fades, Skip, the
+    // stall and block fallbacks), then its still scene, which holds the
+    // film's last frame and carries the lines. A film that is skipped,
+    // blocked, stalls or is missing leads to the same scene; a skipped scene
+    // replays its essential lines as radio. Either way `after` plays once
+    // and the checkpoint is saved past it, so a retry never replays it.
+    const revealLog = [];
+    function playReveal(r) {
+      story.fired.add(r.id);
+      revealLog.push({ id: r.id, t: Math.round(elapsedTime) });
+      const after = () => {
+        if (!story) return;
+        say(r.after || []);
+        const cp = sessionEntry?.checkpoint;
+        if (cp && cp.step === story.step) saveCheckpoint(cp.at);
+      };
+      const toScene = () => { if (story && STORY.SCENES[r.scene]) openScene(r.scene, after); else after(); };
+      if (r.film && STORY.FILMS?.[r.film]?.src) openFilm(r.film, toScene);
+      else toScene();
     }
 
     function interact(id) {
       story.done.add(id);
-      playLegacyEffect(selectSfx);
+      playFoley('interact', selectSfx);
       const step = story.data.steps[story.step];
       if (story.data.anchors[id].optional) {
         say(story.data.interactions?.[id]?.lines || []);
@@ -2964,7 +3241,15 @@
       // Which authored layout the checkpoint belongs to (mission@version).
       if (layout.authored) sessionEntry.checkpoint.layout = `${layout.mission}@${layout.version}`;
       campaign.entry = sessionEntry;
-      saveCampaign(campaign);
+      const durable = saveCampaign(campaign);
+      // One short notice per checkpoint, in the status lane (never the
+      // dialogue queue). Without durable storage it is still a checkpoint
+      // for this session, so it says "reached", not "saved".
+      const mark = `${story.step}:${at}`;
+      if (story.checkpointNote !== mark) {
+        story.checkpointNote = mark;
+        showStatus('checkpoint', durable ? 'Checkpoint saved' : 'Checkpoint reached', { ms: 2400 });
+      }
     }
 
     // An exit that isn't open yet holds the player back and says why.
@@ -3067,26 +3352,357 @@
 
     // Still-image scenes pause the simulation. Next advances, Skip (or
     // Escape) closes and replays the scene's essential lines as captions.
-    function openScene(id, onDone = null) {
+    function openScene(id, onDone = null, returnFocus = document.activeElement, from = null) {
       const data = STORY.SCENES[id];
-      musicEntry.scene++;
+      // A staged lead-in with no stills and no staging available goes
+      // straight to the scene it leads into.
+      if (data.staged && !data.frames.length && data.next && !stageReady(data.staged)) { stageLog.push({ id, fallback: 'skipped to ' + data.next }); return openScene(data.next, onDone, returnFocus, from); }
+      // A chained scene with the same cue keeps the music running.
+      if (!from || STORY.SCENES[from]?.music !== data.music) musicEntry.scene++;
       resetGameplayInput();
       const beats = data.frames.flatMap((frame, f) => frame.lines.map(line => ({ frame: f, line })));
       const fromPlay = gameState === 'play';
-      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement };
+      // A staged scene plays in the engine when its art and every mark are
+      // there; otherwise its still frames play, as for any scene.
+      const stage = data.staged ? stagePlan(data.staged) : null;
+      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus, stage, fallback: Boolean(data.staged && !stage), channel: null, voice: null };
+      // The scene's lines open their own exchange; play's open channel ends here, quietly.
+      if (story) { story.channel = null; story.voice = null; }
       gameState = 'scene';
       sceneTitle.textContent = data.title;
       reclaim(sceneLayer);
       sceneArt.removeAttribute('data-frame');
+      sceneLayer.classList.toggle('staged', Boolean(stage));
       sceneLayer.hidden = false;
       // Into a story scene from play: up from black (a film's own dip is
-      // already handing over when it opens one).
-      if (fromPlay && !curtainRun) dipCurtain('reveal');
+      // already handing over when it opens one). A staged scene stays in
+      // the room it was entered from: no dip.
+      if (fromPlay && !curtainRun && !stage) dipCurtain('reveal');
       gameContainer.inert = true;
       menuLayer.inert = true;
-      showBeat(0);
+      // A staged scene's caption stays hidden until its first line (no
+      // text left over from an earlier scene while the actor walks in).
+      sceneCaption.hidden = Boolean(stage);
+      if (stage) stageAdvance(0);
+      else showBeat(0);
       syncMenu();
       sceneNext.focus({ preventScroll: true });
+    }
+
+    // ---------------------------------------------------------------------
+    // Staged scenes (story.js STAGED): declarative beats played over the
+    // live room. The simulation is paused (gameState 'scene'), so enemies,
+    // projectiles, encounter and objective timers all hold; the actors are
+    // presentation only and never enter enemy AI, collision, drops or kill
+    // credit. The camera frames marks and actors, then snaps back to the
+    // player at the end.
+    const STAGE_WALK = 1.9;       // world units per 1/60 s, a deliberate walk
+    const STAGE_MOVE_MAX = 4000;  // a move that hasn't arrived by then snaps there
+    const stageLog = [];
+    function stageMark(def, spec) {
+      if (!spec || !layout.authored) return null;
+      const room = layout.rooms.find(r => r.id === def.room);
+      if (!room) return null;
+      let x, y;
+      if (spec.anchor) {
+        const a = storyPlan?.anchors[spec.anchor] || layout.anchors?.[spec.anchor];
+        if (!a) return null;
+        x = a.x + (spec.dx || 0); y = a.y;
+      } else if (spec.room) {
+        x = spec.room === 'right' ? room.x1 - 32 - (spec.dx || 0) : room.x0 + (spec.dx || 0); y = spec.floor ?? room.floor;
+      } else return null;
+      // Room-local and standable: inside the room, on a walkable floor there.
+      if (roomAt(x + 16, y)?.id !== room.id) return null;
+      if (!layout.regions.some(r => Math.abs(r.y - y) < 1 && x >= r.x0 - 0.5 && x + 32 <= r.x1 + 0.5)) return null;
+      return { x, y };
+    }
+    // Art for an actor: the Commando's atlas, or a faction's expansion sheet.
+    const actorArt = sprite => sprite === 'player' ? Boolean(atlases.player && clipFrame('player', 'idle') && clipFrame('player', 'crouch'))
+      : sprite === 'squad-leader' ? Boolean(leaderArt) : Boolean(expansionArt[sprite]);
+    // Nothing solid (a wall, a crate, a bulkhead) across a walk at body height.
+    function stagePathClear(x0, x1, feet) {
+      const lo = Math.min(x0, x1), hi = Math.max(x0, x1) + 32;
+      return !obstacles.some(ob => ob.x < hi && ob.x + ob.width > lo && ob.y < feet - 2 && ob.y + ob.height > feet - 40);
+    }
+    // Would this staging play right now? (Planned without side effects.)
+    function stageReady(id) {
+      const before = stageLog.length;
+      const plan = stagePlan(id);
+      stageLog.length = before;
+      return Boolean(plan);
+    }
+    function stagePlan(id) {
+      const def = STORY.STAGED?.[id];
+      const fail = why => { stageLog.push({ id, fallback: why }); return null; };
+      if (!def) return fail('no staging');
+      for (const a of Object.values(def.actors)) if (!actorArt(a.sprite)) return fail('actor art');
+      const marks = {};
+      for (const [name, spec] of Object.entries(def.marks)) {
+        marks[name] = stageMark(def, spec);
+        if (!marks[name]) return fail('mark ' + name);
+      }
+      // 'player': where the player stands, when that is in the room on its floor.
+      const here = { x: player.x, y: player.y + player.height };
+      const inRoom = roomAt(here.x + 16, here.y)?.id === def.room && layout.regions.some(r => Math.abs(r.y - here.y) < 1 && here.x >= r.x0 - 0.5 && here.x + 32 <= r.x1 + 0.5);
+      marks.player = inRoom ? here : null;
+      const actors = Object.fromEntries(Object.entries(def.actors).map(([name, a]) => [name, { ...a, x: 0, y: 0, facing: player.facing || 1, pose: 'idle', visible: false, t: 0 }]));
+      // Every walk is checked before anything plays: on one floor, and
+      // clear of walls (so no actor walks into one).
+      const at = {};
+      for (const b of def.beats) {
+        if (b.do === 'reveal') at[b.actor] = marks[b.at] || marks[b.or];
+        if ((b.do === 'move' || b.do === 'exit') && at[b.actor]) {
+          const to = marks[b.to];
+          if (Math.abs(to.y - at[b.actor].y) > 1 || !stagePathClear(at[b.actor].x, to.x, to.y)) return fail('path ' + b.actor + ' to ' + b.to);
+          at[b.actor] = to;
+        }
+      }
+      stageLog.push({ id, staged: true });
+      return { id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set(), marker: null, cam: null, openRoom: roomAt(player.x + 16, player.y + player.height)?.id || null };
+    }
+    const stagePoint = (st, ref) => st.actors[ref] ? { x: st.actors[ref].x, y: st.actors[ref].y } : st.marks[ref];
+    // One beat. Returns true once it is finished.
+    function stageBeat(st, beat, ms) {
+      st.t += ms;
+      const actor = beat.actor && st.actors[beat.actor];
+      switch (beat.do) {
+        case 'reveal': {
+          const at = st.marks[beat.at] || st.marks[beat.or];
+          Object.assign(actor, { x: at.x, y: at.y, visible: true, pose: 'idle' });
+          return true;
+        }
+        case 'frame': {
+          const p = stagePoint(st, beat.on);
+          st.cam = { x: p.x + 16, y: p.y };
+          // Where the camera can't lift a floor clear of the caption (the
+          // world's lowest deck), the caption moves to the top instead.
+          const ty = clamp(p.y - viewHeight * 0.6, 0, maxViewY);
+          sceneLayer.classList.toggle('caption-top', (p.y - ty) / viewHeight > 0.68);
+          return true;
+        }
+        case 'move': {
+          const to = st.marks[beat.to];
+          const dx = to.x - actor.x;
+          const step = STAGE_WALK * ms / (1000 / 60);
+          if (Math.abs(dx) <= step || st.t >= STAGE_MOVE_MAX) { actor.x = to.x; actor.y = to.y; actor.pose = 'idle'; return true; }
+          actor.facing = Math.sign(dx);
+          actor.x += Math.sign(dx) * step;
+          actor.pose = 'run';
+          return false;
+        }
+        case 'turn': {
+          const p = beat.face === 'player' ? { x: player.x } : st.marks[beat.face];
+          actor.facing = beat.face === 'left' ? -1 : beat.face === 'right' ? 1 : (p && Math.sign(p.x - actor.x)) || actor.facing;
+          return true;
+        }
+        case 'pose': if (actor.pose !== beat.pose) { actor.pose = beat.pose; actor.poseAt = performance.now(); } return !beat.hold || st.t >= beat.hold;
+        case 'hide': actor.visible = false; return true;
+        case 'await': {
+          const m = st.marks[beat.mark];
+          if (m.x + 32 > camera.x + 16 && m.x < camera.x + viewWidth - 16) return true;
+          if (st.t >= beat.ms) { st.abort = true; return true; }
+          return false;
+        }
+        case 'exit': {
+          st.t -= ms;
+          const done = stageBeat(st, { ...beat, do: 'move' }, ms);
+          if (done) actor.visible = false;
+          return done;
+        }
+        case 'wait': return st.t >= beat.ms;
+        // A story sound, once. With `clear`, it waits (at most that many ms)
+        // until no line is on screen or waiting, so it never covers dialogue;
+        // still busy then, it stays silent.
+        case 'speak': say(beat.lines || []); return true;
+        case 'sfx': {
+          const busy = Boolean(story?.caption || story?.queue.length);
+          if (beat.clear && busy && st.t < beat.clear) return false;
+          if (!busy || !beat.clear) storySfx([beat.id]);
+          return true;
+        }
+        // Walk-and-talk: hold until that line is in the comms panel (or has
+        // played); after `ms` carry on regardless, so a staging never stalls.
+        case 'cue': return story?.caption?.line.id === beat.line || Boolean(story?.heard.has(beat.line)) || st.t >= (beat.ms ?? 8000);
+        case 'say': {
+          const index = st.i;
+          if (st.shown !== index) {
+            st.shown = index;
+            const line = lineFor(beat.line);
+            lineSfx(line, scene);
+            fillCaption(sceneCaption, line);
+            sceneCaption.hidden = false;
+            st.wait = lineDuration(line) + 700;
+            st.marker = beat.by ? { actor: beat.by } : beat.at ? { mark: beat.at, recording: true } : null;
+          }
+          if (st.t < st.wait) return false;
+          st.said.add(beat.line);
+          return true;
+        }
+        default: return true;
+      }
+    }
+    // Run beats until one is still under way. Next (`next`) finishes the
+    // line on screen, then plays every non-speaking beat up to the next
+    // line at once (walks arrive, holds end), and shows that line.
+    function stageAdvance(ms, next = false) {
+      const st = scene?.stage;
+      if (!st) return;
+      const beats = st.def.beats;
+      if (next) {
+        const beat = beats[st.i];
+        if (beat?.do === 'say' && st.shown === st.i) { st.said.add(beat.line); st.i++; st.t = 0; }
+        for (let guard = 0; guard < 64; guard++) {
+          const b = beats[st.i];
+          if (!b) { closeScene(false); return; }
+          if (b.do === 'say') { stageBeat(st, b, 0); break; }
+          stageBeat(st, b, Infinity);
+          st.i++; st.t = 0;
+        }
+      } else {
+        let budget = ms;
+        for (let guard = 0; guard < 64; guard++) {
+          const b = beats[st.i];
+          if (!b) { closeScene(false); return; }
+          if (!stageBeat(st, b, budget)) break;
+          st.i++; st.t = 0; budget = 0;
+        }
+      }
+      if (scene?.stage === st) sceneNext.textContent = beats.slice(st.i + 1).some(b => b.do === 'say') ? 'Next' : 'Continue';
+    }
+    // The camera eases onto the framed point; reduced motion cuts.
+    function stageCamera(ms) {
+      const st = scene?.stage;
+      if (!st?.cam) return;
+      const tx = clamp(st.cam.x - viewWidth / 2, 0, worldWidth - viewWidth);
+      // The floor sits at ~60% of the view: actor and remains stay above the caption.
+      const ty = clamp(st.cam.y - viewHeight * 0.6, 0, maxViewY);
+      const k = motionOff() ? 1 : 1 - Math.exp(-ms / 220);
+      camera.x += (tx - camera.x) * k;
+      camera.y += (ty - camera.y) * k;
+    }
+    // One presentation actor: the Commando with the player's clips (idle,
+    // walk, crouch, hands at work), a faction actor with its sheet (idle,
+    // walk, its windup as a gesture).
+    function drawActor(a) {
+      const now = performance.now();
+      if (a.sprite === 'player') {
+        const key = player.weapon;
+        const get = (name, loop) => clipFrame('player', name, now, loop);
+        const frame = a.pose === 'crouch' ? get('crouch', true) : a.pose === 'run' ? ((key === 'rifle' && get('rifleRun', true)) || get('run', true))
+          : a.pose === 'work' ? (get(key + 'Reload', true) || get('idle', true)) : (get(key + 'Fire') || get('idle', true));
+        if (!drawSprite('player', frame, a.x + 16, a.y, a.facing, ACTOR_SCALE, 0)) { ctx.fillStyle = '#0077ff'; ctx.fillRect(a.x, a.y - 32, 32, 32); }
+        return;
+      }
+      if (a.sprite === 'squad-leader') { drawLeader(a, now); return; }
+      const art = expansionArt[a.sprite];
+      if (!art) return;
+      const cycle = (frames, loop = true) => { const total = frames.reduce((n, f) => n + f.ms, 0); let t = loop ? now % total : now; for (const f of frames) { if (t < f.ms) return f; t -= f.ms; } return frames.at(-1); };
+      const frame = a.pose === 'run' ? cycle(art.clips.walk) : a.pose === 'gesture' ? cycle(art.clips.special.slice(0, art.trigger)) : art.clips.idle[0];
+      const body = EXPANSION[a.sprite]?.body || [32, 32];
+      drawExpansionFrame(a.sprite, frame, a.x + body[0] / 2, a.y, a.facing);
+    }
+    // The Squad Leader: walk while moving; a pose names its clip (idle,
+    // alert, hold, go, radio, beckon, ready, crouch, brace, rise), and
+    // 'gesture' is his "go". Frames stand on the boot sole.
+    function drawLeader(a, now) {
+      const art = leaderArt;
+      if (!art) return;
+      const name = a.pose === 'run' ? 'walk' : a.pose === 'gesture' ? 'go' : art.clips[a.pose] ? a.pose : 'idle';
+      const frames = art.clips[name];
+      const total = frames.reduce((n, f) => n + f.ms, 0);
+      let t = (now - (a.poseAt || 0)) % total;
+      let frame = frames[0];
+      for (const f of frames) { if (t < f.ms) { frame = f; break; } t -= f.ms; }
+      const [sx, sy, w, h] = frame.rect;
+      const [ox, oy] = frame.origin;
+      ctx.save();
+      ctx.translate(a.x + 16, a.y);
+      ctx.scale(a.facing || 1, 1);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(art.image, sx, sy, w, h, -ox * art.scale, -oy * art.scale, w * art.scale, h * art.scale);
+      ctx.restore();
+    }
+    // A small chevron over a present speaker (the Commando here).
+    function drawSpeakerChevron(x, y) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#f4c37b';
+      ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 4, y - 5); ctx.lineTo(x, y); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    function drawStageActors() {
+      const st = scene?.stage;
+      if (!st) return;
+      for (const a of Object.values(st.actors)) if (a.visible) drawActor(a);
+      // A restrained speaker marker: a small chevron over the speaking actor,
+      // or a REC tag over the source of a recording.
+      const m = st.marker;
+      if (!m) return;
+      const p = m.actor ? st.actors[m.actor] : st.marks[m.mark];
+      if (!p || (m.actor && !p.visible)) return;
+      const x = p.x + 16, y = p.y - (m.actor ? 58 : 30);
+      if (!m.recording) { drawSpeakerChevron(x, y); return; }
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      if (m.recording) {
+        ctx.font = font(700, 8);
+        ctx.textAlign = 'center';
+        const w = ctx.measureText('REC').width + 12;
+        ctx.fillStyle = 'rgba(8,12,16,0.82)';
+        ctx.fillRect(x - w / 2, y - 9, w, 12);
+        ctx.fillStyle = '#7fe0c5';
+        ctx.beginPath(); ctx.arc(x - w / 2 + 5, y - 3, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillText('REC', x + 3, y);
+      }
+      ctx.restore();
+    }
+
+    // ---- Walk-and-talk stagings (STAGED entries with `ambient`): started
+    // by a story trigger's `stage`, once (fired triggers are saved with a
+    // checkpoint, so a reload never replays one). They run in simulation
+    // time alongside play: no camera, no pause, no input change; the lines
+    // are the trigger's own, in the comms panel as ever. Their actors are
+    // drawn only: no AI, collision, drops or credit.
+    let ambient = [];
+    function startAmbient(id) {
+      const def = STORY.STAGED?.[id];
+      if (!def?.ambient || !story) return false;
+      const marks = {};
+      for (const [name, spec] of Object.entries(def.marks)) { marks[name] = stageMark(def, spec); if (!marks[name]) { stageLog.push({ id, fallback: 'mark ' + name }); return false; } }
+      for (const a of Object.values(def.actors)) if (!actorArt(a.sprite)) { stageLog.push({ id, fallback: 'actor art' }); return false; }
+      const at = {};
+      for (const b of def.beats) {
+        if (b.do === 'reveal') at[b.actor] = marks[b.at];
+        if ((b.do === 'move' || b.do === 'exit') && at[b.actor]) {
+          if (Math.abs(marks[b.to].y - at[b.actor].y) > 1 || !stagePathClear(at[b.actor].x, marks[b.to].x, marks[b.to].y)) { stageLog.push({ id, fallback: 'path ' + b.actor }); return false; }
+          at[b.actor] = marks[b.to];
+        }
+      }
+      const actors = Object.fromEntries(Object.entries(def.actors).map(([name, a]) => [name, { ...a, x: 0, y: 0, facing: -1, pose: 'idle', visible: false }]));
+      ambient.push({ id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set() });
+      stageLog.push({ id, ambient: true });
+      return true;
+    }
+    function updateAmbient(dt) {
+      for (const st of [...ambient]) {
+        let budget = dt;
+        for (let guard = 0; guard < 32; guard++) {
+          const b = st.def.beats[st.i];
+          if (!b) { ambient.splice(ambient.indexOf(st), 1); stageLog.push({ id: st.id, ended: true }); break; }
+          if (b.do === 'say' || b.do === 'frame') { st.i++; continue; }
+          if (!stageBeat(st, b, budget)) break;
+          if (st.abort) { ambient.splice(ambient.indexOf(st), 1); stageLog.push({ id: st.id, ended: true, unseen: true }); break; }
+          st.i++; st.t = 0; budget = 0;
+        }
+      }
+    }
+    function drawAmbientActors() {
+      for (const st of ambient) for (const a of Object.values(st.actors)) {
+        if (!a.visible) continue;
+        drawActor(a);
+        // A named actor speaking in the comms panel gets the speaker chevron.
+        if (a.speaker && gameState === 'play' && story?.caption?.line.speaker === a.speaker && !captionBox.hidden) drawSpeakerChevron(a.x + 16, a.y - 60);
+      }
     }
 
     // Missing story art falls back to an existing environment image.
@@ -3120,6 +3736,7 @@
 
     function advanceScene() {
       if (!scene) return;
+      if (scene.stage) { stageAdvance(0, true); return; }
       if (scene.index + 1 < scene.beats.length) showBeat(scene.index + 1);
       else closeScene(false);
     }
@@ -3129,6 +3746,7 @@
       scene = null;
       // Back to play: the scene fades fast over the live game.
       if (instant) { reclaim(sceneLayer, false); sceneLayer.hidden = true; } else fadeAway(sceneLayer, VEIL_MS.fast);
+      if (closed?.stage) sceneLayer.classList.remove('staged', 'caption-top');
       gameContainer.inert = false;
       menuLayer.inert = false;
       return closed;
@@ -3139,15 +3757,34 @@
       // Scene cues (and anything delayed or still sounding) stop with it.
       stopStorySfx();
       const closed = closeSceneView();
+      // A scene that ends by itself closes its exchange (Skip cuts everything).
+      if (!skipped) closeChannel(closed);
       gameState = 'play';
       resetGameplayInput();
-      // Skipped: the scene's essential lines play first, before anything queued during it.
+      // A staged scene hands back where its actor stands (a checked,
+      // room-local floor spot), with the camera back on the player.
+      if (closed.stage) {
+        // (Only within the room the player was already in: never across a gate.)
+        const a = Object.values(closed.stage.actors).find(x => x.sprite === 'player' && x.visible && roomAt(x.x + 16, x.y)?.id === closed.stage.openRoom);
+        if (a) { player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.facing = a.facing; player.isDucking = false; }
+        snapCamera();
+        camera.y = cameraTargetY();
+        // Every line it finished counts as heard (gated anchors open).
+        if (story) for (const id of closed.stage.said) story.heard.add(id);
+        if (!skipped && story) for (const b of closed.stage.def.beats) if (b.do === 'say') story.heard.add(b.line);
+      } else if (!skipped && story && closed.fallback) for (const id of sceneLines(closed.id)) story.heard.add(id);
+      stageLog.push({ id: closed.id, closed: skipped ? 'skip' : 'complete' });
+      // Skipped: the scene's essential lines play first, before anything
+      // queued during it (a staged scene's only those it hadn't finished).
       if (skipped && story) {
         const queued = story.queue;
         story.queue = [];
-        say(closed.data.essential || [], true);
+        say((closed.data.essential || []).filter(id => !closed.stage?.said.has(id)), true);
         story.queue.push(...queued);
       }
+      // A scene with `next` hands over to that scene (the reveal or launch
+      // stills after a staged lead-in); the last one runs the callback.
+      if (closed.data.next && STORY.SCENES[closed.data.next]) { openScene(closed.data.next, closed.onDone, closed.returnFocus, closed.id); return; }
       const back = closed.returnFocus;
       if (back?.isConnected && back !== document.body && !sceneLayer.contains(back)) back.focus({ preventScroll: true });
       else if (sceneLayer.contains(document.activeElement)) document.activeElement.blur();
@@ -3428,7 +4065,8 @@
       const reduced = effectsReduced();
       const now = performance.now();
       for (const door of story.closedDoors) {
-        const s = door.solid;
+        // Drawn at the connector's own size (the solid may rise above it).
+        const s = door.solid.vis ? { ...door.solid, ...door.solid.vis } : door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         ctx.fillStyle = '#18212d';
         ctx.fillRect(s.x, s.y, s.width, s.height);
@@ -3441,7 +4079,7 @@
       // Encounter locks read differently from story doors: a red energy
       // barrier between two posts that fades out when the fight is over.
       for (const door of story.locks || []) {
-        const s = door.solid;
+        const s = door.solid.vis ? { ...door.solid, ...door.solid.vis } : door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         const pulse = effectsReduced() ? 0.6 : 0.5 + 0.25 * Math.sin(performance.now() / 180);
         ctx.fillStyle = `rgba(255,96,76,${0.22 + pulse * 0.25})`;
@@ -3542,6 +4180,89 @@
       return null;
     }
 
+    // ---- Encounter roles. Each enemy decides on a bounded timer (about once
+    // a second, a handful of candidate spots), never per frame, and nothing
+    // here changes HP, damage or spawn counts.
+    //   ranged anchors (Sentry, Ravel Scout, police, Dark Elf) take a firing
+    //     spot on their deck with a clear line to the player at their range,
+    //     spaced from allies, and hold it; one with a valid line from a
+    //     catwalk stays up there and pressures it instead of coming down.
+    //   melee (Breach Infantry, thugs, dinosaurs): every second one of an
+    //     encounter (or FIREFIGHT wave) takes the alternate route to the
+    //     player's deck when the room has one (a utility passage, the other
+    //     ladder).
+    //   staggered windows: within a group, attacks start at least STAGGER
+    //     apart, and a ranged enemy waits while a melee ally is mid-strike,
+    //     so the player meets one threat at a time.
+    const STAGGER_MS = { easy: 900, normal: 550, hard: 380 };
+    const groupLastAttack = new Map();
+    const isRangedType = type => Boolean(RANGED[type]) || ['projectile', 'laser'].includes(EXPANSION[type]?.kind);
+    const isMeleeType = type => Boolean(CLOSE_ATTACK[type]) || ['dash', 'pounce'].includes(EXPANSION[type]?.kind);
+    const attackGroup = e => e.encounter || (e.firefight != null ? 'ff' : 'roam');
+    function attackWindowOpen(e) {
+      const group = attackGroup(e);
+      if (elapsedTime - (groupLastAttack.get(group) ?? -Infinity) < (STAGGER_MS[SETTINGS.difficulty] || STAGGER_MS.normal)) return false;
+      if (isRangedType(e.type)) {
+        for (const o of enemies) {
+          if (o === e || attackGroup(o) !== group || !isMeleeType(o.type)) continue;
+          if (o.windupTimer > 0 || (CLOSE_ATTACK[o.type] && o.attackTimer > 115) || o.special) return false;
+        }
+      }
+      return true;
+    }
+    function markAttack(e) { groupLastAttack.set(attackGroup(e), elapsedTime); }
+    // A firing spot on the enemy's own region: the best of a few candidates.
+    function firingSpot(e, region) {
+      const w = e.width, px = player.x + player.width / 2, py = player.y + player.height / 2;
+      const lo = region.x0, hi = region.x1 - w, boltY = e.y + e.height / 2 - 1;
+      const pref = e.preferredRange;
+      const candidates = [e.x, px - pref - w / 2, px + pref - w / 2, e.x + (e.x < px ? -60 : 60)].map(x => clamp(x, lo, hi));
+      let best = null;
+      const ecx = e.x + w / 2, side = Math.sign(ecx - px) || 1, waist = e.y + e.height - 10;
+      // The player's level shot (standing muzzle height) must reach the spot's
+      // hurtbox: no perch where it can hit and can't be hit back.
+      const muzzleY = player.y + Math.max(2, 14.5 - (player.baseHeight - player.height)) - (player.baseHeight - player.height);
+      const hurtH = EXPANSION[e.type]?.hurt?.[1] ?? e.height, feet = e.y + e.height;
+      const answerable = cx => muzzleY >= feet - hurtH && muzzleY <= feet && firstSolidAlong(px, cx, muzzleY) === null;
+      const reach = EXPANSION[e.type]?.reach ?? 520;
+      const hops = e.type === 'alien' || EXPANSION[e.type]?.hops;
+      for (let x of candidates) {
+        // Only spots on its own side of the player, and only as far as it can
+        // walk: a Sentry or a cop stops at the first crate on the way.
+        if (Math.sign(x + w / 2 - px) !== side) continue;
+        const wall = Math.abs(x + w / 2 - ecx) > 1 ? firstSolidAlong(ecx, x + w / 2, waist) : null;
+        if (wall !== null && !hops) x = clamp(x < e.x ? wall + 1 : wall - w - 1, lo, hi);
+        const cx = x + w / 2, dist = Math.abs(cx - px), dy = Math.abs(py - boltY);
+        if (dist < 70) continue;
+        // A spot counts only where its attack can fire (within reach and 55 of
+        // the player's height, the same test the attack makes), which is also
+        // where the player's level shots answer it.
+        const reachable = dist <= reach && dy <= 55;
+        const los = reachable && !sightBlocked(cx, boltY, px, py) && answerable(cx);
+        let score = (los ? 400 : 0) - Math.abs(dist - pref) * 0.6 - Math.abs(x - e.x) * 0.25;
+        for (const o of enemies) if (o !== e && o.goalX != null && Math.abs(o.goalX - x) < 60 && Math.abs(o.y + o.height - (e.y + e.height)) < 2) score -= 200;
+        if (!best || score > best.score) best = { x, score, los };
+      }
+      return best;
+    }
+    // Shortest route by edges, optionally avoiding a first edge (the flank).
+    function navRoute(from, to, ladders = true, avoid = null) {
+      if (!from || !to || from === to) return null;
+      const first = new Map([[from.id, null]]), depth = new Map([[from.id, 0]]);
+      const queue = [from.id];
+      while (queue.length) {
+        const node = queue.shift();
+        if (node === to.id) return { edge: first.get(node), depth: depth.get(node) };
+        for (const edge of layout.navEdges[node]) {
+          if (first.has(edge.to) || (!ladders && edge.kind === 'ladder') || (node === from.id && edge === avoid)) continue;
+          first.set(edge.to, first.get(node) || edge);
+          depth.set(edge.to, depth.get(node) + 1);
+          queue.push(edge.to);
+        }
+      }
+      return null;
+    }
+
     function routeExists(from, to, ladders = true) {
       return Boolean(from && to && (from === to || nextNavEdge(from, to, ladders)));
     }
@@ -3623,9 +4344,12 @@
 
     // Clear everything a stage attempt touches; startStage applies the loadout.
     function resetRunState() {
+      // A film still up (a mid-stage reveal) never outlives its attempt.
+      if (film) { film = null; filmVideo.pause(); filmVideo.removeAttribute('src'); filmVideo.load(); filmLayer.hidden = true; filmCaption.hidden = true; }
       elapsedTime = 0;
       fallenSprites = [];
       lastLanding = -Infinity;
+      airPeakY = Infinity;
       playerDownAt = 0;
       playerShot = null;
       bullets = [];
@@ -3989,6 +4713,7 @@
         if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
         const e = enemies.at(-1);
         e.firefight = run.wave;
+        e.flank = isMeleeType(e.type) && run.spawned % 2 === 1;
         e.ffRequeue = item.requeue || 0;
         spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
         playEnemyCue(e, 'Warn');
@@ -4087,7 +4812,8 @@
         // appearance waits for their confrontation).
         if (set.after && !story.fired.has(set.after)) return;
         const key = `${room.id}#${i}`;
-        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0 };
+        // `firstDelay`: ms before the first arrival (default 900), so an opening line lands before the fight.
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: set.firstDelay ?? 900, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0 };
         // A quota gate that has opened (met or released) sends nobody more.
         if (set.quota && gateProgress(room.id, stepId)?.open) return;
         st.next -= dt * rate;
@@ -4117,6 +4843,13 @@
         if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
           const e = enemies.at(-1);
           e.encounter = key;
+          // Local tuning from the room's encounter (missions.js `tuning`).
+          if (set.tuning?.pounce && EXPANSION[e.type]?.kind === 'pounce') {
+            e.pounceTune = set.tuning.pounce;
+            if (set.tuning.pounce.holdRange) e.preferredRange = set.tuning.pounce.holdRange;
+          }
+          // Every second melee enemy of a set flanks (the alternate route).
+          e.flank = isMeleeType(e.type) && st.spawned % 2 === 1;
           // The breach is telegraphed: a burst at the entry, the family's warning cue.
           spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
           spawnHitSparks(e.x + e.width / 2, e.y + e.height * 0.3, 'enemy');
@@ -4200,6 +4933,7 @@
       if (roomAt(e.x + e.width / 2, e.y + e.height)?.id !== roomId) { st.outside = (st.outside || 0) + 1; return false; }
       e.credited = true;
       st.kills = (st.kills || 0) + 1;
+      st.lastCreditAt = elapsedTime;
       return true;
     }
     // An encounter enemy removed without a defeat (despawned off route or far behind).
@@ -4209,6 +4943,121 @@
       if ((st.requeued || 0) < QUOTA_REQUEUE) { st.left++; st.requeued = (st.requeued || 0) + 1; }
       else st.lost = (st.lost || 0) + 1;
     }
+    // One defeat short and stalled: when a required fight has gone
+    // QUOTA_STALL_MS with no credited defeat, no hit on its last eligible
+    // enemy, and that enemy out of view (but alive, in the room and on a
+    // route the player can follow), the status line points out the deck and
+    // the ladder, drop or doorway to it, once per stall. It clears when the
+    // fight resumes (a hit on it, a defeat, it in view on the player's deck),
+    // when the gate opens, or when the player leaves the room. An enemy that
+    // despawned, has no route, or hasn't spawned yet gets no hint: the
+    // existing recovery (requeue, stalled spawns, the lock limit) handles it,
+    // and the count only ever moves through creditDefeat.
+    const QUOTA_STALL_MS = 8000;
+    let activeQuotaHint = null;
+    const QUOTA_HINT_MS = 6000;
+    const quotaHintLog = [];
+    function quotaHint(g) {
+      const st = encounterState[g.key];
+      if (!st) return null;
+      const eligible = enemies.filter(e => e.encounter === g.key && e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === g.room);
+      // One short, or every hostile the room can field already out and hiding
+      // (its cap reached or its budget spent): either way nobody more comes until they are found.
+      const set = quotaSet(g.room, g.step)?.set;
+      const held = eligible.length && set && (st.left <= 0 || eligible.length >= set.cap);
+      if (g.state !== 'active' || (g.kills !== g.target - 1 && !held)) { if (st.hint) st.hint.active = false; return null; }
+      const last = g.kills === g.target - 1;
+      const pr = regionAt(player);
+      const h = st.hint;
+      if (h?.active) {
+        const e = h.enemy;
+        const found = eligible.includes(e) && inCameraView(e, 0) && regionAt(e) === pr;
+        const resumed = !eligible.includes(e) || (e.lastHurtAt ?? -Infinity) > h.at || found;
+        if (resumed) { h.active = false; st.resumeAt = elapsedTime; quotaHintLog.push({ key: g.key, cleared: 'resumed', t: Math.round(elapsedTime) }); return null; }
+        if (elapsedTime - h.at > QUOTA_HINT_MS) { h.active = false; return null; }
+        return h;
+      }
+      const since = Math.max(st.lastCreditAt ?? st.startedAt ?? 0, st.resumeAt ?? -Infinity, ...eligible.map(e => e.lastHurtAt ?? -Infinity));
+      if (elapsedTime - since < QUOTA_STALL_MS || h?.token === since) return null;
+      if (!pr || !eligible.length || eligible.some(e => inCameraView(e, 0))) return null;
+      const w = hostileWay(eligible);
+      if (!w) return null;
+      st.hint = { token: since, at: elapsedTime, active: true, enemy: w.e, text: last ? `Last hostile: ${w.deck}, ${w.way}` : `${eligible.length} hostiles held up: ${w.deck}, ${w.way}`, point: w.point, kind: w.kind, side: w.side };
+      quotaHintLog.push({ key: g.key, text: st.hint.text, t: Math.round(elapsedTime) });
+      if (quotaHintLog.length > 50) quotaHintLog.shift();
+      return st.hint;
+    }
+
+    // Which way to the nearest of these hostiles by the route (fewest
+    // ladders and drops, then the nearest): the deck it is on and the way
+    // there, said from where the player stands, and the point to mark.
+    function hostileWay(eligible) {
+      const pr = regionAt(player);
+      if (!pr) return null;
+      let best = null;
+      for (const e of eligible) {
+        const er = regionAt(e);
+        if (!er) continue;
+        const route = er === pr ? { depth: 0, edge: null } : navRoute(pr, er, true);
+        if (!route) continue;
+        if (!best || route.depth < best.route.depth || (route.depth === best.route.depth && Math.abs(e.x - player.x) < Math.abs(best.e.x - player.x))) best = { e, route, er };
+      }
+      if (!best) return null;
+      const { e, route, er } = best;
+      const centre = player.x + player.width / 2;
+      const edge = route.edge;
+      const point = edge ? { x: edge.kind === 'ladder' ? edge.ladder.x + edge.ladder.width / 2 : edge.x, y: player.y + player.height } : { x: e.x + e.width / 2, y: player.y + player.height };
+      const side = point.x < centre ? 'left' : 'right';
+      const deck = er.y < pr.y - 1 ? 'upper deck' : er.y > pr.y + 1 ? 'lower deck' : 'this deck';
+      // A doorway on the way (a connector opening at the player's height between them and the point).
+      const feet = player.y + player.height;
+      const door = layout.connectors.find(c => ['doorway', 'tunnel', 'shortcut'].includes(c.kind) && c.at[2] >= feet - 1 && c.at[1] < feet - 20 &&
+        Math.min(centre, point.x) < c.at[0] && c.at[0] < Math.max(centre, point.x));
+      const way = edge?.kind === 'ladder' ? `ladder to your ${side}` : edge?.kind === 'drop' ? `drop down to your ${side}` : door ? `through the doorway to your ${side}` : `to your ${side}`;
+      const kind = edge?.kind === 'ladder' ? (er.y < pr.y ? 'up' : 'down') : edge?.kind === 'drop' ? 'down' : 'side';
+      return { e, point, kind, side, deck, way };
+    }
+    // At a console locked out by hostiles the player can't see (the last of
+    // a room's security on another deck, say), the lockout line also says
+    // where they are, and the same chevron marks the ladder or drop. It
+    // lasts as long as the line, and ends once one of them is in view.
+    let lockoutHint = null;
+    function lockoutWhere(roomId) {
+      const left = enemies.filter(e => e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === roomId);
+      if (!left.length || left.some(e => inCameraView(e, 0))) return null;
+      const w = hostileWay(left);
+      if (!w) return null;
+      lockoutHint = { at: elapsedTime, until: elapsedTime + 5200, enemies: left, point: w.point, kind: w.kind, side: w.side };
+      return `${left.length} left: ${w.deck}, ${w.way}.`;
+    }
+
+    // The hint's mark in the world: a chevron over the ladder or drop it
+    // names (up or down), at the player's deck. A shape, not only colour;
+    // reduced effects hold it still.
+    function drawQuotaHint(view) {
+      const h = activeQuotaHint || lockoutHint;
+      if (!h || h.kind === 'side' || gameState !== 'play') return;
+      const { x, y } = h.point;
+      if (!onScreen(view, x - 20, y - 90, 40, 90)) return;
+      const bob = effectsReduced() ? 0 : Math.sin(performance.now() / 260) * 3;
+      const cy = y - 62 + bob, up = h.kind === 'up';
+      ctx.save();
+      ctx.fillStyle = 'rgba(8,12,18,0.8)';
+      ctx.strokeStyle = '#ffd27a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, cy, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffd27a';
+      ctx.beginPath();
+      if (up) { ctx.moveTo(x - 6, cy + 4); ctx.lineTo(x, cy - 5); ctx.lineTo(x + 6, cy + 4); }
+      else { ctx.moveTo(x - 6, cy - 4); ctx.lineTo(x, cy + 5); ctx.lineTo(x + 6, cy - 4); }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Gate transitions for the current step, and the one contextual counter
     // in the status lane: the gate of the room the player stands in.
     function updateGates(room, stepId) {
@@ -4232,16 +5081,24 @@
             gate.at = elapsedTime;
             gate.kills = g.kills;
             if (room?.id === r.id) {
-              if (why === 'quota') showStatus('quota', `${g.label} clear · ${g.kills} / ${g.target} eliminated`, { ms: 3500 });
+              if (why === 'quota') showStatus('quota', `${g.label} clear · ${Math.min(g.kills, g.target)} / ${g.target} eliminated`, { ms: 3500 });
               else showStatus('quota', `${g.label} released: ${QUOTA_WHY[why]} · ${g.kills} / ${g.target}`, { ms: 5000 });
             }
           }
         }
         if (room?.id === r.id && gate.state === 'active') shown = gateProgress(r.id, stepId);
+        // A hint belongs to the room the player is in, while its gate is active.
+        else if (st?.hint?.active) st.hint.active = false;
       }
-      // Count updates are quiet; the first sight of a gate, and its result, are announced.
-      if (shown) showStatus('quota', `ELIMINATE HOSTILES · ${shown.kills} / ${shown.target}${shown.degraded ? ' · reinforcements thinning' : ''}`, { ms: 700, silentUpdate: true });
-      else if (statusState.current?.key === 'quota' && /^ELIMINATE/.test(statusState.current.text)) hideStatus('quota');
+      // Count updates are quiet; the first sight of a gate, its result, and a
+      // stall hint (once) are announced. A count never reads past its target.
+      const hint = shown ? quotaHint(shown) : null;
+      activeQuotaHint = hint;
+      if (shown) {
+        const count = `ELIMINATE HOSTILES · ${Math.min(shown.kills, shown.target)} / ${shown.target}${shown.degraded ? ' · reinforcements thinning' : ''}`;
+        if (hint) showStatus('quota', `${count} · ${hint.text}`, { ms: 700 });
+        else showStatus('quota', count, { ms: 700, silentUpdate: true });
+      } else if (statusState.current?.key === 'quota' && /^ELIMINATE/.test(statusState.current.text)) hideStatus('quota');
     }
     // After a checkpoint restore: a quota gate in a room wholly behind the
     // checkpoint, with no unfinished objective waiting on it, counts as
@@ -4296,7 +5153,7 @@
           if (!inside) { ls.state = 'done'; ls.why = 'left before the first spawn'; ls.at = elapsedTime; continue; }
         }
         const [x, top, bottom] = conn.at;
-        const solid = { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: conn.id };
+        const solid = window.SpaceStation.gateSolid(layout.solids, x, top, bottom, { door: conn.id });
         const held = story.locks.some(l => l.id === conn.id);
         if (!held && rectIntersect(player, solid)) continue;
         if (ls.state === 'idle') { ls.state = 'held'; ls.since = elapsedTime; }
@@ -4313,23 +5170,30 @@
       if (engaged) showStatus('lock', quotaRoom ? `${engaged.label} sealed · eliminate ${quotaRoom.target} hostiles` : `${engaged.label}. Clear the room to open the doors.`, { critical: true, ms: quotaRoom ? 2500 : 4500 });
       else if (released && !want.length && !quotaRoom) showStatus('lock', 'Sector clear. Doors open.', { ms: 3000 });
       if (released && !want.length) {
-        storySfx(STORY.DOOR_SFX);
+        doorOpened('locks');
+        sectorLull(room?.id || null);
         addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
       }
     }
 
     // Authored supply caches placed on stage entry: ['health', x, y, hp] or
-    // ['ammo', weapon, x, y, rounds] (a full magazine by default).
+    // ['ammo', weapon, x, y, rounds] (a full magazine by default). A record
+    // may end with { difficulty: [...] }: an emergency cache placed only on
+    // those difficulties (where the supply audit showed a fight running dry).
     function placeSupplies() {
-      for (const room of layout.rooms || []) for (const item of room.supplies || []) {
+      for (const room of layout.rooms || []) for (const entry of room.supplies || []) {
+        const opts = entry.at(-1) && typeof entry.at(-1) === 'object' ? entry.at(-1) : null;
+        if (opts?.difficulty && !opts.difficulty.includes(SETTINGS.difficulty)) continue;
+        const item = opts ? entry.slice(0, -1) : entry;
         const [kind] = item;
         const [x, y] = kind === 'ammo' ? item.slice(2, 4) : item.slice(1, 3);
         const pickup = kind === 'ammo'
           ? { type: 'ammo', ammoType: item[1], value: item[4] || WEAPONS[item[1]].magazine }
           : { type: 'health', value: item[3] || 15 };
-        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12 });
+        pickups.push({ ...pickup, x, y: y - 20, restY: y - 20, vy: 0, width: 12, height: 12, cache: room.id });
       }
     }
+    const cacheLog = [];
 
     /**
      * Spawn gold and ammo pickups at an enemy's location. Always drops
@@ -4585,6 +5449,7 @@
       const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
       enemy.health -= amount * vulnerable;
       enemy.hitTimer = 170;
+      enemy.lastHurtAt = elapsedTime;
       if (enemy.health > 0) playEnemyHurt(enemy);
       const force = HIT_FORCE[weapon] ?? 1.8;
       enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
@@ -4654,11 +5519,12 @@
         addFloatingText(player.x + player.width / 2, player.y - 6, 'NO GRENADES', '#f4c37b');
         const live = document.getElementById('hud-live');
         if (live) live.textContent = live.textContent === 'No grenades.' ? 'No grenades.\u200b' : 'No grenades.';
-        if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+        playDryFire();
         grenadeLog.push({ t: elapsedTime, thrown: false });
         return false;
       }
       player.grenades--;
+      playFoley('grenadeThrow');
       const facing = player.facing || 1;
       const [vx, vy] = GRENADE.throws[aimUp ? 'high' : (aimLow ? 'low' : 'level')];
       const { box, blocked } = grenadeSpawn(facing);
@@ -4830,8 +5696,36 @@
     }
     window.commandoGrenade = { tuning: GRENADE, log: grenadeLog, active: () => grenades, blasts: () => blasts };
 
+    // What hurt the player: one name per family attack, used by the hit
+    // indicator's log and the results screen ("Downed by a Jungle dinosaur
+    // pounce."). Keyed by enemy type and attack.
+    const ATTACK_NAME = {
+      zombie: { melee: 'Breach Infantry lunge', contact: 'Breach Infantry lunge' },
+      ghost: { melee: 'Phase Echo strike', contact: 'Phase Echo strike' },
+      robot: { shot: 'Sentry bolt', contact: 'Sentry collision' },
+      alien: { shot: 'Ravel Scout volley', contact: 'Ravel Scout contact' },
+      'cybercity-police': { special: 'CyberCity police breach pulse' },
+      'cybercity-thug': { special: 'CyberCity thug shock dash' },
+      'jungle-dinosaur': { special: 'Jungle dinosaur pounce' },
+      // A ranger, until the Fleet Commander names her people (see SPEAKERS.priestess).
+      'jungle-dark-elf': { special: 'Ranger violet lance' }
+    };
+    const NAMED_ATTACK = { 'jungle-dark-elf': { special: 'Dark elf violet lance' } };
+    // A damage source: its name and the world x it came from (null: unknown,
+    // and the indicator shows the neutral cue).
+    function attackSource(type, kind, x = null) {
+      const names = (NAMED_ATTACK[type] && namedNow(STORY.SPEAKERS.priestess?.namedAfter) ? NAMED_ATTACK[type] : ATTACK_NAME[type]) || {};
+      return { label: names[kind] || Object.values(names)[0] || 'an unknown attack', type, kind, x };
+    }
+    // The last hit taken and the one that ended the run (cleared on stage entry and retry).
+    let lastHit = null;
+    let fatalHit = null;
+    const hitLog = [];
+
     // Apply damage to the player while respecting invulnerability frames.
-    function damagePlayer(amount) {
+    // Only damage that lands is recorded and indicated; a hit absorbed by
+    // invulnerability (or by cover, which never reaches here) leaves no trace.
+    function damagePlayer(amount, source = null) {
       if (player.invulnTimer > 0) return false;
       player.health -= amount;
       player.invulnTimer = 520;
@@ -4839,9 +5733,36 @@
       damageOverlayTimer = 120;
       screenShakeTimer = Math.max(screenShakeTimer, 130);
       screenShakeStrength = Math.max(screenShakeStrength, 5);
-      if (player.health <= 0) { if (playMode === 'firefight') endFirefight(false); else showEnd('dead'); }
-      playLegacyEffect(playerDamageSfx);
+      const center = player.x + player.width / 2;
+      const side = source && Number.isFinite(source.x) && Math.abs(source.x - center) > 4 ? Math.sign(source.x - center) : 0;
+      lastHit = { label: source?.label || 'an unknown attack', type: source?.type || null, side, amount, at: elapsedTime, fatal: player.health <= 0 };
+      hitLog.push(lastHit);
+      if (hitLog.length > 100) hitLog.shift();
+      markHit(side);
+      if (player.health <= 0) {
+        fatalHit = lastHit;
+        // The cause goes in the results screen; a mission's own failure reasons (the countdown) are set elsewhere.
+        if (playMode !== 'firefight') endReason = `Downed by ${article(fatalHit.label)}.`;
+        if (playMode === 'firefight') endFirefight(false); else showEnd('dead');
+      }
+      playFoley('suitHit', playerDamageSfx);
       return true;
+    }
+    const article = label => (/^an? /.test(label) ? label : (/^[AEIOU]/i.test(label) ? 'an ' : 'a ') + label);
+
+    // The hit indicator: a brief marker at the screen edge on the side the
+    // damage came from (left or right), or a neutral one at the centre when
+    // the direction is unknown. A shape and a word, not only colour or sound.
+    const HIT_MARK_MS = 700;
+    const hitMarks = { '-1': null, '0': null, '1': null };
+    function markHit(side) {
+      const prev = hitMarks[side];
+      hitMarks[side] = { at: elapsedTime, count: prev && elapsedTime - prev.at < HIT_MARK_MS ? prev.count + 1 : 1 };
+    }
+    function clearHits() {
+      hitMarks['-1'] = hitMarks['0'] = hitMarks['1'] = null;
+      lastHit = null;
+      fatalHit = null;
     }
 
     // Sweep the projectile center against a rectangle expanded by its
@@ -5017,7 +5938,17 @@
           coyoteTime = 0;
           // Jumping stands up for good: the latch doesn't re-crouch on landing.
           setCrouchLatch(false);
-          playLegacyEffect(jumpSfx);
+          playJumpCue('jump-ground');
+        } else if (pressedKeys.has('Space') && !wasGrounded && coyoteTime <= 0 && airJumpsLeft > 0 && canStand) {
+          // The air jump: a fresh press in the air (held keys and repeats
+          // never press), once per landing. It replaces any fall speed and
+          // keeps the run; the press is spent, so it never also buffers a
+          // ground jump on landing.
+          airJumpsLeft--;
+          player.vy = Math.min(player.vy, -MOVEMENT.airJumpSpeed);
+          jumpBuffer = 0;
+          airJumpFx.push({ x: player.x + player.width / 2, y: player.y + player.height, life: 280, maxLife: 280 });
+          playJumpCue('jump-air');
         }
         player.vy += MOVEMENT.gravity;
       }
@@ -5051,6 +5982,9 @@
         }
       } else {
         window.SpaceStation.moveBody(player, obstacles, physicsWorld);
+        // Recharged only by a landing the collision confirms (standing on a
+        // surface): not by grabbing a ladder, touching a wall, a pause or a scene.
+        if (player.onGround && player.vy >= 0) airJumpsLeft = MOVEMENT.airJumps;
       }
 
       const cooldown = player.shootCooldown - dt;
@@ -5074,7 +6008,7 @@
           fireRound(key, weapon, aimingUp);
           player.shootCooldown = weapon.fireRate + cadenceCarry;
         } else if (shootTap && player.ammoInClip[key] === 0) {
-          if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+          playDryFire();
           addFloatingText(player.x + player.width / 2, player.y - 6,
             player.reserveAmmo[key] ? 'RELOAD' : 'NO AMMO', '#ffd66b');
         }
@@ -5213,7 +6147,7 @@
         rect.y >= camera.y && rect.y + rect.height <= camera.y + viewHeight;
     }
 
-    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
+    const ENEMY_CUE_LEVEL = { Warn: 0.56, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
     // A tell that cancels and restarts quickly warns only once.
     const WARN_CUE_GAP_MS = 900;
     const HURT_CUE_GAP_MS = 260;
@@ -5241,6 +6175,8 @@
       const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : (cue === 'Blast' ? 'blast' : 'enemy'));
       const played = Boolean(window.combatAudio?.play(name, group, gain, pan));
       if (!played && cue === 'Down') playLegacyEffect(enemyDeathSfx);
+      // A tell also dips the music briefly (gunfire is dipped in combat-audio.js).
+      if (played && cue === 'Warn') tellDuckUntil = performance.now() + MUSIC_DUCK.tellMs;
       return played;
     }
 
@@ -5351,7 +6287,7 @@
     function meleeHit(e, def, zone) {
       if (e.special.hit || !rectIntersect(zone, player)) return;
       e.special.hit = true;
-      if (damagePlayer(specialDamage(def))) {
+      if (damagePlayer(specialDamage(def), attackSource(e.type, 'special', e.x + e.width / 2))) {
         const push = 14 * e.special.dir;
         const from = player.x;
         player.x = clamp(player.x + push, 0, worldWidth - player.width);
@@ -5375,18 +6311,21 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree()) return;
+        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
         } else {
           const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           if (gap > def.reach || gap < -8 || Math.abs(dy) > 30) return;
+          // A locally tuned pounce never starts from point blank: it needs room to land.
+          if (e.pounceTune && gap < e.pounceTune.minGap) return;
           if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
           // A pounce needs floor all the way to where it lands, so it never
           // leaps off a ledge and its vulnerable landing is always reachable.
           if (def.kind === 'pounce' && !pounceLandingSupported(e, def, dir)) return;
         }
         threatCount++;
+        markAttack(e);
         e.special = { kind: def.kind, t: 0, dir, fired: false, hit: false, airborne: false };
         e.targetDir = dir;
         e.dir = dir;
@@ -5463,6 +6402,20 @@
       if (sp.t >= art.total) endSpecial(e, def);
     }
 
+    // A pounce's forward speed. Encounters may tune it locally (missions.js
+    // `tuning.pounce`, today only the Jungle ravine): `aim` lands the jaw on
+    // where the player stood at launch instead of the fixed full-length arc,
+    // which overshot anyone more than ~60 away and left a point-blank leap as
+    // the only real hit. Elsewhere it is the fixed arc, unchanged.
+    function pounceSpeed(e, def, dir) {
+      if (!e.pounceTune?.aim) return def.pounce[0];
+      const airTicks = Math.ceil(-2 * def.pounce[1] / 0.25);
+      const target = player.x + player.width / 2;
+      const front = dir > 0 ? e.x + e.width : e.x;
+      const travel = Math.max(0, (target - front) * dir + (e.pounceTune.overreach ?? 10));
+      return clamp(travel / airTicks, e.pounceTune.minSpeed ?? 1.8, def.pounce[0]);
+    }
+
     // The pounce arc's landing span at the same feet height: ballistic
     // flight from the pounce velocity under enemy gravity (0.25 per tick).
     function pounceLandingSupported(e, def, dir) {
@@ -5494,7 +6447,7 @@
         if (sp.kind === 'projectile') {
           // One blue pulse from the carbine muzzle; it flies and can be blocked like any shot.
           enemyBullets.push({ x: muzzle.x - 5, y: muzzle.y - 2, vx: aim.ux * def.shotSpeed, vy: aim.uy * def.shotSpeed,
-            width: 10, height: 4, damage: specialDamage(def), kind: 'police', origin: { x: e.x + e.width / 2, y: muzzle.y } });
+            width: 10, height: 4, damage: specialDamage(def), kind: 'police', source: e.type, origin: { x: e.x + e.width / 2, y: muzzle.y } });
           spawnHitSparks(muzzle.x, muzzle.y, 'police');
         } else {
           // One brief violet lance: it ends at the first solid or at the player.
@@ -5506,7 +6459,7 @@
             const point = { x: muzzle.x + aim.ux * d, y: muzzle.y + aim.uy * d, width: 1, height: 1 };
             if (rectIntersect(point, player)) { reach = d; hit = true; break; }
           }
-          if (hit) damagePlayer(specialDamage(def));
+          if (hit) damagePlayer(specialDamage(def), attackSource(e.type, 'special', muzzle.x));
           const end = { x: muzzle.x + aim.ux * reach, y: muzzle.y + aim.uy * reach };
           beams.push({ x0: muzzle.x, y0: muzzle.y, x1: end.x, y1: end.y, life: frame.ms, maxLife: frame.ms, hit });
           spawnHitSparks(end.x, end.y, 'elf');
@@ -5514,7 +6467,7 @@
       } else if (sp.kind === 'dash') {
         e.moveVx = sp.dir * def.dashSpeed;
       } else if (sp.kind === 'pounce') {
-        e.moveVx = sp.dir * def.pounce[0];
+        e.moveVx = sp.dir * pounceSpeed(e, def, sp.dir);
         e.vy = def.pounce[1];
         e.onGround = false;
         sp.airborne = true;
@@ -5544,11 +6497,17 @@
         }
       }
       updateStatus(dt);
+      if (ambient.length) updateAmbient(dt);
       if (story) {
         updateStory(dt, interactTap);
         if (gameState !== 'play') return;
       }
-      if (!wasGrounded && player.onGround) lastLanding = elapsedTime;
+      if (!wasGrounded && player.onGround) {
+        lastLanding = elapsedTime;
+        // A hard landing: a long fall (see HARD_LANDING).
+        if (!player.isClimbing && player.y - airPeakY >= HARD_LANDING) hardLanding(player.y - airPeakY);
+      }
+      airPeakY = player.onGround || player.isClimbing ? player.y : Math.min(airPeakY, player.y);
       fallenSprites = fallenSprites.filter(enemy => elapsedTime - enemy.at < ENEMY_FALL[enemy.type]);
       // Update enemies against the unshaken view. Walkers route to the
       // player's deck by ladders and safe drops.
@@ -5627,17 +6586,46 @@
             e.pathRecalcTimer = 0;
           }
         } else {
+          e.decideTimer = (e.decideTimer ?? 0) - dt;
           if (e.pathRecalcTimer <= 0) {
             const region = regionAt(e);
             const climbs = EXPANSION[e.type]?.climbs ?? true;
-            e.navEdge = e.onGround && region !== playerRegion ? nextNavEdge(region, playerRegion, climbs) : null;
-            e.offRoute = region !== playerRegion && !e.navEdge;
+            const primary = e.onGround && region !== playerRegion ? navRoute(region, playerRegion, climbs) : null;
+            e.navEdge = primary?.edge || null;
+            // A flanker takes the other way round when it is not much longer.
+            if (e.flank && primary) {
+              const alt = navRoute(region, playerRegion, climbs, primary.edge);
+              if (alt && alt.depth <= primary.depth + 2) e.navEdge = alt.edge;
+            }
+            // A ranged anchor decides its firing spot (bounded: about once a second).
+            if (isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
+              e.decideTimer = 900 + Math.random() * 400;
+              const spot = firingSpot(e, region);
+              const ex = EXPANSION[e.type];
+              if (region !== playerRegion) {
+                // A clear line from this deck (a catwalk over the player): stay and pressure it.
+                e.goalX = spot?.los ? spot.x : null;
+                if (spot?.los) e.navEdge = null;
+              } else if (ex?.pressure && e.laneBlockedFor > ex.pressure && !spot?.los) {
+                // Police with every lane blocked push in.
+                e.goalX = clamp(player.x + (e.x < player.x ? -ex.pushRange : ex.pushRange), region.x0, region.x1 - e.width);
+              } else e.goalX = spot?.los ? spot.x : null;   // no fair spot: the usual lane approach
+            }
+            if (e.goalX != null && region !== playerRegion && e.navEdge) e.goalX = null;
+            e.offRoute = region !== playerRegion && !e.navEdge && e.goalX == null;
             if (e.navEdge) {
               const goal = e.navEdge.kind === 'drop' ? e.navEdge.x + e.navEdge.dir * 30 : e.navEdge.x;
               e.dir = goal > e.x + e.width / 2 ? 1 : -1;
             } else if (e.type === 'zombie') {
               e.dir = dx < 0 ? -1 : 1;
+            } else if (e.goalX != null) {
+              // Walk to the chosen firing spot, then hold it facing the player.
+              const off = e.goalX - e.x;
+              e.holdPos = Math.abs(off) <= 8;
+              e.holdsLane = e.holdPos && Boolean(RANGED[e.type]);
+              e.dir = e.holdPos ? (dx < 0 ? -1 : 1) : Math.sign(off);
             } else {
+              e.holdPos = false;
               const ex = EXPANSION[e.type];
               // Police push in once their lane has been blocked for a while.
               const prefer = ex?.pressure && e.laneBlockedFor > ex.pressure ? ex.pushRange : e.preferredRange;
@@ -5652,8 +6640,8 @@
             }
             e.pathRecalcTimer = 180 + Math.random() * 180;
           }
-          if (e.navEdge) e.holdsLane = false;
-          if (!e.navEdge && !e.holdsLane && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
+          if (e.navEdge) { e.holdsLane = false; e.holdPos = false; }
+          if (!e.navEdge && !e.holdsLane && !e.holdPos && e.goalX == null && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
             e.dir *= -1;
             e.changeDirTimer = 1000 + Math.random() * 1000;
           }
@@ -5667,7 +6655,7 @@
               if (!supported) e.moveVx = 0;
             }
             e.x += e.moveVx;
-          } else if (!braced && !closeWindup) {
+          } else if (!braced && !closeWindup && !e.holdPos) {
             const ladderEdge = e.navEdge?.kind === 'ladder' ? e.navEdge : null;
             if (ladderEdge) {
               const offset = ladderEdge.x - (e.x + e.width / 2);
@@ -5754,7 +6742,8 @@
             enemyBullets.push({
               x: e.x + (e.targetDir < 0 ? -8 : e.width), y: e.y + e.height / 2 - 2,
               vx: e.targetDir * ranged.speed, vy: 0, width: 8, height: 4,
-              damage: Math.max(1, Math.round(total / (ranged.volley || 1))), kind: e.type
+              damage: Math.max(1, Math.round(total / (ranged.volley || 1))), kind: e.type, source: e.type,
+              origin: { x: e.x + e.width / 2, y: e.y + e.height / 2 }
             });
             playEnemyCue(e, 'Attack');
             e.attackTimer = 140;
@@ -5797,7 +6786,8 @@
             }
           } else {
             e.shootTimer = Math.max(0, e.shootTimer - dt);
-            if (!e.shootTimer && !e.spawnGrace && !(e.repositionTimer > 0) && visible && e.onGround && laneOpen() && threatFree()) {
+            if (!e.shootTimer && !e.spawnGrace && !(e.repositionTimer > 0) && visible && e.onGround && laneOpen() && threatFree() && attackWindowOpen(e)) {
+              markAttack(e);
               e.targetDir = dx < 0 ? -1 : 1;
               e.queuedShot = true;
               e.windupTimer = ranged.windup;
@@ -5823,7 +6813,8 @@
               }
             }
           } else if (!e.attackTimer && !e.contactDamageTimer && !e.spawnGrace && !(e.recoverTimer > 0) && !(e.retreatTimer > 0) &&
-                     visible && inReach() && threatFree()) {
+                     visible && inReach() && threatFree() && attackWindowOpen(e)) {
+            markAttack(e);
             e.targetDir = dx < 0 ? -1 : 1;
             e.windupTimer = closeAttack.windup;
             threatCount++;
@@ -5854,7 +6845,8 @@
       updateGrenades(dt);
       advanceProjectiles(enemyBullets, [player], (b, hit) => {
         spawnHitSparks(hit.x, hit.y, 'enemy');
-        if (hit.target === player) damagePlayer(b.damage);
+        // A shot's side is where it was travelling from (its muzzle when known).
+        if (hit.target === player) damagePlayer(b.damage, attackSource(b.source || b.kind, b.kind === 'police' ? 'special' : 'shot', b.origin?.x ?? (b.vx ? hit.x - Math.sign(b.vx) * 40 : null)));
         // A Breach Pulse breaking on cover or a wall plays one impact cue.
         else if (b.kind === 'police') playCueAt(hit.x, hit.y, 'robotAttack', 'Impact');
       });
@@ -5894,7 +6886,7 @@
           // Expansion enemies only hurt through their specials.
           if (!EXPANSION[e.type] && !e.spawnGrace && e.contactDamageTimer <= 0 && (!closeAttack || inStrike)) {
             const baseDamage = e.type === 'zombie' ? 5 : (e.type === 'ghost' ? 4 : (e.type === 'robot' ? 6 : 5));
-            if (damagePlayer(baseDamage)) {
+            if (damagePlayer(baseDamage, attackSource(e.type, closeAttack ? 'melee' : 'contact', e.x + e.width / 2))) {
               const push = e.type === 'robot' ? 12 : 9;
               const pushedFrom = player.x;
               player.x = Math.max(0, Math.min(worldWidth - player.width, player.x + (player.x < e.x ? -push : push)));
@@ -5913,18 +6905,22 @@
           p.y = Math.min(p.restY, p.y + p.vy);
         }
         if (rectIntersect(p, player)) {
+          if (p.cache) cacheLog.push({ room: p.cache, type: p.type, ammoType: p.ammoType, t: Math.round(elapsedTime) });
+          // The actual gain goes to the HUD, beside the readout it changes.
           if (p.type === 'gold') {
             player.gold += p.value;
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value} GOLD`, '#ffd700');
+            addGain('gold', p.value);
           } else if (p.type === 'ammo') {
             const key = p.ammoType;
             player.reserveAmmo[key] += p.value;
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value} ${key.toUpperCase()}`, '#77ddff');
+            addGain('ammo', p.value, key);
           } else if (p.type === 'health') {
             // Health packs restore a small amount of HP but cannot exceed the maximum
+            const before = player.health;
             player.health = Math.min(player.health + (p.value || 5), 100);
-            addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value || 5} HP`, '#8dff8d');
+            addGain('health', Math.round(player.health - before));
           }
+          playFoley(p.type === 'gold' ? 'pickupGold' : p.type === 'health' ? 'pickupHealth' : 'pickupAmmo');
           screenShakeTimer = Math.max(screenShakeTimer, 30);
           screenShakeStrength = Math.max(screenShakeStrength, 1.4);
           pickups.splice(i,1);
@@ -5936,7 +6932,7 @@
         f.life -= dt;
         if (f.life <= 0) shotFlashes.splice(i, 1);
       }
-      for (const list of [beams, slashes]) {
+      for (const list of [beams, slashes, airJumpFx]) {
         for (let i = list.length - 1; i >= 0; i--) {
           list[i].life -= dt;
           if (list[i].life <= 0) list.splice(i, 1);
@@ -6395,34 +7391,335 @@
       }
     }
 
-    // Foreground struts and pipes in front of the actors. Where one covers
-    // the player it fades, so the player's silhouette always reads.
-    function drawForeground(view) {
-      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+    // ---- Room decor (missions.js `decor`): authored set dressing in depth
+    // layers, the same on every retry. Entries:
+    //   [layer, sprite, x, y, h, opts?]   a set piece; x is its left edge, y
+    //                                     its base (opts.hang: its top), h its height;
+    //                                     the width follows the art unless opts.w
+    //                                     (opts.tile repeats it along w)
+    //   ['glow', x, y, r, colour, opts?]  a soft light pool (opts.flicker, opts.pulse ms)
+    //   ['trace', [[x, y], ...], opts?]   a power run: a dark conduit with a slow
+    //                                     pulse travelling toward its last point
+    //   ['wet', x, y0, y1, w]             condensation sheen down a bulkhead
+    //   ['cue', x, y, opts]               a route cue lamp: a small steady lamp by a way
+    //                                     on, unlit until it is usable (see cueLit)
+    // Route cues (a 'cue' lamp, or a trace with a state option) follow the
+    // story, so each confusing transition gets one clear pointer to the next
+    // action and nothing more:
+    //   open: connector  lit once that way on is usable (its story door open,
+    //                    its encounter lock released for this step)
+    //   step: id         lit from that step on
+    //   lead: anchor     a trace whose pulse runs toward its end (the anchor)
+    //                    until the anchor is done; then it holds steady, powered
+    //   powered: anchor  a trace that stays dark until the anchor is done, then
+    //                    carries its pulse toward its end
+    //   quiet            an optional route: smaller and dimmer, found by looking
+    // Layers, back to front:
+    //   far, mid, near  parallax set pieces behind the room (rates 0.25,
+    //                   0.55, 0.8 unless opts.p), clipped to the room's span;
+    //                   far defaults to the 'haze' tone, near to 'shade'
+    //   back            on the back wall, 'dim' by default: never brighter than the lane
+    //   lit             a landmark at full brightness behind the actors (a console, a gate)
+    //   front           in front of the actors; fades while it covers the
+    //                   player or a live enemy
+    // opts: tone ('lit'|'dim'|'shade'|'haze'), alpha, flip, p.
+    const DECOR_RATE = { far: 0.25, mid: 0.55, near: 0.8 };
+    const DECOR_TONE = { far: 'haze', mid: 'dim', near: 'shade', back: 'dim', lit: 'lit', front: 'shade' };
+    function decorSource(name) {
+      const [setKey, sprite] = name.split(':');
+      if (setKey === 'kit') {
+        const env = STAGES[stageIndex].env;
+        const art = env && envArt[env];
+        const rect = art?.objects && art.rects[sprite];
+        return rect ? { image: art.objects, rect, cache: (art.tones ||= {}) } : null;
+      }
+      const set = artSets[SET_ALIAS[setKey]];
+      const rect = set?.rects[sprite];
+      return rect ? { image: set.image, rect, cache: set.tones } : null;
+    }
+    // The drawn box of a piece, with its parallax offset for this view.
+    function decorBox(d, view) {
+      const [layer, name, x, y, h, opts = {}] = d;
+      const src = decorSource(name);
+      if (!src) return null;
+      const w = opts.w ?? h * src.rect[2] / src.rect[3];
+      let dx = x, dy = opts.hang ? y : y - h;
+      const p = opts.p ?? DECOR_RATE[layer];
+      if (p !== undefined) {
+        // At p, a piece sits at its authored spot with the view centred on it.
+        const cx = view.x + viewWidth / 2, cy = view.y + viewHeight / 2;
+        dx += (cx - (x + w / 2)) * (1 - p);
+        dy += (cy - (y - h / 2)) * (1 - p) * 0.3;
+      }
+      return { src, x: dx, y: dy, w, h, opts, layer };
+    }
+    function drawDecorPiece(b, alpha = 1) {
+      const tone = b.opts.tone || DECOR_TONE[b.layer];
+      const toned = toneImage(b.src.image, b.src.cache, tone, STAGE_HAZE[STAGES[stageIndex].id], b.src.rect);
+      const image = toned || b.src.image;
+      const [sx, sy, sw, sh] = toned ? [0, 0, b.src.rect[2], b.src.rect[3]] : b.src.rect;
+      ctx.globalAlpha = alpha * (b.opts.alpha ?? 1);
+      const tileW = b.opts.tile ? b.h * sw / sh : b.w;
+      for (let tx = b.x, i = 0; tx < b.x + b.w - 0.5; tx += tileW, i++) {
+        const span = Math.min(tileW, b.x + b.w - tx);
+        const flip = Boolean(b.opts.flip) !== (b.opts.tile && i % 2 === 1);
+        ctx.save();
+        ctx.translate(flip ? tx + span : tx, b.y);
+        if (flip) ctx.scale(-1, 1);
+        ctx.drawImage(image, sx, sy, sw * span / tileW, sh, 0, 0, span + 0.5, b.h);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Parallax pieces, behind the rooms' back walls (they show in open rooms
+    // and through glass). Each stays inside its own room's span.
+    function drawDecorDepth(view) {
       for (const room of layout.rooms) {
-        for (const [fx, fy, fw, fh, sprite] of room.foreground || []) {
+        if (!room.decor) continue;
+        let clipped = false;
+        for (const d of room.decor) {
+          if (!(d[0] in DECOR_RATE)) continue;
+          const b = decorBox(d, view);
+          if (!b || !onScreen(view, b.x, b.y, b.w, b.h)) continue;
+          if (!clipped) {
+            ctx.save();
+            ctx.beginPath();
+            // Open rooms reach the sky; enclosed ones keep to their walls.
+            const top = room.style === 'open' ? view.y - WORLD_OVERSCAN : room.y0;
+            ctx.rect(room.x0, top, room.x1 - room.x0, room.floor - top + 2);
+            ctx.clip();
+            clipped = true;
+          }
+          drawDecorPiece(b);
+        }
+        if (clipped) ctx.restore();
+      }
+    }
+    // Glow sprites, one per colour (a radial falloff drawn once).
+    const glowCache = {};
+    function glowSprite(color) {
+      if (glowCache[color]) return glowCache[color];
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const x = c.getContext('2d');
+      const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, color);
+      g.addColorStop(0.35, color.replace(/[\d.]+\)$/, m => `${parseFloat(m) * 0.45})`));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = g;
+      x.fillRect(0, 0, 64, 64);
+      return (glowCache[color] = c);
+    }
+    function drawGlow(x, y, r, color, opts, now, still) {
+      let k = 1;
+      if (!still && opts.flicker) k = 0.82 + 0.18 * Math.sin(now / 97 + x) * Math.sin(now / 263 + y);
+      if (!still && opts.pulse) k *= 0.7 + 0.3 * Math.sin(now / opts.pulse * Math.PI * 2 + x * 0.01);
+      ctx.globalAlpha = k * (opts.alpha ?? 1);
+      ctx.drawImage(glowSprite(color), x - r, y - r, r * 2, r * 2);
+    }
+    const traceBoxes = new WeakMap();
+    function traceBox(points) {
+      if (!traceBoxes.has(points)) {
+        const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+        traceBoxes.set(points, { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+      }
+      return traceBoxes.get(points);
+    }
+    // A power run: a dark conduit along its points, a lighter seam, and one
+    // slow pulse heading for the end (still under reduced motion: evenly
+    // spaced lit taps instead).
+    function drawTrace(points, opts, now, still) {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = opts.color || '#1a2229';
+      ctx.lineWidth = opts.width || 4;
+      ctx.beginPath();
+      points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(150,180,170,0.22)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const lengths = points.slice(1).map(([x, y], i) => Math.hypot(x - points[i][0], y - points[i][1]));
+      const total = lengths.reduce((a, b) => a + b, 0);
+      const at = s => { for (let i = 0; i < lengths.length; i++) { if (s <= lengths[i]) { const f = s / lengths[i]; return [points[i][0] + (points[i + 1][0] - points[i][0]) * f, points[i][1] + (points[i + 1][1] - points[i][1]) * f]; } s -= lengths[i]; } return points.at(-1); };
+      const lamp = opts.lamp || 'rgba(140,240,190,0.9)';
+      ctx.globalCompositeOperation = 'lighter';
+      // Route state: dark until usable or powered; a lead holds steady once its anchor is done.
+      const hasState = opts.open || opts.step || opts.powered || opts.lead;
+      if (hasState && !cueLit(opts)) { ctx.restore(); return; }
+      if (opts.lead && story?.done.has(opts.lead)) still = true;
+      const tap = opts.quiet ? 0.32 : 0.5, pulse = opts.quiet ? 0.5 : 0.85;
+      if (still) {
+        for (let s = 40; s < total; s += 120) { const [x, y] = at(s); drawGlow(x, y, 7, lamp, { alpha: tap }, now, true); }
+      } else {
+        const speed = opts.speed || 0.06;
+        for (let s = (now * speed) % 260; s < total; s += 260) { const [x, y] = at(s); drawGlow(x, y, 10, lamp, { alpha: pulse }, now, true); }
+      }
+      ctx.restore();
+    }
+    // Route cue state (see the record formats above). Outside the campaign
+    // story every cue reads as usable.
+    function connectorOpen(id) {
+      if (!story) return true;
+      if (story.closedDoors.some(d => d.connector === id) || story.locks.some(l => l.id === id)) return false;
+      const conn = layout.connectors?.find(c => c.id === id);
+      const stepId = story.data.steps[story.step]?.id;
+      if (conn?.lock && conn.lock.steps.includes(stepId)) {
+        const ls = encounterState[`lock:${conn.lock.room}:${stepId}`];
+        // In the room whose encounter will seal it, before that encounter has released: not yet.
+        const here = roomAt(player.x + player.width / 2, player.y + player.height)?.id === conn.lock.room;
+        if (here && (!ls || ls.state !== 'done')) return (layout.rooms.find(r => r.id === conn.lock.room)?.encounters || []).every(e => !e.steps.includes(stepId));
+      }
+      return true;
+    }
+    function stepReached(id) {
+      if (!story) return true;
+      const i = story.data.steps.findIndex(st => st.id === id);
+      return i >= 0 && story.step >= i;
+    }
+    function cueLit(opts) {
+      if (opts.open && !connectorOpen(opts.open)) return false;
+      if (opts.step && !stepReached(opts.step)) return false;
+      if (opts.powered && story && !story.done.has(opts.powered)) return false;
+      return true;
+    }
+    // When each cue came on (performance time), for its one brightening.
+    const cueOnAt = new WeakMap();
+    const CUE_AMBER = 'rgba(255,184,92,0.9)';
+    function drawCue(x, y, opts, now, still) {
+      const lit = cueLit(opts);
+      const quiet = Boolean(opts.quiet);
+      if (lit && !cueOnAt.has(opts)) cueOnAt.set(opts, now);
+      if (!lit) cueOnAt.delete(opts);
+      // The housing: a small dark bracket with its lens, so the lamp reads as a fixture, not a pickup.
+      const s = quiet ? 0.8 : 1;
+      ctx.fillStyle = '#151a1f';
+      ctx.fillRect(x - 6 * s, y - 4 * s, 12 * s, 8 * s);
+      ctx.fillStyle = lit ? (opts.color || '#ffcf86') : '#3a2f22';
+      ctx.fillRect(x - 3 * s, y - 2 * s, 6 * s, 4 * s);
+      if (!lit) return;
+      // Steady (never flickering, unlike the set dressing's lamps); one easing up as it comes on.
+      const age = now - cueOnAt.get(opts);
+      const rise = still ? 1 : Math.min(1, age / 600);
+      const flare = still ? 0 : Math.max(0, 1 - Math.abs(age - 450) / 450) * 0.35;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      drawGlow(x, y, (quiet ? 18 : 30) * (1 + flare * 0.4), opts.glow || CUE_AMBER, { alpha: (quiet ? 0.42 : 0.8) * rise + flare }, now, true);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+
+    // Back-wall pieces, landmarks, power runs, sheen and lights: after the
+    // back walls, before the floors, ledges and actors.
+    function drawDecorWall(view) {
+      const now = performance.now();
+      const still = effectsReduced();
+      for (const room of layout.rooms) {
+        if (!room.decor) continue;
+        for (const d of room.decor) {
+          const layer = d[0];
+          if (layer === 'back' || layer === 'lit') {
+            const b = decorBox(d, view);
+            if (b && onScreen(view, b.x, b.y, b.w, b.h)) drawDecorPiece(b);
+          } else if (layer === 'trace') {
+            const box = traceBox(d[1]);
+            if (onScreen(view, box.x, box.y, box.w, box.h, 12)) drawTrace(d[1], d[2] || {}, now, still);
+          } else if (layer === 'cue') {
+            const [, x, y, opts = {}] = d;
+            if (onScreen(view, x - 32, y - 32, 64, 64)) drawCue(x, y, opts, now, still);
+          } else if (layer === 'wet') {
+            const [, x, y0, y1, w] = d;
+            if (!onScreen(view, x, y0, w, y1 - y0)) continue;
+            const g = ctx.createLinearGradient(0, y0, 0, y1);
+            g.addColorStop(0, 'rgba(150,190,220,0)');
+            g.addColorStop(0.5, 'rgba(150,190,220,0.07)');
+            g.addColorStop(1, 'rgba(150,190,220,0.13)');
+            ctx.fillStyle = g;
+            for (let sx = x; sx < x + w; sx += 9) ctx.fillRect(sx + ((sx * 7) % 5), y0 + ((sx * 13) % 23), 1.4, y1 - y0 - ((sx * 13) % 23));
+          }
+        }
+      }
+      // Lights last, added over the wall art.
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const room of layout.rooms) {
+        for (const d of room.decor || []) {
+          if (d[0] !== 'glow') continue;
+          const [, x, y, r, color, opts = {}] = d;
+          if (onScreen(view, x - r, y - r, r * 2, r * 2)) drawGlow(x, y, r, color, opts, now, still);
+        }
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+
+    // Foreground occluders ease toward a see-through alpha while they cover
+    // the player or a live enemy, and back when clear; reduced motion cuts.
+    const occluderFade = new Map();
+    function occluderAlpha(key, covers, full) {
+      const now = performance.now();
+      const dt = Math.min(100, now - (occluderFade.get('__t') ?? now));
+      const target = covers ? 0.28 : full;
+      const prev = occluderFade.get(key) ?? target;
+      const next = effectsReduced() ? target : prev + (target - prev) * (1 - Math.exp(-dt / 90));
+      occluderFade.set(key, next);
+      return next;
+    }
+    function occluderCovers(box) {
+      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+      if (rectIntersect(body, box)) return true;
+      return enemies.some(e => e.health > 0 && rectIntersect({ x: e.x - 4, y: e.y - 4, width: e.width + 8, height: e.height + 8 }, box));
+    }
+
+    // Foreground struts and pipes in front of the actors. Where one covers
+    // the player or a live enemy it fades, so their silhouettes always read.
+    function drawForeground(view) {
+      for (const room of layout.rooms) {
+        for (const d of room.decor || []) {
+          if (d[0] !== 'front') continue;
+          const b = decorBox(d, view);
+          if (!b) {
+            // Art missing: a framing column keeps its place as a plain strut.
+            const [, , x, y, h, o = {}] = d;
+            if (o.strut && onScreen(view, x, o.hang ? y : y - h, o.strut, h)) {
+              const box = { x, y: o.hang ? y : y - h, width: o.strut, height: h };
+              drawStrut(room, box.x, box.y, box.width, box.height, occluderAlpha(d, occluderCovers(box), 0.92));
+            }
+            continue;
+          }
+          if (!onScreen(view, b.x, b.y, b.w, b.h)) continue;
+          const a = occluderAlpha(d, occluderCovers({ x: b.x, y: b.y, width: b.w, height: b.h }), 1);
+          drawDecorPiece(b, a);
+        }
+        for (const entry of room.foreground || []) {
+          const [fx, fy, fw, fh, sprite] = entry;
           if (!onScreen(view, fx, fy, fw, fh)) continue;
-          const covers = rectIntersect(body, { x: fx, y: fy, width: fw, height: fh });
+          const covers = occluderCovers({ x: fx, y: fy, width: fw, height: fh });
           // A named sprite from the stage's objects atlas (hanging vines,
           // cables); without it, a plain strut.
           const env = STAGES[stageIndex].env;
           const src = sprite && env && envArt[env]?.objects ? envSource(env, { sprite, box: [0, 0, envArt[env].rects[sprite]?.[2] || 1, envArt[env].rects[sprite]?.[3] || 1] }) : null;
           if (src) {
-            ctx.globalAlpha = covers ? 0.3 : 0.95;
+            ctx.globalAlpha = occluderAlpha(entry, covers, 0.95);
             drawEnvImage(src, fx, fy, fw, fh, false);
             ctx.globalAlpha = 1;
             continue;
           }
-          ctx.globalAlpha = covers ? 0.28 : 0.92;
-          ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
-          ctx.fillRect(fx, fy, fw, fh);
-          ctx.fillStyle = 'rgba(150,180,205,0.22)';
-          ctx.fillRect(fx, fy, 1.2, fh);
-          ctx.fillStyle = 'rgba(0,0,0,0.35)';
-          ctx.fillRect(fx + fw - 2, fy, 2, fh);
-          ctx.globalAlpha = 1;
+          drawStrut(room, fx, fy, fw, fh, occluderAlpha(entry, covers, 0.92));
         }
       }
+      occluderFade.set('__t', performance.now());
+    }
+    // A plain foreground strut (no art): the room's material, lit edge left.
+    function drawStrut(room, fx, fy, fw, fh, alpha) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.fillStyle = 'rgba(150,180,205,0.22)';
+      ctx.fillRect(fx, fy, 1.2, fh);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(fx + fw - 2, fy, 2, fh);
+      ctx.globalAlpha = 1;
     }
 
     // The stage exit: a lit gate at the right end of the final upper deck.
@@ -6667,47 +7964,26 @@
       // world. The HUD and overlays below are drawn after it is removed.
       ctx.save();
       ctx.setTransform(zoom, 0, 0, zoom, offset.x - view.x * zoom, offset.y - view.y * zoom);
-      if (layout.authored) drawInteriors(view);
+      if (layout.authored) { drawDecorDepth(view); drawInteriors(view); drawDecorWall(view); }
       drawTerrain(view);
       drawStory(view);
-      // Draw pickups
+      drawQuotaHint(view);
+      // Draw pickups: each type on its own plate silhouette, so they tell
+      // apart without colour at phone size: ammo an upright capsule, health
+      // a bold cross, gold a round coin. On small screens the plate grows to
+      // stay at least PICKUP_MIN_CSS tall (the pickup's box is unchanged).
+      // Reduced effects: no bob or pulse.
+      const still = reduced;
+      const fieldScale = (() => { const f = canvas.getBoundingClientRect(); return f.width ? f.width / width : 1; })();
+      const minWorld = PICKUP_MIN_CSS / Math.max(0.01, fieldScale * zoom);
       pickups.forEach(p => {
         if (!onScreen(view, p.x, p.y, p.width, p.height, 24)) return;
         const wave = (elapsedTime * 0.006) + p.x * 0.02;
-        const bob = Math.sin(wave) * 2.4;
-        const pulse = 1 + Math.sin(wave * 0.8) * 0.12;
-        const drawW = p.width * pulse;
-        const drawH = p.height * pulse;
-        const px = p.x - (drawW - p.width) / 2;
-        const py = p.y + bob - (drawH - p.height) / 2;
-        const icon = p.type === 'ammo' ? p.ammoType : p.type;
-        const frame = clipFrame('pickups', icon);
-        const iconScale = frame ? Math.max(drawW, drawH) * 1.18 / Math.max(frame[2], frame[3]) : 1;
-        if (p.type === 'health') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(px, py, drawW, drawH);
-          ctx.strokeStyle = '#8eff95';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(px - 1, py - 1, drawW + 2, drawH + 2);
-          ctx.fillStyle = '#ff4444';
-          ctx.fillRect(px + drawW * 0.2, py + drawH * 0.45, drawW * 0.6, drawH * 0.1);
-          ctx.fillRect(px + drawW * 0.45, py + drawH * 0.2, drawW * 0.1, drawH * 0.6);
-        } else if (!drawSprite('pickups', frame, px + drawW / 2, py + drawH / 2, 1, iconScale) &&
-                   !drawLegacy(LEGACY[icon], px, py, drawW, drawH)) {
-          ctx.fillStyle = p.type === 'gold' ? '#ffd700' : '#55ddff';
-          ctx.fillRect(px, py, drawW, drawH);
-        }
-        ctx.globalAlpha = 0.2;
-        ctx.fillStyle = p.type === 'gold' ? '#ffd700' : (p.type === 'health' ? '#88ff88' : '#55ddff');
-        ctx.beginPath();
-        ctx.ellipse(px + drawW / 2, py + drawH / 2, drawW * 1.2, drawH * 1.05, 0, 0, Math.PI * 2);
-        ctx.fill();
-        if (p.type === 'ammo') {
-          ctx.globalAlpha = 0.35;
-          ctx.fillStyle = AMMO_COLOR[p.ammoType] || AMMO_COLOR.rifle;
-          ctx.fillRect(px - 1, py + drawH + 1, drawW + 2, 1.5);
-        }
-        ctx.globalAlpha = 1;
+        const bob = still ? 0 : Math.sin(wave) * 2.4;
+        const pulse = still ? 1 : 1 + Math.sin(wave * 0.8) * 0.06;
+        const size = Math.max(p.height, minWorld) * pulse;
+        const cx = p.x + p.width / 2, cy = p.y + p.height / 2 + bob - (size - p.height) / 2;
+        drawPickup(p, cx, cy, size);
       });
 
 
@@ -6828,10 +8104,24 @@
         ctx.fillStyle = '#fff0ce';
         ctx.fillRect(b.x + (b.vx > 0 ? b.width - 3 : 0), b.y + 1, 3, 2);
       });
-      // Draw player
+      // Draw player (a staged scene's actor stands in for it).
       const ppx = player.x;
       const { frame, kick } = playerSprite();
-      if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {
+      // The air jump's thruster ring: two short cyan arcs that open under the feet.
+      for (const fx of airJumpFx) {
+        const k = 1 - fx.life / fx.maxLife;
+        ctx.save();
+        ctx.globalAlpha = (1 - k) * 0.85;
+        ctx.strokeStyle = '#8adddf';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(fx.x, fx.y + 2 + k * 6, 8 + k * 14, 2.5 + k * 3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (ambient.length) drawAmbientActors();
+      if (scene?.stage) drawStageActors();
+      else if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {
         const frames = !player.onGround ? LEGACY.playerJump
           : Math.abs(player.vx) > 0.1 ? LEGACY.playerRun : LEGACY.playerIdle;
         const tile = frames[Math.floor(player.animTime / 110) % frames.length];
@@ -6840,6 +8130,9 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
+      // In play, a line the Commando speaks is marked over the player (a
+      // present speaker); remote speakers stay in the comms panel only.
+      if (gameState === 'play' && story?.caption && story.caption.line.speaker === 'commando' && !captionBox.hidden) drawSpeakerChevron(ppx + player.width / 2, player.y - 6);
       if (layout.authored) drawForeground(view);
       ctx.restore();
 
@@ -6860,10 +8153,161 @@
         ctx.fillStyle = `rgba(255,45,40,${alpha})`;
         ctx.fillRect(0, 0, width, height);
       }
+      if (gameState === 'play') drawHitMarks(reduced);
       if (gameState === 'play') {
         renderHud();
         drawStageBanner();
       } else hideHud();
+    }
+
+    // Hit markers, in canvas space. They sit at the top of the band every
+    // layout keeps clear (below the HUD, objective and status lanes and the
+    // comms panel; above the touch controls, whose landscape Shop and Reload
+    // buttons reach up to y 243), at the screen edge on the damage's side, or
+    // centred for an unknown direction. Each is a chevron and the word HIT
+    // on a dark plate, so it reads without colour or sound; at least 30 CSS
+    // px tall on any screen. Reduced effects: no slide, a plain cut.
+    const HIT_BAND = { top: 182, bottom: 243 };
+    function hitMarkRects() {
+      const field = canvas.getBoundingClientRect();
+      const scale = field.width ? field.width / width : 1;
+      const size = Math.max(44, 30 / scale);
+      const y = HIT_BAND.top;
+      const w = size * 2.3;
+      return { size, '-1': { x: 8, y, w, h: size }, '1': { x: width - 8 - w, y, w, h: size }, '0': { x: width / 2 - w / 2, y, w, h: size } };
+    }
+    function drawHitMarks(reduced) {
+      let rects = null;
+      for (const side of ['-1', '0', '1']) {
+        const m = hitMarks[side];
+        if (!m) continue;
+        const age = elapsedTime - m.at;
+        if (age >= HIT_MARK_MS || age < 0) { hitMarks[side] = null; continue; }
+        rects ||= hitMarkRects();
+        const r = rects[side];
+        const k = age / HIT_MARK_MS;
+        const alpha = reduced ? 1 : (k < 0.5 ? 1 : 1 - (k - 0.5) / 0.5);
+        const slide = reduced ? 0 : (side === '0' ? 0 : Number(side) * k * 6);
+        const s = rects.size;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(r.x + slide, r.y);
+        // Plate.
+        ctx.fillStyle = 'rgba(8,12,18,0.82)';
+        ctx.strokeStyle = 'rgba(255,214,170,0.9)';
+        ctx.lineWidth = Math.max(1.5, s * 0.05);
+        ctx.beginPath();
+        ctx.roundRect ? ctx.roundRect(0, 0, r.w, r.h, s * 0.18) : ctx.rect(0, 0, r.w, r.h);
+        ctx.fill();
+        ctx.stroke();
+        // Chevron toward the source: "<" on the left, ">" on the right, a diamond when unknown.
+        ctx.fillStyle = '#fff1d6';
+        ctx.strokeStyle = '#ff6a4d';
+        ctx.lineWidth = Math.max(1, s * 0.04);
+        const cy = r.h / 2, a = s * 0.34;
+        ctx.beginPath();
+        if (side === '-1') { const x = s * 0.18; ctx.moveTo(x, cy); ctx.lineTo(x + a, cy - a); ctx.lineTo(x + a, cy - a * 0.45); ctx.lineTo(x + a * 0.55, cy); ctx.lineTo(x + a, cy + a * 0.45); ctx.lineTo(x + a, cy + a); }
+        else if (side === '1') { const x = r.w - s * 0.18; ctx.moveTo(x, cy); ctx.lineTo(x - a, cy - a); ctx.lineTo(x - a, cy - a * 0.45); ctx.lineTo(x - a * 0.55, cy); ctx.lineTo(x - a, cy + a * 0.45); ctx.lineTo(x - a, cy + a); }
+        else { const x = s * 0.18 + a * 0.5; ctx.moveTo(x, cy - a * 0.7); ctx.lineTo(x + a * 0.7, cy); ctx.lineTo(x, cy + a * 0.7); ctx.lineTo(x - a * 0.7, cy); }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // The word, with a count when hits stack on one side.
+        ctx.font = font(700, Math.round(s * 0.36), 'display');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fff1d6';
+        const tx = side === '-1' ? r.w * 0.64 : side === '1' ? r.w * 0.36 : r.w * 0.62;
+        ctx.fillText(m.count > 1 ? `HIT ×${m.count}` : 'HIT', tx, cy + s * 0.02);
+        ctx.restore();
+      }
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+    }
+
+    const PICKUP_MIN_CSS = 18;
+    const PICKUP_TINT = { gold: '#ffd700', health: '#8dff8d' };
+    function drawPickup(p, cx, cy, s) {
+      const tint = p.type === 'ammo' ? (AMMO_COLOR[p.ammoType] || AMMO_COLOR.rifle) : PICKUP_TINT[p.type];
+      ctx.save();
+      // The plate's silhouette: a tinted outer rim (it follows the shape, so
+      // a capsule never reads as a round blob), a dark inner rim, the fill.
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (p.type === 'health') {
+        const a = s * 0.5, b = s * 0.19;
+        ctx.moveTo(cx - b, cy - a); ctx.lineTo(cx + b, cy - a); ctx.lineTo(cx + b, cy - b); ctx.lineTo(cx + a, cy - b); ctx.lineTo(cx + a, cy + b); ctx.lineTo(cx + b, cy + b);
+        ctx.lineTo(cx + b, cy + a); ctx.lineTo(cx - b, cy + a); ctx.lineTo(cx - b, cy + b); ctx.lineTo(cx - a, cy + b); ctx.lineTo(cx - a, cy - b); ctx.lineTo(cx - b, cy - b);
+        ctx.closePath();
+        ctx.fillStyle = '#f4fff4';
+      } else if (p.type === 'gold') {
+        ctx.arc(cx, cy, s * 0.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#3a2c10';
+      } else {
+        const w = s * 0.62, h = s * 1.08, r = w / 2;
+        ctx.roundRect ? ctx.roundRect(cx - w / 2, cy - h / 2, w, h, r) : ctx.rect(cx - w / 2, cy - h / 2, w, h);
+        ctx.fillStyle = '#152230';
+      }
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = Math.max(2, s * 0.2);
+      ctx.strokeStyle = tint;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = Math.max(1, s * 0.08);
+      ctx.strokeStyle = 'rgba(6,9,14,0.95)';
+      ctx.stroke();
+      ctx.fill();
+      // Inside: the type's icon (or its mark).
+      if (p.type === 'health') {
+        ctx.fillStyle = '#e8413a';
+        const a = s * 0.33, b = s * 0.09;
+        ctx.fillRect(cx - a, cy - b, a * 2, b * 2);
+        ctx.fillRect(cx - b, cy - a, b * 2, a * 2);
+      } else {
+        const icon = p.type === 'ammo' ? p.ammoType : 'gold';
+        const frame = clipFrame('pickups', icon);
+        const fit = p.type === 'gold' ? s * 0.74 : s * 0.86;
+        const scale = frame ? fit / Math.max(frame[2], frame[3]) : 1;
+        if (!drawSprite('pickups', frame, cx, cy, 1, scale) && !drawLegacy(LEGACY[icon], cx - s * 0.3, cy - s * 0.3, s * 0.6, s * 0.6)) {
+          ctx.fillStyle = tint;
+          if (p.type === 'gold') { ctx.beginPath(); ctx.arc(cx, cy, s * 0.32, 0, Math.PI * 2); ctx.fill(); }
+          else ctx.fillRect(cx - s * 0.12, cy - s * 0.34, s * 0.24, s * 0.68);
+        }
+        if (p.type === 'ammo') {
+          // The ammo type's colour band at the capsule's foot.
+          ctx.fillStyle = tint;
+          ctx.fillRect(cx - s * 0.2, cy + s * 0.4, s * 0.4, Math.max(1, s * 0.06));
+        }
+      }
+      ctx.restore();
+    }
+
+    // Pickup gains, shown in the HUD next to the readout they change
+    // ("RIFLE +10" in the ammo row, "+15" for HP, "GOLD +12" in the status
+    // row) for HUD_GAIN_MS. A repeat of the same gain inside that window
+    // adds up and restarts it, so a spray of drops reads as one number.
+    const HUD_GAIN_MS = 1600;
+    const hudGains = { health: null, gold: null, ammo: null };
+    const gainLog = [];
+    function addGain(kind, amount, key = null) {
+      if (!(amount > 0)) return;
+      const cur = hudGains[kind];
+      const fresh = !cur || elapsedTime - cur.at > HUD_GAIN_MS || (kind === 'ammo' && cur.key !== key);
+      hudGains[kind] = fresh ? { amount, key, at: elapsedTime, n: 1 } : { ...cur, amount: cur.amount + amount, at: elapsedTime, n: cur.n + 1 };
+      gainLog.push({ kind, key, amount, total: hudGains[kind].amount, t: Math.round(elapsedTime) });
+      if (gainLog.length > 100) gainLog.shift();
+      // The same words for assistive tech, once the run of drops settles.
+      clearTimeout(addGain.timer);
+      addGain.timer = setTimeout(() => {
+        const live = document.getElementById('hud-live');
+        const parts = Object.entries(hudGains).filter(([, g]) => g && elapsedTime - g.at <= HUD_GAIN_MS).map(([k, g]) => gainText(k, g));
+        if (live && parts.length) live.textContent = parts.join(', ') + '.';
+      }, 400);
+    }
+    const gainText = (kind, g) => kind === 'health' ? `Health +${g.amount}` : kind === 'gold' ? `Gold +${g.amount}` : `${WEAPONS[g.key]?.name || g.key} +${g.amount}`;
+    function activeGain(kind) {
+      const g = hudGains[kind];
+      return g && elapsedTime - g.at <= HUD_GAIN_MS && elapsedTime >= g.at ? g : null;
     }
 
     // A short title card when a stage begins.
@@ -7072,8 +8516,10 @@
       c.fillStyle = hpColor;
       const hpW = fillData(c, m.health, 27, 22);
       c.font = font(600, HUD_TYPE.label, 'display');
-      c.fillStyle = HUD.muted;
-      c.fillText('HP', 30 + hpW, 22);
+      // A health gain takes the HP label's place for a moment: "+15".
+      const hpGain = activeGain('health');
+      c.fillStyle = hpGain ? '#8dff8d' : HUD.muted;
+      c.fillText(hpGain ? `+${hpGain.amount}` : 'HP', 30 + hpW, 22);
       const segs = 10, segGap = 1.6, barX = 10, barW = 64, segW = (barW - segGap * (segs - 1)) / segs;
       for (let i = 0; i < segs; i++) {
         const f = Math.max(0, Math.min(1, m.health / 10 - i));
@@ -7117,6 +8563,16 @@
         c.fillStyle = HUD.track; c.fillRect(bx, 31, bw, 6);
         c.fillStyle = HUD.cyan; c.fillRect(bx, 31, bw * m.progress, 6);
         c.fillStyle = HUD.text; c.fillRect(bx + bw * m.progress - 1, 29, 2, 10);
+      } else if (activeGain('ammo')) {
+        // An ammo gain takes the magazine row for a moment: "RIFLE +10".
+        const g = activeGain('ammo');
+        c.fillStyle = 'rgba(119,221,255,0.14)';
+        hudRoundRect(c, wx + 7, 25, 144, 16, 3); c.fill();
+        c.font = font(700, 13, 'display');
+        if ('letterSpacing' in c) c.letterSpacing = '0.6px';
+        c.fillStyle = AMMO_COLOR[g.key] || HUD.cyan;
+        c.fillText(`${(WEAPONS[g.key]?.name || g.key).toUpperCase()} +${g.amount}`, wx + 12, 38);
+        if ('letterSpacing' in c) c.letterSpacing = '0px';
       } else {
         drawMagazine(c, m, wx + 9, 26, 140, 14);
       }
@@ -7144,8 +8600,10 @@
       const sx = 328;
       c.font = font(700, HUD_TYPE.stage, 'display');
       if ('letterSpacing' in c) c.letterSpacing = '0.8px';
-      c.fillStyle = HUD.cyan;
-      c.fillText(m.stage, sx + 9, 18);
+      // A gold gain takes the stage label for a moment: "GOLD +12".
+      const goldGain = activeGain('gold');
+      c.fillStyle = goldGain ? HUD.gold : HUD.cyan;
+      c.fillText(goldGain ? `GOLD +${goldGain.amount}` : m.stage, sx + 9, 18);
       if ('letterSpacing' in c) c.letterSpacing = '0px';
       // Credit chip: a small hexagon.
       const hx = sx + 14, hy = 34.5, hr = 5.5;
@@ -7347,12 +8805,37 @@
       addMenuRow(actions, 'Quickplay', STAGES.length + 1, true).classList.add('action-quickplay');
       // FIREFIGHT: wave survival on a seeded arena, open once a destination's campaign stage is cleared.
       addMenuRow(actions, 'FIREFIGHT', STAGES.length + 2, true).classList.add('action-firefight');
-      addMenuRow(actions, 'Back', STAGES.length + 3, false).classList.add('action-back');
+      const back = addMenuRow(element('div'), 'Back', STAGES.length + 3, false);
+      back.classList.add('action-back');
       const notice = element('p', 'map-notice');
       notice.setAttribute('role', 'status');
       side.append(brief, actions, notice);
       body.append(chart, side);
       panel.append(body);
+      // Back stays in view whatever the layout; on a screen too small for
+      // the whole map, the waypoints and the mission details are two tabs.
+      const footer = element('div', 'menu-options map-footer');
+      footer.append(back);
+      panel.append(footer);
+      // Tabbed, the campaign's Continue joins Back in the footer: the
+      // primary action never sits on a later page.
+      const cont = actions.firstElementChild;
+      const mission = { label: 'Mission', host: side, items: [brief, ...actions.children] };
+      const mapTab = { label: 'Map', host: chart, items: [chart] };
+      const artless = chart.classList.contains('no-art');
+      setupViews(panel, { tabs: [mapTab, mission], merge: true, tabsLabel: 'Star map', tabsBefore: body, pagerBefore: footer,
+        onLayout: merged => {
+          if (merged) { actions.prepend(cont); mission.items = [brief, ...actions.children]; }
+          else { footer.prepend(cont); mission.items = [brief, ...actions.children]; }
+          // Too short for a legible chart (labels would be cut at its edges):
+          // the Map tab lists the waypoints as rows, paged like any list.
+          const short = !merged && menuLayer.clientHeight < 400;
+          chart.classList.toggle('as-list', short);
+          if (!artless) chart.classList.toggle('no-art', short);
+          // (Rows hidden by an earlier page come back before the items change.)
+          for (const li of list.children) li.hidden = false;
+          mapTab.items = short ? [...list.children] : [chart];
+        } });
       mapParts = { segments, briefName, briefStatus, briefObjective, briefText, notice };
     }
 
@@ -7426,6 +8909,225 @@
       return row;
     }
 
+    // ---------------------------------------------------------------------
+    // Menu views: nothing in a menu scrolls. A screen declares its views
+    // (tabs) and the items in each; the fitter measures the real space
+    // (after fonts load, on resize and rotation) and shows each view one
+    // page at a time, as many items per page as fit. A `merge` screen shows
+    // every view at once when that fits (the Armory's two columns on a wide
+    // screen) and becomes tabs when it doesn't. Fixed parts (heading, tabs,
+    // page controls, Back) always stay in view. Keyboard selection, taps
+    // and focus move the view to the selected row; tab and page changes are
+    // announced once.
+    let menuView = null;
+    function menuAnnounce(text) {
+      const live = menuLayer.querySelector('.menu-live');
+      if (live) live.textContent = live.textContent === text ? `${text}​` : text;
+    }
+    function setupViews(panel, spec) {
+      const live = element('p', 'visually-hidden menu-live');
+      live.setAttribute('aria-live', 'polite');
+      live.setAttribute('aria-atomic', 'true');
+      menuLayer.append(live);
+      // (Tabs are kept as given, so a layout hook can update their items.)
+      const view = { panel, tabs: spec.tabs.map(t => Object.assign(t, { bounds: [0], page: 0 })), active: 0, merge: Boolean(spec.merge), merged: Boolean(spec.merge), label: spec.label || 'Page', onLayout: spec.onLayout };
+      if (spec.tabs.length > 1) {
+        const bar = element('div', 'menu-tabs');
+        bar.setAttribute('role', 'tablist');
+        bar.setAttribute('aria-label', spec.tabsLabel || 'Sections');
+        view.tabs.forEach((tab, i) => {
+          const b = element('button', 'menu-tab', tab.label);
+          b.type = 'button';
+          b.setAttribute('role', 'tab');
+          b.addEventListener('click', event => { event.stopPropagation(); showTab(i, true, true); });
+          tab.button = b;
+          bar.append(b);
+        });
+        (spec.tabsAt || panel).insertBefore(bar, spec.tabsBefore || null);
+        view.tabBar = bar;
+      }
+      const nav = element('div', 'menu-pager');
+      const prev = element('button', 'system-button pager-prev', '‹ Previous');
+      const next = element('button', 'system-button pager-next', 'Next ›');
+      const where = element('span', 'pager-status');
+      prev.type = next.type = 'button';
+      prev.addEventListener('click', event => { event.stopPropagation(); turnPage(-1, true); });
+      next.addEventListener('click', event => { event.stopPropagation(); turnPage(1, true); });
+      nav.append(prev, where, next);
+      (spec.pagerAt || panel).insertBefore(nav, spec.pagerBefore || null);
+      Object.assign(view, { nav, prev, next, where });
+      menuView = view;
+      renderMenuView();
+    }
+    // A tab's pages: `bounds` holds each page's first item (pages are
+    // measured one by one, so a page of tall sections holds fewer).
+    function viewPages(tab) { return Math.max(1, tab.bounds.length); }
+    function pageOf(tab, j) { let p = 0; while (p + 1 < tab.bounds.length && tab.bounds[p + 1] <= j) p++; return p; }
+    function onPage(tab, j, page = tab.page) { return j >= tab.bounds[page] && j < (tab.bounds[page + 1] ?? tab.items.length); }
+    function renderMenuView() {
+      const v = menuView;
+      if (!v) return;
+      v.panel.classList.toggle('views-merged', v.merged);
+      v.panel.classList.toggle('views-tabbed', !v.merged && v.tabs.length > 1);
+      v.tabs.forEach((tab, i) => {
+        const on = v.merged || i === v.active;
+        tab.host?.toggleAttribute('hidden', !on);
+        tab.items.forEach((el, j) => { el.hidden = !on || (!v.merged && !onPage(tab, j)); });
+        // A group box (a Credits section) shows only while one of its items does.
+        for (const group of new Set(tab.items.map(el => el.parentElement).filter(g => g?.classList.contains('view-group')))) group.hidden = [...group.children].every(c => c.hidden);
+        if (tab.button) { tab.button.setAttribute('aria-selected', String(i === v.active)); tab.button.tabIndex = i === v.active ? 0 : -1; }
+      });
+      if (v.tabBar) v.tabBar.hidden = v.merged;
+      const tab = v.tabs[v.active], pages = v.merged ? 1 : viewPages(tab);
+      // A tab holding the star chart sizes the chart to the room left for it.
+      v.panel.style.removeProperty('--view-room');
+      if (!v.merged && tab.host?.classList.contains('star-map') && !tab.host.classList.contains('as-list')) {
+        const cs = getComputedStyle(menuLayer);
+        const room = menuLayer.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+        const fixed = v.panel.offsetHeight - tab.host.offsetHeight;
+        v.panel.style.setProperty('--view-room', `${Math.max(120, Math.floor(room - fixed - 2))}px`);
+        // Once more, with the chart at its new size.
+        const fixed2 = v.panel.offsetHeight - tab.host.offsetHeight;
+        v.panel.style.setProperty('--view-room', `${Math.max(120, Math.floor(room - fixed2 - 2))}px`);
+      }
+      v.nav.hidden = pages <= 1;
+      v.where.textContent = `${v.label} ${tab.page + 1} of ${pages}`;
+      v.prev.setAttribute('aria-disabled', String(tab.page <= 0));
+      v.next.setAttribute('aria-disabled', String(tab.page >= pages - 1));
+    }
+    // Does the panel fit the menu layer's content box, with nothing spilling?
+    function menuOverflows() {
+      const layer = menuLayer, cs = getComputedStyle(layer);
+      const room = layer.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const panel = layer.querySelector('.menu-panel');
+      if (!panel) return false;
+      return panel.offsetHeight > room + 0.5 || layer.scrollHeight > layer.clientHeight + 0.5 || layer.scrollWidth > layer.clientWidth + 0.5 || panel.scrollWidth > panel.clientWidth + 1;
+    }
+    // Pages for the active tab, greedily: each takes as many items as fit.
+    function paginate(tab) {
+      tab.bounds = [];
+      let start = 0;
+      while (start < tab.items.length) {
+        tab.bounds.push(start);
+        tab.page = tab.bounds.length - 1;
+        let end = start + 1;
+        // Grow the page while the next item still fits.
+        const probe = e => { tab.bounds[tab.page + 1] = e; renderMenuView(); return !menuOverflows(); };
+        while (end < tab.items.length && probe(end + 1)) end++;
+        tab.bounds.length = tab.page + 1;
+        // A heading never ends a page: it moves to the next one with its lines.
+        if (end < tab.items.length && end - start > 1 && /^H[1-6]$/.test(tab.items[end - 1].tagName)) end--;
+        start = end;
+      }
+      if (!tab.bounds.length) tab.bounds = [0];
+    }
+    function fitMenu() {
+      const v = menuView;
+      if (menuLayer.hidden) return;
+      // Re-fitting (a rotation, a page that changed the panel's height)
+      // keeps the item at the top of the current page in view.
+      const keep = v && !v.merged ? v.tabs[v.active].items[v.tabs[v.active].bounds[v.tabs[v.active].page]] : null;
+      // One tier: everything at once if `merge` allows, else the active
+      // view in measured pages. Returns [fits, pages].
+      const tryTier = compact => {
+        menuLayer.classList.toggle('menu-compact', compact);
+        if (!v) return [!menuOverflows(), 1];
+        if (v.merge) {
+          v.merged = true; v.onLayout?.(true); v.tabs.forEach(t => { t.bounds = [0]; t.page = 0; }); renderMenuView();
+          if (!menuOverflows()) return [true, 0];
+          v.merged = false; v.onLayout?.(false);
+        }
+        const tab = v.tabs[v.active];
+        paginate(tab);
+        // Every page must fit on its own.
+        let fits = true;
+        for (let p = 0; p < tab.bounds.length; p++) { tab.page = p; renderMenuView(); if (menuOverflows()) fits = false; }
+        tab.page = 0;
+        return [fits, tab.bounds.length];
+      };
+      // The regular layout unless the compact one needs fewer pages.
+      const [fitsA, pagesA] = tryTier(false);
+      const [fitsB, pagesB] = tryTier(true);
+      if (fitsA && (pagesA <= pagesB || !fitsB)) tryTier(false);
+      if (v && !v.merged) {
+        const tab = v.tabs[v.active], at = keep ? tab.items.indexOf(keep) : -1;
+        tab.page = at >= 0 ? pageOf(tab, at) : Math.min(tab.page, viewPages(tab) - 1);
+        renderMenuView();
+      }
+      menuLayer.scrollTop = 0;
+      menuLayer.scrollLeft = 0;
+      // The selected row is brought into view only when focus is on it (not
+      // on a tab or page control the player is using).
+      if (!document.activeElement?.closest?.('.menu-pager, .menu-tabs')) revealRow(selectedRow(), false);
+      // Focus that a re-fit hid (a rotation) goes to the selected row, else the first visible control.
+      const active = document.activeElement;
+      if (!active || active === document.body || (menuLayer.contains(active) && !isShown(active))) {
+        const row = menuRows[selectedRow()]?.row;
+        if (row && isShown(row) && !row.disabled) row.focus({ preventScroll: true });
+        else menuLayer.querySelector('.menu-panel button:not([hidden])')?.focus({ preventScroll: true });
+      }
+    }
+    function showTab(i, announce = false, focusFirst = false) {
+      const v = menuView;
+      if (!v || i === v.active && !v.merged && !focusFirst) return;
+      v.active = i;
+      if (!v.merged) {
+        const tab = v.tabs[i];
+        paginate(tab);
+        tab.page = 0;
+        renderMenuView();
+      }
+      if (announce) menuAnnounce(`${v.tabs[i].label} tab${v.merged ? '' : viewPages(v.tabs[i]) > 1 ? `, ${v.label.toLowerCase()} 1 of ${viewPages(v.tabs[i])}` : ''}`);
+      if (focusFirst) focusFirstVisible();
+    }
+    function turnPage(step, focus = false) {
+      const v = menuView;
+      if (!v || v.merged) return false;
+      const tab = v.tabs[v.active], pages = viewPages(tab), page = tab.page + step;
+      if (page < 0 || page >= pages) return false;
+      tab.page = page;
+      renderMenuView();
+      uiCue('tick');
+      menuAnnounce(`${v.label} ${page + 1} of ${pages}`);
+      if (focus) {
+        // Focus stays on the button pressed while it still works, else the other one.
+        // The selection is left alone (paging the waypoints never picks one).
+        const btn = step > 0 ? v.next : v.prev;
+        (btn.getAttribute('aria-disabled') === 'true' ? (step > 0 ? v.prev : v.next) : btn).focus({ preventScroll: true });
+      }
+      return true;
+    }
+    const isShown = el => Boolean(el && el.getClientRects().length && !el.closest('[hidden]'));
+    function focusFirstVisible() {
+      const first = menuRows.findIndex(r => r && isShown(r.row) && !r.row.disabled);
+      if (first >= 0) { selectRow(first); syncMenu(); menuRows[first].row.focus({ preventScroll: true }); }
+      else menuView?.tabs[menuView.active].button?.focus({ preventScroll: true });
+    }
+    // Bring the selected row into view: its tab, then its page.
+    function revealRow(index, announce = true) {
+      const v = menuView, row = menuRows[index]?.row;
+      if (!v || !row) return;
+      const ti = v.tabs.findIndex(t => t.items.some(el => el === row || el.contains(row)));
+      if (ti < 0) return;
+      if (ti !== v.active && !v.merged) showTab(ti, announce);
+      else if (v.merged) v.active = ti;
+      const tab = v.tabs[ti];
+      const j = tab.items.findIndex(el => el === row || el.contains(row));
+      const page = v.merged ? 0 : pageOf(tab, j);
+      if (page !== tab.page) { tab.page = page; renderMenuView(); if (announce) menuAnnounce(`${v.label} ${page + 1} of ${viewPages(tab)}`); }
+      else renderMenuView();
+    }
+    // Re-fit whenever the space changes (rotation, resize, fonts).
+    new ResizeObserver(() => { if (!menuLayer.hidden) fitMenu(); }).observe(menuLayer);
+    // And when a panel's own content changes size (late text, icons).
+    let fitting = false;
+    const panelObserver = new ResizeObserver(() => { if (fitting || menuLayer.hidden) return; fitting = true; fitMenu(); requestAnimationFrame(() => { fitting = false; }); });
+    document.fonts?.ready.then(() => { if (!menuLayer.hidden) fitMenu(); });
+    // Nothing in a menu scrolls: wheel and swipe gestures never move it,
+    // and a focus change that tries to is put back.
+    for (const type of ['wheel', 'touchmove']) menuLayer.addEventListener(type, event => { if (event.cancelable) event.preventDefault(); }, { passive: false });
+    menuLayer.addEventListener('scroll', () => { menuLayer.scrollTop = 0; menuLayer.scrollLeft = 0; });
+
     function addBackButton(parent, label, className) {
       const back = element('button', className, label);
       back.type = 'button';
@@ -7435,6 +9137,8 @@
 
     function buildMenu(mode) {
       menuRows = [];
+      menuView = null;
+      menuLayer.classList.remove('menu-compact');
       menuLayer.replaceChildren();
       menuLayer.classList.toggle('title-art', mode === 'start');
       menuLayer.classList.toggle('map-layer', mode === 'map');
@@ -7474,14 +9178,17 @@
         header.append(heading, shopGold);
         panel.append(header);
         const grid = element('div', 'shop-grid');
+        const shopTabs = [];
         for (const [column, title] of ['Weapons', 'Ammunition'].entries()) {
           const group = element('section', 'shop-group');
           group.append(element('h3', '', title));
           const list = element('div', 'menu-options');
+          shopTabs.push({ label: column === 0 ? 'Weapons' : 'Ammo', host: group, items: [], list });
           SHOP_ITEMS.filter(item => (item.type === 'weapon') === (column === 0)).forEach(item => {
             const weapon = WEAPONS[item.key];
             const row = addMenuRow(list, weapon?.name || item.name, SHOP_ITEMS.indexOf(item), true);
             row.classList.add('shop-row');
+            shopTabs[column].items.push(row);
             // Ammo shows its quantity as a chip beside the price.
             if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
@@ -7519,6 +9226,9 @@
         footer.append(shopStatus);
         addBackButton(footer, 'Close shop', 'system-button');
         panel.append(footer);
+        // Weapons and Ammo tabs when both columns don't fit.
+        // (The pager shares the footer row with Close shop.)
+        setupViews(panel, { tabs: shopTabs, merge: true, tabsLabel: 'Armory', tabsBefore: grid, pagerAt: footer, pagerBefore: footer.firstChild });
         return;
       }
 
@@ -7530,26 +9240,25 @@
       }
       if (mode === 'credits') {
         panel.classList.add('credits-panel');
+        // Fixed pages, as many sections as fit; Previous / Next and the arrow keys turn them.
         const roll = element('div', 'credits-roll');
-        // Focusable and labelled, so keyboard and screen-reader users can read it.
-        roll.tabIndex = 0;
         roll.setAttribute('role', 'region');
         roll.setAttribute('aria-label', 'Credits');
+        // Pages break between lines, so a long section can span pages; its
+        // heading never ends a page on its own.
+        const sections = [];
         for (const [title, lines] of CREDITS) {
-          const section = element('section');
+          const section = element('section', 'view-group');
           section.append(element('h3', '', title));
           for (const line of lines) if (line) section.append(element('p', '', line));
           roll.append(section);
-        }
-        // A touch, wheel or drag on the roll holds the auto-scroll.
-        for (const type of ['pointerdown', 'wheel', 'touchstart']) {
-          roll.addEventListener(type, () => { creditsRoll.holdUntil = performance.now() + 3000; }, { passive: true });
+          sections.push(...section.children);
         }
         panel.append(roll);
-        panel.append(element('p', 'menu-hint', effectsReduced() ? 'Scroll or use the arrow keys to read.' : 'The credits scroll on their own; scroll or use the arrow keys to read at your pace.'));
         const options = element('div', 'menu-options');
         addMenuRow(options, creditsFrom === 'complete' ? 'Skip credits' : 'Back', 0, false).classList.add('primary');
         panel.append(options);
+        setupViews(panel, { tabs: [{ label: 'Credits', items: sections }], label: 'Page', pagerBefore: options });
         return;
       }
       const options = element('div', 'menu-options');
@@ -7566,6 +9275,7 @@
         panel.append(element('p', 'gameover-story', ff.result === 'won'
           ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
           : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}. The arena falls quiet without you.`));
+        if (ff.result !== 'won' && fatalHit) panel.append(element('p', 'gameover-summary', `Downed by ${article(fatalHit.label)}.`));
         panel.append(element('p', 'gameover-summary', `Waves cleared ${ff.cleared}/${FF.WAVE_COUNT} · Time ${clockText(ff.time)} · ${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`));
         panel.append(element('p', 'gameover-summary', `Seed ${ff.seed} · Map v${ff.version}${ff.fallback ? ' · standby arena' : ''}`));
         if (best) panel.append(element('p', 'gameover-summary', `${ff.newBest ? 'New best · ' : 'Best · '}${best.bestWaves}/${FF.WAVE_COUNT} waves${best.bestTime !== null ? ` · fastest clear ${clockText(best.bestTime)}` : ''} · campaign progress unchanged`));
@@ -7584,17 +9294,31 @@
         panel.append(element('p', 'gameover-summary', `${summary} · Gold: ${player.gold}`));
         if (data && endKind === 'complete' && data.endCard) panel.append(element('p', 'gameover-card', data.endCard));
       }
-      labels.forEach((label, index) => {
-        const row = addMenuRow(options, label, index, mode === 'settings');
+      // Settings rows go in their tabs' order (Game, Audio, Display).
+      const order = mode === 'settings' ? SETTINGS_ORDER : labels.map((_, i) => i);
+      order.forEach(index => {
+        const row = addMenuRow(options, labels[index], index, mode === 'settings');
         // The first action on the start, pause and results screens is the primary one.
         if (index === 0 && (mode === 'start' || mode === 'menu' || mode === 'gameover')) row.classList.add('primary');
       });
       panel.append(options);
-      if (mode === 'settings') addBackButton(panel, 'Back', 'system-button menu-back');
+      if (mode === 'settings') {
+        addBackButton(panel, 'Back', 'system-button menu-back');
+        const rows = index => menuRows[index].row;
+        setupViews(panel, { tabs: SETTINGS_GROUPS.map(([label, ids]) => ({ label, items: ids.map(rows) })), merge: true, tabsLabel: 'Settings', tabsBefore: options, pagerBefore: panel.querySelector('.menu-back') });
+      } else if (mode === 'gameover') {
+        // A long report pages; the actions stay put.
+        const report = [...panel.querySelectorAll('.gameover-story, .gameover-summary, .gameover-card')];
+        if (report.length) setupViews(panel, { tabs: [{ label: 'Report', items: report }], label: 'Report', pagerBefore: options });
+      }
       if (mode === 'start' && !isMobile) {
         panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
     }
+
+    // Settings in three groups; Up and Down follow this order.
+    const SETTINGS_GROUPS = [['Game', [0, 5]], ['Audio', [1, 4]], ['Display', [2, 3]]];
+    const SETTINGS_ORDER = SETTINGS_GROUPS.flatMap(([, ids]) => ids);
 
     function syncMenu(moveFocus = false) {
       const mode = document.body.dataset.boot === 'ready' ? gameState : 'boot';
@@ -7606,6 +9330,7 @@
         // Menus fade in fast; coming back to the title dips up from black.
         const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
         if (panel && !motionOff()) panel.classList.add('is-entering');
+        if (panel) panelObserver.observe(panel);
         if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
         document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
@@ -7644,11 +9369,14 @@
           if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
         });
       }
+      // Fitted once the screen's own text is in (the briefing, the prices).
+      if (changed) fitMenu();
       if (changed || moveFocus) {
+        // The selected row's tab and page come into view first.
+        revealRow(selected, !changed);
         const row = menuRows[selected]?.row;
-        const openingMap = changed && mode === 'map';
-        if (openingMap) menuLayer.scrollTop = 0;
-        if (row && !row.disabled) row.focus({ preventScroll: openingMap });
+        if (row && !row.disabled && isShown(row)) row.focus({ preventScroll: true });
+        menuLayer.scrollTop = 0;
       }
     }
 
@@ -7673,11 +9401,13 @@
       if (gameState === 'cinematic' && film) updateFilm(now);
       if (gameState === 'play' && !playStarted) { playStarted = true; document.dispatchEvent(new Event('commando-play')); }
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
-        scene.left -= frameMs;
-        if (scene.left <= 0) advanceScene();
+        if (scene.stage) { stageAdvance(frameMs); stageCamera(frameMs); }
+        else {
+          scene.left -= frameMs;
+          if (scene.left <= 0) advanceScene();
+        }
       }
       syncStoryHud();
-      updateCreditsRoll(now);
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);

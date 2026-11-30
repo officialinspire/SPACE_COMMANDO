@@ -25,6 +25,12 @@
 //   node tests/playthrough.mjs --stage=jungle --route=canopy --phone       (landscape 844×390; --portrait for 390×844)
 //   node tests/playthrough.mjs --stage=cyber --save=old                    (resume a pre-authored checkpoint)
 //   node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1  (seeded Math.random: drops, rolls and misses repeat)
+//   node tests/playthrough.mjs --stage=cyber --short --sound=off           (568×320 landscape; Music and Sound effects Off)
+//
+// Each run also prints a rough-spots line: hits whose source was off camera
+// when it landed (damage the player couldn't see coming), rooms re-entered
+// (backtracking), the time from each death to play again, and the feedback
+// moments that fired (hard landings, door hisses, sector-clear lulls).
 //
 // Each run also prints an economy line: gold and usable ammo per kill as
 // rolled (usable: for a weapon owned or the next one to buy), end gold and
@@ -54,6 +60,10 @@ const ffSeed = arg('seed', '');
 const difficulty = arg('difficulty', 'normal');
 const phone = process.argv.includes('--phone');
 const portrait = process.argv.includes('--portrait');
+// --short: the shortest supported landscape, 568×320 (iPhone SE).
+const short = process.argv.includes('--short');
+// --sound=off: Music and Sound effects both Off, as from Settings.
+const soundOff = arg('sound', 'on') === 'off';
 // --save=old: resume from a representative pre-authored checkpoint (no layout tag) at the first checkpoint step.
 const saveKind = arg('save', 'clean');
 // --rng=N: seed Math.random in the page (mulberry32), so drops, rolls and the bot's own misses repeat run to run.
@@ -74,6 +84,12 @@ window.__econ = { gold: 0, ammo: {}, usable: 0, usableDamage: 0, wasted: 0, ammo
   }
   return r; }; }
 window.__shots = 0; window.__hits = 0;
+// Hits from a source outside the camera's view when they land (or with no position at all).
+window.__unseen = [];
+{ const dp = damagePlayer; damagePlayer = (amount, source) => { const before = player.health; const r = dp(amount, source);
+  if (player.health < before) { const sx = source && Number.isFinite(source.x) ? source.x : null;
+    if (sx === null || sx < camera.x - 4 || sx > camera.x + viewWidth + 4) window.__unseen.push((source?.label || '?') + ' in ' + (roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(elapsedTime / 1000) + 's'); }
+  return r; }; }
 { const fr = fireRound; fireRound = (k, w, u) => { window.__shots++; return fr(k, w, u); }; }
 { const de = damageEnemy; damageEnemy = (e, a, w, d) => { if (w !== 'grenade') window.__hits++; return de(e, a, w, d); }; }
 window.__bot = (opts) => {
@@ -102,11 +118,14 @@ window.__bot = (opts) => {
   const kills0 = () => fallenSprites.length;
   const foeNear = () => enemies.some(e => Math.abs(e.x - player.x) < 260 && Math.abs(e.y - player.y) < 60);
   for (let t = 0; t < opts.maxTicks; t++) {
+    // A mid-stage film (the hauler reveal) is watched through to its still scene: the bot skips it, as a player might.
+    if (gameState === 'cinematic' && window.commandoFilm.open()) { log.scenes.push('film:' + window.commandoFilm.open().id); finishFilm('skip'); continue; }
     if (gameState === 'scene') { log.scenes.push(scene.id); closeScene(false); continue; }
     // First-clear: a death is retried from the checkpoint (or the stage start), as a player would.
     if (gameState === 'gameover' && endKind === 'dead' && fc && log.deaths < 15) {
-      log.deaths++; log.retries.push((roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(clock / 1000) + 's');
-      playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' });
+      log.deaths++; log.retries.push((roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(clock / 1000) + 's' + (typeof fatalHit !== 'undefined' && fatalHit ? ' ' + fatalHit.label : ''));
+      const downAt = performance.now(); playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' });
+      (log.retryMs ||= []).push(Math.round(performance.now() - downAt));
       if (window.commandoFilm.open()) finishFilm('t');
       if (scene) closeScene(false);
       action = null; log.hesitate = 0; continue;
@@ -125,6 +144,17 @@ window.__bot = (opts) => {
     // Pacing: a segment starts on first entering one of its rooms, or when its step begins.
     for (const sg of pacing) if ((sg.from.room || []).includes(room) || sg.from.step === stepId) seg(sg.id);
     if (room) log.rooms[room] = (log.rooms[room] || 0) + STEP_MS;
+    // Supply audit: inside a required fight (an active quota gate), the fewest
+    // usable rounds held (every owned weapon, magazine and reserve) and how
+    // long the player stood with none at all.
+    const gp = room && story && gateProgress(room);
+    if (gp && gp.state === 'active') {
+      const rounds = WEAPON_KEYS.filter(k => player.ownedWeapons[k]).reduce((n, k) => n + player.ammoInClip[k] + player.reserveAmmo[k], 0);
+      const a = (log.supply ||= {})[room] ||= { min: Infinity, dryMs: 0, grenadesMin: Infinity };
+      a.min = Math.min(a.min, rounds); a.grenadesMin = Math.min(a.grenadesMin, player.grenades);
+      if (rounds === 0) { a.dryMs += STEP_MS; a.dryFrom ??= Math.round((elapsedTime - (encounterState[gp.key]?.startedAt ?? 0)) / 1000); a.killsAtDry ??= gp.kills + '/' + gp.target; }
+      a.caches = cacheLog.filter(c => c.room === room).length + '/' + pickups.filter(pk => pk.cache === room).length;
+    }
     if (step?.timer && log.escapeStart == null) log.escapeStart = elapsedTime;
     // Target for this step.
     const anchorFor = id => storyPlan.anchors[id];
@@ -132,12 +162,24 @@ window.__bot = (opts) => {
     if (waypoint && Math.abs(player.x - waypoint[0]) < 40 && surfaceAt(player.x, player.y + player.height)?.id === surfaceAt(waypoint[0], waypoint[1])?.id) waypoint = waypoints.shift() || null;
     // Between fights, a drop close by on this floor is picked up first, as a player would.
     for (const pk of pickups) if (Math.abs(pk.x - (player.x + 6)) < 14) pk.__tried = true;   // reached: taken, or not takeable (a full reserve)
-    const drop = !foeNear() && pickups.filter(pk => !pk.__tried && Math.abs(pk.x - player.x) < 260 && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
+    // Down to the last few rounds, as a player would: the room's nearest
+    // ammo on this floor is worth a dash even with hostiles about.
+    const held = WEAPON_KEYS.filter(k => player.ownedWeapons[k]).reduce((n, k) => n + player.ammoInClip[k] + player.reserveAmmo[k], 0);
+    const scrounge = held < 8;
+    const drop = (!foeNear() || scrounge) && pickups.filter(pk => !pk.__tried && (!scrounge || pk.type === 'ammo' || !foeNear()) && Math.abs(pk.x - player.x) < (scrounge ? 600 : 260) && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
       .sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
     // FIREFIGHT: go to the nearest opponent, else hold the start bay.
     const prey = !story && enemies.filter(e => e.firefight != null).sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
     let goal = !story ? (drop ? { x: drop.x - 10, y: player.y + player.height } : prey ? { x: prey.x, y: prey.y + prey.height } : { x: layout.arena.mission.start.x, y: layout.arena.mission.start.y })
       : drop ? { x: drop.x - 10, y: player.y + player.height } : waypoint ? { x: waypoint[0], y: waypoint[1] } : step.type === 'reach' ? { x: (layout.exit.x0 + layout.exit.x1) / 2 - 16, y: layout.exit.y } : anchorFor(step.anchors ? ([opts.prefer, ...step.anchors].find(id => id && step.anchors.includes(id) && !story.done.has(id)) || step.anchors[0]) : step.anchor);
+    // Told a console is locked out (its line names where the last guards are), go after them, as a player would.
+    if (story && step.anchors && story.securedHint && step.anchors.includes(story.securedHint.id) && !story.done.has(story.securedHint.id) && anchorSecured(story.securedHint.id)) {
+      const holdRoom = story.data.anchors[story.securedHint.id].clearOf;
+      const left = enemies.filter(e => e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === holdRoom).sort((a, b) => Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y));
+      if (left.length && !drop) { goal = { x: left[0].x, y: left[0].y + left[0].height }; log.hunts = (log.hunts || 0) + (log.huntTarget === left[0] ? 0 : 1); log.huntTarget = left[0]; }
+    }
+    // A stall hint on the status line ("Last hostile…", "3 hostiles held up…"): follow it, as a player would.
+    if (story && !drop && activeQuotaHint?.active && activeQuotaHint.enemy?.health > 0) { const e = activeQuotaHint.enemy; goal = { x: e.x, y: e.y + e.height }; if (log.hintTarget !== e) { log.hints = (log.hints || 0) + 1; log.hintTarget = e; } }
     const keys = new Set();
     // Shopping, as a player would between fights: the rifle once affordable,
     // then ammo for the weapon in hand.
@@ -179,7 +221,7 @@ window.__bot = (opts) => {
     // First-clear: a foe has to be in sight a moment before it draws fire, and not every chance to fire is taken.
     if (foe) foe.__seenAt ??= clock;
     const reacted = !fc || (foe && clock - foe.__seenAt >= 380);
-    if (foe && player.onGround && !player.isClimbing && !action && !dry) {
+    if (foe && player.onGround && !player.isClimbing && !action && !dry && !(scrounge && drop)) {
       const dir = foe.x > player.x ? 1 : -1;
       if (player.facing !== dir) keys.add(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
       else if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('x'); }
@@ -274,8 +316,14 @@ window.__bot = (opts) => {
   log.econ = { ...window.__econ, reserve: Object.fromEntries(WEAPON_KEYS.filter(k => player.ownedWeapons[k]).map(k => [k, player.ammoInClip[k] + player.reserveAmmo[k]])), owned: WEAPON_KEYS.filter(k => player.ownedWeapons[k]), buys: log.buys || 0,
     noAmmoReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'no ammo').length, timeoutReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'timeout').length };
   log.end = gameState + ':' + endKind;
+  log.unseen = window.__unseen;
+  // A room re-entered after at least 8 s elsewhere (a ladder on a room boundary isn't a backtrack).
+  { const tr = (log.trail || []).map(t => { const [id, rest] = t.split('@'); return { id, at: parseInt(rest, 10) }; });
+    log.backtracks = tr.filter((e, i) => { const j = tr.slice(0, i).map(o => o.id).lastIndexOf(e.id); return j >= 0 && (i === j + 1 ? false : tr[j + 1].at <= e.at - 8); }).map(e => e.id + '@' + e.at + 's'); }
+  log.feedback = { landings: landLog.length, doors: doorLog.filter(d => d.played).length, lulls: lullLog.length };
   if (ff) log.ff = { seed: ff.seed, result: ff.result, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback };
   log.total = Math.round(clock);
+  delete log.huntTarget; delete log.hintTarget;
   log.escapeTime = log.escapeStart ? Math.round(elapsedTime - log.escapeStart) : null;
   return log;
 };`;
@@ -290,7 +338,7 @@ window.__bot = (opts) => {
   for (const f of ['../story.js', '../missions.js']) vm.runInNewContext(fs.readFileSync(new URL(f, import.meta.url), 'utf8'), sb);
   const routes = mode === 'firefight' ? (ffSeed ? ffSeed.split(',') : ['1', '2']) : routeArg ? routeArg.split(',') : sb.SpaceMissions[stage].branches.map(b => b.id);
   for (const route of routes) {
-    const context = await browser.newContext(portrait ? { ...devices['Pixel 5'], viewport: { width: 390, height: 844 } } : phone ? { ...devices['Pixel 5'], viewport: { width: 844, height: 390 } } : { viewport: { width: 1280, height: 720 } });
+    const context = await browser.newContext(portrait ? { ...devices['Pixel 5'], viewport: { width: 390, height: 844 } } : short ? { ...devices['iPhone SE'], viewport: { width: 568, height: 320 } } : phone ? { ...devices['Pixel 5'], viewport: { width: 844, height: 390 } } : { viewport: { width: 1280, height: 720 } });
     if (rngSeed) await context.addInitScript(seed => { let a = 2166136261; for (const ch of String(seed)) a = Math.imul(a ^ ch.charCodeAt(0), 16777619) >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }, rngSeed + ':' + route);
     const page = await context.newPage();
     const errors = [];
@@ -298,11 +346,15 @@ window.__bot = (opts) => {
     await page.route(globPath('**/SPACE_COMMANDO/index.js'), async r => { const resp = await r.fetch(); r.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1'), headers: { ...resp.headers(), 'content-type': 'text/javascript' } }); });
     await page.goto(origin + '/SPACE_COMMANDO/');
     // The normal entry point: splash, intro, title, Star Map, Continue, film, docking scene.
-    if (phone || portrait) await page.tap('#launch-game'); else await page.click('#launch-game');
+    if (phone || portrait || short) await page.tap('#launch-game'); else await page.click('#launch-game');
     await page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
     await page.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready' && window.__ev('artReady'));
     const ev = s => page.evaluate(x => window.__ev(x), s);
     await ev(`SETTINGS.difficulty = '${difficulty}'; 1`);
+    if (soundOff) await ev(`SETTINGS.sfxLevel = 0; SETTINGS.sfx = false; applySfxLevel(); stopEffects(); SETTINGS.musicLevel = 0; SETTINGS.audio = false; 1`);
+    // Menus and results stay within the viewport (no page or panel scroll), checked at each screen the run reaches.
+    const fits = async label => { const f = await page.evaluate(() => { const el = document.querySelector('.menu-panel'); return { page: document.scrollingElement.scrollHeight > innerHeight + 1 || document.scrollingElement.scrollWidth > innerWidth + 1, panel: Boolean(el) && !el.closest('[hidden]') && (el.scrollHeight > el.clientHeight + 1 || el.getBoundingClientRect().bottom > innerHeight + 1 || el.getBoundingClientRect().top < -1) }; }); if (f.page || f.panel) (globalThis.__overflow ||= []).push(label + JSON.stringify(f)); };
+    await fits('title');
     // A later stage: the earlier ones cleared, this stage the saved entry.
     // A later stage is entered with a representative carried loadout (what
     // the earlier clears typically leave: the rifle and some savings), not a
@@ -317,9 +369,12 @@ window.__bot = (opts) => {
       campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: '${stage}', seed: freshSeed('${stage}'), loadout: carried(i), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); return 1; })()`);
     if (mode === 'firefight') await ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); window.__ffSeed = ${Number(route) >>> 0}; const f = freshSeed; freshSeed = id => window.__ffSeed ?? f(id); 1`);
     await page.locator('.menu-layer button', { hasText: 'Star map' }).click();
+    await page.waitForTimeout(200); await fits('star map');
     if (mode === 'firefight') {
-      await page.locator('.waypoint').nth(['station', 'jungle', 'cyber', 'desert'].indexOf(stage)).click();
-      await page.locator('.map-actions .action-firefight').click();
+      // (On a phone the map pages; the waypoint and its action are pressed through the DOM, as a tap on the paged view would.)
+      const pick = ['station', 'jungle', 'cyber', 'desert'].indexOf(stage);
+      if (phone || portrait || short) { await page.evaluate(i => document.querySelectorAll('.waypoint')[i].click(), pick); await page.waitForTimeout(150); await page.evaluate(() => document.querySelector('.map-actions .action-firefight').click()); }
+      else { await page.locator('.waypoint').nth(pick).click(); await page.locator('.map-actions .action-firefight').click(); }
     } else await page.locator('.menu-layer button', { hasText: /Continue|Start/ }).first().click();
     await page.waitForTimeout(800);
     const entry = await ev(`STAGES[stageIndex].id + ' ' + gameState + ':' + (window.commandoFilm.open()?.src || '') + (sessionEntry?.checkpoint ? ' checkpoint ' + sessionEntry.checkpoint.at + ' (step ' + sessionEntry.checkpoint.step + ')' : '')`);
@@ -336,6 +391,8 @@ window.__bot = (opts) => {
     const waypoints = [...(branch.via || []), ...explore.map(p => [p[0], p[1]])].sort((a, b) => a[0] - b[0]);
     const maxTicks = Number(arg('ticks', 60 * 60 * 45));
     const log = await ev(`__bot({ maxTicks: ${maxTicks}, waypoints: ${JSON.stringify(waypoints)}, prefer: ${JSON.stringify(branch.anchor || null)}, profile: '${profile}' })`);
+    // The results screen the run ended on.
+    await ev(`syncMenu(true); 1`); await page.waitForTimeout(300); await fits('results ' + log.end);
     if (process.argv.includes('--debug')) console.log('trail', (log.trail || []).join(' > '));
     if (process.argv.includes('--debug')) console.log('debug', JSON.stringify(await ev(`({ locks: story.locks.map(l => l.id), enc: encounterState, enemies: enemies.map(e => [e.type, Math.round(e.x), Math.round(e.y), e.encounter, e.health]), p: [Math.round(player.x), Math.round(player.y), player.facing, player.weapon, player.ammoInClip[player.weapon], player.reserveAmmo[player.weapon]], ps: { climbing: player.isClimbing, ladder: player.ladder && [player.ladder.x, player.ladder.top, player.ladder.bottom], vy: player.vy, h: player.height, ground: player.onGround, keys: [...keyboardKeys.keys()], hp: player.health, step: story.data.steps[story.step]?.id, gs: gameState, lastAction: window.__lastAction } })`)));
     results.push({ branch: branch.id, pacing: mission.pacing, entry, sceneState, ...log, errors: errors.length });
@@ -348,17 +405,20 @@ window.__bot = (opts) => {
     const at = order.map(id => r.segments[id]);
     // A segment lasts until the next one to start (by time: a resumed run can skip or reorder segments).
     const dur = order.map((id, i) => at[i] == null ? null : Math.min(r.endAt, ...at.filter(v => v != null && v > at[i])) - at[i]);
-    console.log(`\n${stage} · route ${r.branch} · ${profile} · ${saveKind} save · ${difficulty} · ${portrait ? 'phone portrait 390×844' : phone ? 'phone landscape 844×390' : 'desktop'} · entry ${r.entry} → ${r.sceneState}`);
+    console.log(`\n${stage} · route ${r.branch} · ${profile} · ${saveKind} save · ${difficulty} · ${portrait ? 'phone portrait 390×844' : short ? 'short landscape 568×320' : phone ? 'phone landscape 844×390' : 'desktop'}${soundOff ? ' · sound off' : ''} · entry ${r.entry} → ${r.sceneState}`);
     console.log('  ' + order.map((id, i) => `${id} ${fmt(dur[i])}${r.pacing[i].minutes ? ` (budget ${r.pacing[i].minutes}:00)` : ''}`).join(' · ') + ` · total ${fmt(r.total)}`);
     if (r.ff) console.log(`  FIREFIGHT seed ${r.ff.seed}: ${r.ff.result} · waves cleared ${r.ff.cleared}/5 · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''}`);
     if (r.escapeStart != null) console.log(`  countdown: ${fmt(r.escapeTime)} used, ${fmt(r.escapeLeft)} left`);
     console.log(`  kills ${r.kills} (shots ${r.shots}, hits ${r.hits}) · damage taken ${Math.round(r.damage)} (bot healed ${r.heals}×) · deaths ${r.deaths}${r.retries.length ? ' (' + r.retries.join(', ') + ')' : ''} · end ${r.end}${r.stuck ? ' · ' + r.stuck : ''} · errors ${r.errors}`);
+    if (r.supply) console.log(`  supply in required fights (fewest rounds held · time dry): ${Object.entries(r.supply).map(([room, a]) => `${room} ${a.min}${a.dryMs ? ` · dry ${(a.dryMs / 1000).toFixed(1)}s from ${a.dryFrom}s into the fight at ${a.killsAtDry}` : ''}${a.caches && a.caches !== '0/0' ? ` · caches ${a.caches} taken/left` : ''}`).join(' · ')}`);
     if (r.econ) { const e = r.econ, k = Math.max(1, r.kills); console.log(`  economy: ${r.kills} kills · gold ${e.gold} (${(e.gold / k).toFixed(2)}/kill) · ammo drops ${e.ammoDrops}, usable ${e.usable} rds (${(e.usableDamage / k).toFixed(1)} dmg/kill), wasted ${e.wasted} rds · health ${e.health} · end gold ${r.gold} · end rounds ${JSON.stringify(e.reserve)} · buys ${e.buys} · lock releases: no-ammo ${e.noAmmoReleases}, timeout ${e.timeoutReleases}`); }
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
+    console.log(`  rough spots: unseen hits ${r.unseen.length}${r.unseen.length ? ' (' + r.unseen.slice(0, 8).join(', ') + (r.unseen.length > 8 ? ', …' : '') + ')' : ''} · backtracks ${r.backtracks.length ? r.backtracks.join(', ') : 'none'} · retry to play ${r.retryMs?.length ? r.retryMs.join('/') + ' ms' : '—'} · lockout hunts ${r.hunts || 0} · stall hints followed ${r.hints || 0} · feedback: ${r.feedback.landings} hard landings, ${r.feedback.doors} door hisses, ${r.feedback.lulls} lulls`);
     console.log(`  enemy types: ${Object.entries(r.types).map(([t, n]) => `${t} ×${n}`).join(', ')}`);
     if (r.locks.length) console.log(`  locks: ${r.locks.join(' · ')}`);
     console.log(`  spawned/budget: ${r.budgets.join(' · ')}`);
   }
+  if (globalThis.__overflow?.length) { console.log('OVERFLOW: ' + globalThis.__overflow.join(' · ')); process.exitCode = 1; }
   console.log('\n' + JSON.stringify(results.map(r => ({ stage, profile, branch: r.branch, deaths: r.deaths, segments: r.segments, rooms: r.rooms, total: r.total, escapeLeft: r.escapeLeft, kills: r.kills, types: r.types, end: r.end, stuck: r.stuck }))));
   // Cleared, without errors, and only the stage's own enemies.
   const allowed = sb.SpaceStory.ENEMIES[stage];
@@ -367,5 +427,5 @@ window.__bot = (opts) => {
   // Campaign pressure comes only from authored room budgets: no spawn without an encounter.
   const untagged = results.reduce((n, r) => n + (r.untagged || 0), 0);
   if (untagged) console.log(`UNTAGGED SPAWNS: ${untagged} (an endless spawner stacked with the authored waves)`);
-  process.exit(results.every(r => (mode === 'firefight' ? /^gameover:firefight$/.test(r.end) : /^gameover:(cleared|complete)$/.test(r.end)) && !r.errors) && !foreign.length && !untagged ? 0 : 1);
+  process.exit(results.every(r => (mode === 'firefight' ? /^gameover:firefight$/.test(r.end) : /^gameover:(cleared|complete)$/.test(r.end)) && !r.errors) && !foreign.length && !untagged && !globalThis.__overflow?.length ? 0 : 1);
 })();

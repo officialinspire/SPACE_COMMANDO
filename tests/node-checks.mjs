@@ -70,6 +70,29 @@ const inside = ([x, y, w, h], [W, H]) => Number.isInteger(x) && x >= 0 && y >= 0
     const bad = Object.entries(level.sprites).filter(([, r]) => !inside(r, size)).map(([k]) => k);
     check(`environment: ${id} sprite rects inside the objects sheet`, !bad.length, bad.join());
   }
+  // Level-art sets (tools/pack-art.py) and the Squad Leader sheet.
+  for (const [id, set] of Object.entries(env.sets || {})) {
+    const img = `assets/environments/${set.image}`;
+    check(`art set: ${id} sheet exists`, exists(img), img);
+    const size = imageSize(img);
+    check(`art set: ${id} declared size matches the file`, size.join() === set.size.join(), `${size} vs ${set.size}`);
+    const bad = Object.entries(set.sprites).filter(([, r]) => !inside(r, size)).map(([k]) => k);
+    check(`art set: ${id} pieces inside the sheet`, !bad.length, bad.join());
+  }
+  check('art sets: industrial props and both strip sets are in the manifest', ['industrial-props', 'cyberpunk-city-strips', 'desert-temple-ruins-strips'].every(k => env.sets?.[k]));
+  for (const src of ['assets/characters/squad-leader/source/squad-leader-16-pose.png', 'assets/environments/source/industrial-prop-atlas.png', 'assets/environments/cyberpunk-city/source/parallax-strips.png', 'assets/environments/desert-temple-ruins/source/parallax-strips.png'])
+    check(`source art kept: ${src}`, exists(src));
+  {
+    const leader = json('assets/sprites/squad-leader/manifest.json');
+    const img = `assets/sprites/squad-leader/${leader.sheet}`;
+    const size = imageSize(img);
+    const frames = Object.values(leader.clips).flat();
+    check('squad leader: 16 poses, every frame inside the sheet with a duration', frames.length === 16 && frames.every(f => inside(f.rect, size) && f.ms > 0), `${frames.length} frames`);
+    check('squad leader: every origin is on the frame\'s boot sole (y = frame height) and inside it', frames.every(f => f.origin[1] === f.rect[3] && f.origin[0] > 0 && f.origin[0] < f.rect[2]));
+    check('squad leader: idle, alert, walk, gesture and crouch/brace clips', ['idle', 'alert', 'walk', 'hold', 'go', 'radio', 'beckon', 'ready', 'crouch', 'brace', 'rise'].every(k => leader.clips[k]?.length));
+    const h = frames.map(f => f.rect[3] * leader.drawScale);
+    check('squad leader: stands about Commando height (45–56 world units)', Math.max(...h) <= 56 && Math.max(...h) >= 45, h.map(Math.round).join());
+  }
   const icons = json('assets/ui/weapon-icons/manifest.json');
   const isize = imageSize(`assets/ui/weapon-icons/${icons.image}`);
   for (const w of ['pistol', 'rifle', 'shotgun', 'laser']) {
@@ -89,7 +112,115 @@ vm.runInContext(fs.readFileSync(file('station-layout.js'), 'utf8'), sandbox, { f
 vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filename: 'missions.js' });
 vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
 const STORY = sandbox.SpaceStory;
+
+// ------------------------------------------------------- who knows the elves
+// Before the reveal, only the Fleet Commander knows who they are, and says
+// nothing; the Commando and squad describe what they see. So no human-side
+// line, label, objective, hint or attack name says elf, elves or elven until
+// the archive's record ('archive-program') and the Commander's naming
+// ('uplink-lying', the Priestess's `namedAfter`). Her own lines may.
+{
+  const NAME = /\b(dark[- ]?)?(elf|elves|elven)\b/i;
+  const allowed = new Set(['archive-program', 'uplink-lying', 'uplink-named']);
+  const early = Object.entries(STORY.LINES).filter(([id, l]) => l.speaker !== 'priestess' && !allowed.has(id) && NAME.test(l.text)).map(([id]) => id);
+  const labels = Object.entries(STORY.SPEAKERS).filter(([, sp]) => NAME.test(sp.label || '')).map(([id]) => id);
+  const texts = Object.values(STORY.STAGES).flatMap(st => [...st.steps.map(x => x.text), ...Object.values(st.anchors).map(a => a.clearHint || ''), st.exitLocked || '', st.clear || '']).filter(t => NAME.test(t));
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const attack = indexSrc.match(/const ATTACK_NAME = \{([\s\S]*?)\n    \};/)[1];
+  const rosters = Object.values(sandbox.SpaceMissions).flatMap(m => Object.values(m.roster).map(r => r.label)).filter(l => NAME.test(l));
+  check('story: nobody human names the elves before the reveal (lines, speaker labels, objectives, hints, attack and roster names)', !early.length && !labels.length && !texts.length && !NAME.test(attack.replace(/\/\/.*$/gm, '').replace(/'jungle-dark-elf'/g, '')) && !rosters.length, JSON.stringify({ early, labels, texts, rosters }));
+  const pr = STORY.SPEAKERS.priestess;
+  check('story: the Priestess is her title until the Commander names her people; the name comes with the archive reveal', pr.label === 'Priestess' && /Dark Elf/.test(pr.namedLabel) && pr.namedAfter === 'uplink-lying' && STORY.STAGES.desert.steps.some(st => (st.cues || []).some(c => c.lines.includes('uplink-lying'))), JSON.stringify(pr));
+  // The reveal order holds: FLYZRDS, the host, then the human record beside the elven one.
+  const arch = STORY.SCENES.archive.frames.flatMap(f => f.lines);
+  check('story: the archive reveals in order (architect, host, human record)', arch.indexOf('archive-architect') < arch.indexOf('archive-operator') && arch.indexOf('archive-operator') < arch.indexOf('archive-program'), arch.join());
+  // Every step's reveal names a real film and scene; its scene holds the boarding order as an essential line.
+  const reveals = Object.values(STORY.STAGES).flatMap(st => st.steps.filter(x => x.reveal).map(x => x.reveal));
+  check('story: each step reveal names a real film (its file shipped) and a still scene whose essential lines carry the instruction', reveals.length === 1 && reveals.every(r => STORY.FILMS[r.film] && fs.existsSync(file(STORY.FILMS[r.film].src)) && STORY.SCENES[r.scene] && STORY.SCENES[r.scene].frames.every(f => fs.existsSync(file(f.art))) && STORY.SCENES[r.scene].essential.length >= 2), JSON.stringify(reveals));
+  // Every line any stage, scene or staging names exists, and every line is used somewhere.
+  const used = new Set();
+  for (const st of Object.values(STORY.STAGES)) {
+    (st.start?.lines || []).forEach(id => used.add(id));
+    for (const x of st.steps) { [...(x.done?.lines || []), ...(x.progress?.lines || []), ...(x.cues || []).flatMap(c => c.lines), ...(x.reveal?.after || [])].forEach(id => used.add(id)); }
+    for (const t of st.triggers) [...t.lines, ...(t.then || []), ...(t.stagedLines || [])].forEach(id => used.add(id));
+    for (const i of Object.values(st.interactions || {})) i.lines.forEach(id => used.add(id));
+  }
+  for (const sc of Object.values(STORY.SCENES)) sc.frames.flatMap(f => f.lines).forEach(id => used.add(id));
+  for (const sg of Object.values(STORY.STAGED)) sg.beats.forEach(b => { if (b.line) used.add(b.line); (b.lines || []).forEach(id => used.add(id)); });
+  const missing = [...used].filter(id => !STORY.LINES[id]), unused = Object.keys(STORY.LINES).filter(id => !used.has(id));
+  check('story: every line named exists, and every line is used', !missing.length && !unused.length, JSON.stringify({ missing, unused }));
+}
 const LAYOUT = sandbox.SpaceStation;
+
+// ------------------------------------------------------------------ audio data
+{
+  const audioSrc = fs.readFileSync(file('combat-audio.js'), 'utf8');
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const recipes = new Set([...audioSrc.matchAll(/^    (\w+)\(ctx, out, t/gm)].map(m => m[1]));
+  const badSynth = Object.entries(STORY.SFX).filter(([, s]) => s.synth && !recipes.has(s.synth)).map(([id, s]) => `${id}:${s.synth}`);
+  check('audio: every story cue\'s synth names a recipe in combat-audio.js', !badSynth.length, badSynth.join());
+  const channels = new Set(['radio', 'present', 'recording']);
+  const badCh = Object.entries(STORY.SPEAKERS).filter(([, sp]) => !channels.has(sp.channel)).map(([id]) => id);
+  check('audio: every speaker declares its channel (radio, present or recording)', !badCh.length, badCh.join());
+  check('audio: radio speakers are on the radio channel, and only they', Object.values(STORY.SPEAKERS).every(sp => Boolean(sp.radio) === (sp.channel === 'radio')));
+  check('audio: the comms and playback cues exist', ['radio-in', 'radio-out', 'comms-switch', 'playback-start', 'playback-stop'].every(id => STORY.SFX[id]));
+  const fx = [...audioSrc.matchAll(/(\w+): \[[\d.]+, '(foley|self|pickup)'/g)].map(m => m[1]);
+  check('audio: foley cues for both jumps, the suit hit, interaction, pickups and the grenade throw', ['jumpGround', 'jumpAir', 'suitHit', 'interact', 'pickupAmmo', 'pickupGold', 'pickupHealth', 'grenadeThrow'].every(n => fx.includes(n)), fx.join());
+  check('audio: the legacy jump clip is retired (no reference left in index.js)', !/player_jump\.mp3|jumpSfx/.test(indexSrc));
+  const credits = fs.readFileSync(file('CREDITS.md'), 'utf8');
+  const clipFiles = [...audioSrc.matchAll(/\['([\w-]+\.mp3)', [\d.]+\]/g)].map(m => m[1]);
+  check('audio: every field clip combat-audio.js loads exists and is credited', clipFiles.length > 10 && clipFiles.every(f => exists('assets/audio/field-sfx/' + f) && credits.includes(f)), clipFiles.filter(f => !credits.includes(f)).join());
+}
+
+// ------------------------------------------------------------------ room decor
+{
+  const env = json('assets/environments/manifest.json');
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const alias = Object.fromEntries([...indexSrc.match(/const SET_ALIAS = \{([^}]*)\}/)[1].matchAll(/(\w+): '([\w-]+)'/g)].map(m => [m[1], m[2]]));
+  const stageSets = JSON.parse(indexSrc.match(/const STAGE_SETS = (\{[^\n]*\});/)[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"'));
+  const stageEnv = { station: null, jungle: 'jungle-planet', cyber: 'cyberpunk-city', desert: 'desert-temple-ruins' };
+  const LAYERS = new Set(['far', 'mid', 'near', 'back', 'lit', 'front', 'glow', 'trace', 'wet', 'cue']);
+  for (const [id, mission] of Object.entries(sandbox.SpaceMissions)) {
+    const problems = [], crowd = [];
+    const lookup = name => {
+      const [set, sprite] = name.split(':');
+      if (set === 'kit') return stageEnv[id] && env.levels[stageEnv[id]]?.sprites[sprite];
+      if (!alias[set] || !(stageSets[id] || []).includes(alias[set])) return null;   // a set this stage never loads
+      return env.sets[alias[set]]?.sprites[sprite];
+    };
+    const ladders = mission.rooms.flatMap(r => (r.ladders || []).map(([x, top, bottom]) => [x - 4, top - 12, 40, bottom - top + 12]));
+    const doors = mission.connectors.filter(c => c.kind === 'doorway' || c.kind === 'shortcut' || c.kind === 'tunnel').map(c => [c.at[0] - 8, c.at[1], 40, c.at[2] - c.at[1]]);
+    const anchors = mission.rooms.flatMap(r => Object.values(r.anchors || {}).map(([x, y]) => [x - 8, y - 56, 48, 56]));
+    const entries = mission.rooms.flatMap(r => (r.encounters || []).flatMap(e => e.entries.map(([x, y]) => [x - 20, y - 56, 72, 56])));
+    const hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+    let pieces = 0;
+    for (const room of mission.rooms) {
+      const [x0, y0, x1, y1] = room.bounds;
+      const cover = (room.solids || []).filter(r => ['crate', 'shield', 'barricade'].includes(r[0])).map(([, x, y, w, h]) => [x - 6, y - h - 6, w + 12, h + 6]);
+      const supplies = (room.supplies || []).map(r => { const x = r[0] === 'ammo' ? r[2] : r[1]; const y = r[0] === 'ammo' ? r[3] : r[2]; return [x - 6, y - 26, 28, 26]; });
+      for (const d of room.decor || []) {
+        const [layer] = d;
+        if (!LAYERS.has(layer)) { problems.push(`${room.id}: layer ${layer}`); continue; }
+        if (layer === 'glow' || layer === 'trace' || layer === 'wet' || layer === 'cue') continue;
+        const [, name, x, y, h, opts = {}] = d;
+        const r = lookup(name);
+        if (!r) { problems.push(`${room.id}: ${name} (not in a set this stage loads)`); continue; }
+        pieces++;
+        const w = opts.w ?? h * r[2] / r[3];
+        const box = [x, opts.hang ? y : y - h, w, h];
+        if (['back', 'lit', 'front'].includes(layer) && (x < x0 - 2 || x + w > x1 + 2)) problems.push(`${room.id}: ${name} at ${x} leaves the room`);
+        if (layer === 'front') for (const [what, list] of [['ladder', ladders], ['door', doors], ['anchor', anchors], ['enemy entry', entries]]) if (list.some(b => hit(box, b))) problems.push(`${room.id}: front ${name} over a ${what}`);
+        // A prop-scale piece standing on the room's floor stays clear of cover, pickups and entries, so it never
+        // reads as either (tall architecture behind them is backdrop, not a prop).
+        if ((layer === 'back' || layer === 'lit') && !opts.hang && Math.abs(y - room.floor) < 1 && h <= 80)
+          for (const [what, list] of [['cover', cover], ['pickup', supplies], ['enemy entry', entries]]) if (list.some(b => hit(box, b))) crowd.push(`${room.id}: ${name} at ${x} on a ${what}`);
+      }
+    }
+    check(`decor: ${id} names real sprites in sets it loads, inside their rooms, front pieces clear of doors, ladders, anchors and entries`, !problems.length, problems.join('; '));
+    check(`decor: ${id} floor props keep clear of cover, pickups and enemy entries`, !crowd.length, crowd.join('; '));
+    check(`decor: ${id} dresses every room with a few intentional groups (${pieces} pieces)`, mission.rooms.every(r => r.decor?.length) && pieces < mission.rooms.length * 12);
+  }
+}
 {
   const lineIds = new Set(Object.keys(STORY.LINES));
   const missing = [];
@@ -205,11 +336,53 @@ const quotaIds = new Set();
     const layout = LAYOUT.buildAuthored(mission, config, { validate: true });
     check(`mission ${data.mission}: validated route (start → exit, ladders, headroom, no softlocks, every room/anchor/entry reachable)`, layout.report.ok, layout.report.reasons.join('; '));
     const phases = data.steps.filter(s => s.type !== 'reach').map(s => s.anchors || [s.anchor]).filter((l, i, all) => all.findIndex(o => o.join() === l.join()) === i);
+    // Route cues (a 'cue' lamp or a trace with state): name real connectors, steps and anchors; stay clear of
+    // pickups and enemy entries (their tells), and never sit on, or run just above, a walkable surface (no false ledges).
+    {
+      const bad = [];
+      const conns = new Set(mission.connectors.map(c => c.id)), steps = new Set(data.steps.map(st => st.id)), anchorIds = new Set(Object.keys(data.anchors));
+      const supplies = mission.rooms.flatMap(r => (r.supplies || []).map(e => { const x = e[0] === 'ammo' ? e[2] : e[1]; const y = e[0] === 'ammo' ? e[3] : e[2]; return [x - 8, y - 30, 32, 30]; }));
+      const entries = mission.rooms.flatMap(r => (r.encounters || []).flatMap(e => e.entries.map(([x, y]) => [x - 20, y - 56, 72, 56])));
+      const hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+      // Standing band over each walkable surface: a cue there would read as part of the ledge or crowd its edge.
+      const ledges = layout.surfaces.map(sf => [sf.x0, sf.y - 10, sf.x1 - sf.x0, 12]);
+      let n = 0;
+      for (const room of mission.rooms) for (const d of room.decor || []) {
+        const opts = d[0] === 'cue' ? d[3] || {} : d[0] === 'trace' ? d[2] || {} : null;
+        if (!opts || (d[0] === 'trace' && !(opts.open || opts.step || opts.lead || opts.powered))) continue;
+        n++;
+        if (opts.open && !conns.has(opts.open)) bad.push(`${room.id}: open ${opts.open}`);
+        if (opts.step && !steps.has(opts.step)) bad.push(`${room.id}: step ${opts.step}`);
+        for (const k of ['lead', 'powered']) if (opts[k] && !anchorIds.has(opts[k])) bad.push(`${room.id}: ${k} ${opts[k]}`);
+        const boxes = d[0] === 'cue' ? [[d[1] - 8, d[2] - 6, 16, 12]]
+          : d[1].slice(1).map(([x, y], i) => { const [px, py] = d[1][i]; return [Math.min(x, px) - 3, Math.min(y, py) - 3, Math.abs(x - px) + 6, Math.abs(y - py) + 6]; });
+        // (A vertical run may pass behind a deck, as a riser does; only lamps and level runs could pass for a ledge.)
+        for (const b of boxes) for (const [what, list] of [['pickup', supplies], ['enemy entry', entries], ['walkable surface', ledges]]) {
+          if (what === 'walkable surface' && b[3] > b[2]) continue;
+          const o = list.find(o => hit(b, o));
+          if (o) bad.push(`${room.id}: ${d[0]} at ${b[0] | 0},${b[1] | 0} on a ${what} (${o.map(v => v | 0)})`);
+        }
+      }
+      check(`mission ${data.mission}: ${n} route cues name real ways, steps and anchors, clear of pickups, enemy entries and ledges`, n >= 2 && !bad.length, bad.join('; '));
+    }
     const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
     check(`mission ${data.mission}: at every gate phase, each required anchor (and finally the exit) is reachable by safe moves from the start, every earlier and same-phase anchor and every reachable checkpoint mark; checkpoint spawns are safe`, !plan.validation.reasons.length, plan.validation.reasons.slice(0, 8).join('; '));
     check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
-    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
+    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && (p.solid.vis || p.solid).y === c.at[1] && p.solid.y <= c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
     for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));
+    // Double jump: with every landing an air jump could add (the probe tries
+    // it at six timings on every jump and walk-off, as full route edges),
+    // every story door and encounter seal still holds when shut, and the
+    // ground-plus-air rise stays under one deck (so it never skips a ladder).
+    {
+      const airCfg = { ...config, movement: { ...MOVEMENT }, airJumpProbe: true };
+      const airLayout = LAYOUT.buildAuthored(mission, airCfg, { validate: true });
+      const airPlan = LAYOUT.placeNamed(airLayout, airCfg, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
+      const leaks = airPlan.gates.filter(g => !g.blockedWhenShut).map(g => (g.door || g.lock) + ' ' + JSON.stringify(g.leaks || ''));
+      let vy = -MOVEMENT.jumpSpeed, rise = 0; while ((vy += MOVEMENT.gravity) < 0) rise -= vy;
+      let vy2 = -MOVEMENT.airJumpSpeed, rise2 = 0; while ((vy2 += MOVEMENT.gravity) < 0) rise2 -= vy2;
+      check(`mission ${data.mission}: the double jump bypasses no door or seal (${airPlan.gates.length} gates rechecked with air-jump landings) and its best rise ${(rise + rise2).toFixed(0)} stays under a deck (140)`, MOVEMENT.airJumpSpeed > 0 && MOVEMENT.airJumpSpeed < MOVEMENT.jumpSpeed && !leaks.length && rise + rise2 < 140 - 8, leaks.join(', '));
+    }
     // Enemy eligibility: every roster family is on the stage's allowlist;
     // each room's allowlist uses roster ids; each encounter draws only from
     // its room's list; `after` names a trigger.
@@ -221,7 +394,9 @@ const quotaIds = new Set();
       if (room.enemies && !room.enemies.every(id => mission.roster[id])) badSets.push(`${room.id}: enemies`);
       for (const [i, set] of (room.encounters || []).entries()) {
         if (!Object.keys(set.roster).every(id => mission.roster[id] && (!room.enemies || room.enemies.includes(id)))) badSets.push(`${room.id}#${i}: roster`);
-        if (set.after && !data.triggers.some(t => t.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        // `after`: a trigger or a step's reveal (both one-shots in story.fired); `firstDelay` at most 6 s.
+        if (set.after && !data.triggers.some(t => t.id === set.after) && !data.steps.some(st => st.reveal?.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        if (set.firstDelay != null && !(set.firstDelay >= 0 && set.firstDelay <= 6000)) badSets.push(`${room.id}#${i}: firstDelay`);
         if (!set.steps.every(id => data.steps.some(st => st.id === id))) badSets.push(`${room.id}#${i}: steps`);
       }
     }

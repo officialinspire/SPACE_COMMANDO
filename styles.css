@@ -264,10 +264,11 @@ body[data-effects="reduced"] .title-light { display: none; }
   align-items: safe center;
   justify-items: center;
   padding: max(8px, var(--safe-top)) max(12px, var(--safe-right)) max(8px, var(--safe-bottom)) max(12px, var(--safe-left));
-  overflow: auto;
-  overscroll-behavior: contain;
+  /* Nothing in a menu scrolls: screens page or use tabs (index.js setupViews). */
+  overflow: hidden;
+  overscroll-behavior: none;
   background-color: #06080cc4;
-  touch-action: pan-y;
+  touch-action: manipulation;
 }
 .menu-layer.title-art { justify-items: start; padding-left: max(clamp(16px, 8vw, 126px), var(--safe-left)); background-color: transparent; }
 .menu-panel {
@@ -493,7 +494,6 @@ body[data-effects="reduced"] .title-light { display: none; }
    Campaign Continue and Quickplay stay on screen without scrolling. */
 @media (orientation: portrait) and (max-height: 760px) {
   .star-map:not(.no-art) { max-height: 38vh; }
-  .map-brief .map-text { display: none; }
 }
 @media (orientation: landscape) and (max-width: 760px) {
   .map-body { grid-template-columns: minmax(0, 1.25fr) minmax(200px, 1fr); gap: 8px; }
@@ -779,7 +779,8 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   width: var(--grenade-w);
   height: var(--grenade);
   left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 + var(--bar-w) / 2 + 12px);
-  bottom: calc(var(--bar-bottom) + (var(--bar-h) - var(--grenade)) / 2);
+  /* Centred on the bar, but never below the screen's safe edge (the 36 px bar on very short landscapes). */
+  bottom: max(calc(var(--safe-bottom) + 2px), calc(var(--bar-bottom) + (var(--bar-h) - var(--grenade)) / 2));
   pointer-events: none;
 }
 .touch-buttons {
@@ -881,8 +882,8 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .menu-panel { padding: 8px 10px; }
   .menu-panel h2 { margin-bottom: 6px; font-size: 22px; }
   .menu-hint { margin-top: 4px; }
-  .shop-panel .menu-row { min-height: 32px; }
-  .shop-footer button { min-height: 32px; }
+  .shop-panel .menu-row { min-height: 44px; }
+  .shop-footer button { min-height: 44px; }
   .map-actions .menu-row { min-height: 46px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -893,10 +894,6 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 /* ------------------------------------------------------------ credits */
 .credits-panel { width: min(100%, 560px); }
 .credits-roll {
-  max-height: min(58vh, 440px);
-  overflow: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
   margin-bottom: 6px;
   padding: 8px 10px 24px;
   border: 1px solid var(--line-soft);
@@ -904,7 +901,6 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   background: #0d1015;
   text-align: center;
 }
-.credits-roll:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .credits-roll section { margin: 0 0 16px; }
 .credits-roll h3 { margin: 0 0 5px; font-family: var(--display); font-weight: 700; font-size: 17px; letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
 .credits-roll p { margin: 3px auto; max-width: 46ch; font-size: 14.5px; line-height: 1.45; color: #e8edf1; }
@@ -1203,3 +1199,60 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .update-status[data-state="available"] { color: var(--amber); }
 .update-status[data-state="current"], .update-status[data-state="updated"] { color: var(--cyan); }
 .update-status[data-state="error"], .update-status[data-state="propagating"] { color: #f0b48a; }
+
+/* ------------------------------------------------ staged (in-engine) scenes
+   The live room shows through: no still, a light letterbox top and bottom,
+   the caption and Next / Skip as for any scene. */
+.story-scene.staged { background: transparent; }
+.story-scene.staged .scene-art { display: none; }
+.story-scene.staged::before { background: linear-gradient(#000c 0, #0000 9%, #0000 82%, #000b 100%); }
+.story-scene.staged::after { inset: 70% 0 0; background: linear-gradient(#04050700, #040507b0 75%); }
+/* The channel word (Radio, Playback, Signal, Voice) on scene captions too. */
+.scene-caption .comms-mode { background: none; display: inline-block; margin-right: .5em; font: 700 .68em/1.5 var(--data); letter-spacing: .12em; text-transform: uppercase; padding: 0 .45em; border-radius: 2px; color: var(--faction); box-shadow: inset 0 0 0 1px var(--faction); vertical-align: .15em; }
+.scene-caption .comms-mode:empty { display: none; }
+.story-scene.staged.caption-top .scene-caption { bottom: auto; top: calc(max(3%, 8px, var(--safe-top)) + 56px); }
+.story-scene.staged.caption-top::after { inset: 0 0 62%; background: linear-gradient(#040507b0, #04050700); }
+
+/* ------------------------------------------------ menu views: tabs and pages
+   Screens that don't fit become tabs and pages (index.js setupViews);
+   controls keep full-size targets. */
+.menu-tabs { display: flex; gap: 6px; margin: 0 0 8px; }
+.menu-tab {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #0f1318;
+  color: #c7d0d8;
+  font: 700 14px/1.2 var(--display);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.menu-tab[aria-selected="true"] { color: #0b0e12; background: var(--cyan); border-color: var(--cyan); }
+.menu-tab:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.menu-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+.menu-pager button { min-height: 44px; min-width: 44px; padding: 6px 12px; }
+.menu-pager button[aria-disabled="true"] { opacity: .45; }
+.pager-status { font: 600 13px/1.2 var(--data, inherit); color: #b9c4cd; font-variant-numeric: tabular-nums; text-align: center; }
+/* Tabbed panels show one group; the Armory and Settings lose their columns. */
+.views-tabbed .shop-grid { grid-template-columns: 1fr; }
+.views-tabbed .shop-group h3 { display: none; }
+.views-tabbed.map-panel .map-body { grid-template-columns: 1fr; }
+.views-tabbed .star-map:not(.no-art) { --map-aspect: 1.7778; width: min(100%, calc(var(--view-room, 54vh) * var(--map-aspect))); max-height: none; margin-inline: auto; }
+@media (orientation: portrait) { .views-tabbed .star-map:not(.no-art) { --map-aspect: .8333; } }
+.map-footer { margin-top: 6px; }
+.credits-roll section[hidden] + section { margin-top: 0; }
+/* Compact tier, for very short screens: tighter spacing, the kicker line
+   dropped, headings smaller; tap targets stay full size. */
+.menu-compact .menu-panel { padding: 8px 12px; }
+.menu-compact .menu-panel > .kicker { display: none; }
+.menu-compact .menu-panel h2 { font-size: 20px; margin-bottom: 4px; padding-bottom: 3px; }
+.menu-compact .menu-options { gap: 4px; }
+.menu-compact .menu-row { min-height: 44px; padding-block: 4px; }
+.menu-compact .shop-footer button, .menu-compact .menu-back { min-height: 44px; }
+/* Long action details (a locked FIREFIGHT's reason) wrap rather than run off a narrow screen. */
+.map-actions .menu-detail, .map-footer .menu-detail { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+.map-footer .menu-row { flex-wrap: wrap; row-gap: 0; }
+.shop-footer { flex-wrap: wrap; }
+.shop-footer .menu-pager { flex: 1 1 260px; margin: 0; }

@@ -398,7 +398,8 @@
   }
 
   // Simulate a take-off with the real physics, holding a direction.
-  function simulate(c, solids, start, dir, vx, jump, release) {
+  // `airAt`: a probe only (see buildGraph's `airJumpProbe`): an air jump on that tick.
+  function simulate(c, solids, start, dir, vx, jump, release, airAt = null) {
     const m = c.movement;
     const body = { x: start, y: 0, width: c.body.width, height: c.body.height, vx, vy: 0, onGround: true };
     body.y = c._feet - body.height;
@@ -406,6 +407,7 @@
       // A released stick stops steering once the body is airborne.
       steer(body, release && !body.onGround ? 0 : dir, m.runSpeed, body.onGround, m);
       if (t === 0 && jump) body.vy = -m.jumpSpeed;
+      if (airAt !== null && t === airAt && !body.onGround) body.vy = Math.min(body.vy, -m.airJumpSpeed);
       body.vy += m.gravity;
       const wasGrounded = body.onGround;
       moveBody(body, solids, c.world);
@@ -422,7 +424,10 @@
     const add = (from, to, info) => { if (from && to && from !== to) edges[from.id].push({ to: to.id, ...info }); };
     const m = c.movement;
     const maxRise = jumpHeight(m);
-    const near = (x0, x1) => solids.filter(s => s.x + s.width > x0 - 260 && s.x < x1 + 260);
+    // Solids near enough to matter for a take-off: a ground jump flies under
+    // 260 units; the air-jump probe looks further, its flights being longer.
+    const reachPad = c.airJumpProbe ? 480 : 260;
+    const near = (x0, x1) => solids.filter(s => s.x + s.width > x0 - reachPad && s.x < x1 + reachPad);
     for (const s of surfaces) {
       if (s.x1 < window.x0 || s.x0 > window.x1) continue;
       const local = near(s.x0, s.x1);
@@ -469,6 +474,17 @@
             outcomes.get(key).push(to);
           }
           add(s, to, { kind: jump ? 'jump' : 'drop', x, dir, vx, ticks: landing.ticks, robust: jump ? robust : null, safe });
+        }
+        // Probe (tests only): every landing an air jump could add, at a
+        // spread of timings from take-off to the fall, counted as a full
+        // route edge, so a gate check sees the double jump's whole reach.
+        if (c.airJumpProbe && m.airJumpSpeed) {
+          for (const [dir, vx, jump, release] of tries) for (const airAt of [4, 10, 16, 22, 30, 42]) {
+            const landing = simulate(c, local, x, dir, vx, jump, release, airAt);
+            if (!landing) continue;
+            const to = surfaceUnder(surfaces, landing.x, w, landing.feet);
+            if (to && to !== s) add(s, to, { kind: 'air', x, dir, vx, ticks: landing.ticks, robust: true, safe: true });
+          }
         }
         for (const [key, targets] of outcomes) {
           const dir = Number(key.slice(4));
@@ -1037,12 +1053,23 @@
   // generated levels (every anchor reachable with that phase's doors shut,
   // and no reachable surface stranded), and each door must actually gate:
   // shut, the far side of its connector is out of reach; open, it is not.
+  // A gate's solid (a story door or an encounter seal) fills its connector.
+  // Where the connector is open above (a trail under the sky, a ledge at the
+  // world's top edge), the solid also rises GATE_RISE further, or up to the
+  // first solid overhead, so no jump (the air jump included) clears it; `vis`
+  // keeps the connector's own box for drawing.
+  const GATE_RISE = 160;
+  function gateSolid(solids, x, top, bottom, extra = {}) {
+    const over = solids.filter(o => o.role !== 'cover' && o.x < x + 16 && o.x + o.width > x && o.y + o.height <= top + 0.5 && o.y + o.height > top - GATE_RISE);
+    const y = over.length ? Math.min(top, Math.max(...over.map(o => o.y + o.height))) : top - GATE_RISE;
+    return { type: 'door', role: 'door', x, y, width: 16, height: bottom - y, vis: { y: top, height: bottom - top }, ...extra };
+  }
   function placeNamed(layout, config, spec, options = {}) {
     const doors = (spec.doors || []).map(d => {
       const conn = layout.connectors.find(k => k.id === d.connector);
       if (!conn) throw new Error(`door ${d.id}: no connector ${d.connector}`);
       const [x, top, bottom] = conn.at;
-      return { id: d.id, until: d.until, untilStep: d.untilStep, label: d.label, connector: conn.id, solid: { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: d.id } };
+      return { id: d.id, until: d.until, untilStep: d.untilStep, label: d.label, connector: conn.id, solid: gateSolid(layout.solids, x, top, bottom, { door: d.id }) };
     });
     const anchors = {};
     const checks = [];
@@ -1111,7 +1138,7 @@
         const room = layout.rooms.find(r => r.id === roomId);
         // Every lock shut at once (and the story doors): a retreat through the
         // room's own entrance is allowed; a way around a lock is not.
-        const locks = layout.connectors.filter(k => k.lock).map(k => ({ solid: { type: 'door', role: 'door', x: k.at[0], y: k.at[1], width: 16, height: k.at[2] - k.at[1] } }));
+        const locks = layout.connectors.filter(k => k.lock).map(k => ({ solid: gateSolid(layout.solids, k.at[0], k.at[1], k.at[2]) }));
         const solids = [...layout.solids, ...doors.map(d => d.solid), ...locks.map(l => l.solid)];
         const surfaces = extractSurfaces(solids);
         const { edges } = buildGraph(c, solids, layout.ladders, surfaces, { x0: -Infinity, x1: Infinity });
@@ -1185,7 +1212,7 @@
     return { ok, fallback: false, named: true, anchors, doors: doors.map(d => ({ id: d.id, until: d.until, untilStep: d.untilStep, label: d.label, connector: d.connector, solid: d.solid })), checks, gates, validation };
   }
 
-  const api = { build, placeStory, buildAuthored, placeNamed, authoredNavigation, compileMission, STAGE_PLANS, moveBody, steer, overlaps, jumpHeight, extractSurfaces, surfaceUnder, shortestPath, reach, buildGraph, mulberry32, SLAB, CATWALK, WALL, LADDER_WIDTH, HEADROOM };
+  const api = { gateSolid, build, placeStory, buildAuthored, placeNamed, authoredNavigation, compileMission, STAGE_PLANS, moveBody, steer, overlaps, jumpHeight, extractSurfaces, surfaceUnder, shortestPath, reach, buildGraph, mulberry32, SLAB, CATWALK, WALL, LADDER_WIDTH, HEADROOM };
   root.SpaceStation = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

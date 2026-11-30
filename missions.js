@@ -84,7 +84,12 @@
         ladders: [[1300, L1, L0]],
         zones: { breach: [880, 248, 1000, L0] },
         // The deck's long fight needs rounds on hand for a fresh pistol.
-        supplies: [['ammo', 'pistol', 1180, L0], ['ammo', 'pistol', 1700, L1]],
+        // The Hard-only cache, behind the barricade the fight is held from: on
+        // Hard the deck's quota (23 Breach Infantry) outlasted the starting
+        // rounds, and the supply audit saw first-clear runs dry for 1-12 s at
+        // 19-21 of 23 here, held at that barricade with both caches out of
+        // reach (one beyond it, one up on the deck). Normal keeps its two.
+        supplies: [['ammo', 'pistol', 1180, L0], ['ammo', 'pistol', 1700, L1], ['ammo', 'pistol', 936, L0, 12, { difficulty: ['hard'] }]],
         shade: [[804, 402, 436, 126, 0.25]],
         foreground: [[1120, 248, 16, 140], [1480, 402, 14, 126]],
         encounters: [
@@ -238,7 +243,7 @@
     world: { width: 6600 },
     roster: {
       dinosaur: { base: 'jungle-dinosaur', label: 'Dinosaurs' },
-      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' }
+      ranger: { base: 'jungle-dark-elf', label: 'Rangers' }
     },
     start: { x: 150, y: L0 },
     // The hauler's ramp holds until the gantry's last wave is down (with the room locks' safety timeout).
@@ -262,7 +267,9 @@
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
-          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+          // `firstDelay`: the first dinosaur waits 6 s, so the crash and the Commander's orders land first
+          // (the fight still starts before anyone can cross the basin, so its gate holds).
+          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], firstDelay: 6000, budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
         ]
       },
       {
@@ -275,7 +282,12 @@
         zones: { ravine: [1310, 0, 1500, L0] },
         foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
         encounters: [
-          { quota: { id: 'jungle/ravine-floor', kills: 11 }, steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
+          { quota: { id: 'jungle/ravine-floor', kills: 11 }, steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]],
+            // Local pounce tuning (index.js pounceSpeed): the ravine's open floor let
+            // dinosaurs crowd in and leap from point blank, where no dodge works (the
+            // documented Hard death loop). Here they hold off (~150 from centre),
+            // never start closer than 90 and aim the leap at where the player stood.
+            tuning: { pounce: { minGap: 90, holdRange: 150, aim: true } } }
         ]
       },
       {
@@ -336,7 +348,8 @@
         ladders: [[6040, L1, L0], [6300, L2, L1]],
         supplies: [['health', 6100, L0, 15]],
         encounters: [
-          { quota: { id: 'jungle/freight-gantry', kills: 13 }, steps: ['hauler'], budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
+          // Not before the hauler is seen and the boarding order given.
+          { quota: { id: 'jungle/freight-gantry', kills: 13 }, steps: ['hauler'], after: 'hauler-reveal', budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
         ]
       }
     ],
@@ -392,7 +405,7 @@
         zones: { scan: [280, 0, 620, L0] },
         foreground: [[560, 300, 70, 34, 'neon-fixture']],
         encounters: [
-          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], firstDelay: 4000, budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
         ]
       },
       {
@@ -498,7 +511,7 @@
     version: 1,
     world: { width: 7000 },
     roster: {
-      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' },
+      ranger: { base: 'jungle-dark-elf', label: 'Rangers' },
       guardian: { base: 'robot', label: 'Archive Sentries' }
     },
     start: { x: 150, y: L0 },
@@ -631,6 +644,403 @@
       { id: 'extraction-passage', from: 'archive', to: 'extraction-passage', kind: 'doorway', at: [5800, 262, L1] }
     ]
   };
+
+  // ------------------------------------------------------------ Set dressing
+  // Each room's `decor`: hand-placed, non-solid set dressing in depth layers
+  // (record formats in index.js, above drawDecorDepth). Sprites name a set:
+  // props (assets/environments/industrial), city and ruins (the CyberCity
+  // and Ruins parallax strips) or kit (the stage's own objects atlas).
+  // Composition rules:
+  //   - detail gathers at entrances, machinery, objectives and landmark
+  //     reveals; the stretches between stay quiet;
+  //   - back-wall pieces are dimmed and kept off walkable heights, so no
+  //     prop reads as a ledge or as cover;
+  //   - nothing front-layer sits over a door, ladder, anchor or enemy entry,
+  //     and front pieces fade while they cover the player or an enemy.
+  // Decor never changes collision, routes, gates or checkpoints.
+  function decorate(mission, byRoom) {
+    for (const room of mission.rooms) if (byRoom[room.id]) room.decor = byRoom[room.id];
+    const unknown = Object.keys(byRoom).filter(id => !mission.rooms.some(r => r.id === id));
+    if (unknown.length) throw new Error(`${mission.id}: decor for unknown rooms: ${unknown.join(', ')}`);
+  }
+  const AMBER = 'rgba(244,190,110,0.5)', ALARM = 'rgba(255,92,72,0.42)', SCREEN = 'rgba(120,230,235,0.45)';
+
+  // Space Station: one orbital facility. The collar's clamps and cable run
+  // lead into quarantine, whose doors are framed in ribbed columns under
+  // red warning lights; observation is a console and its broken instruments
+  // against the planet; one amber power run climbs from the reactor coupling
+  // up the gantry to the scuttle console, where every tray converges.
+  decorate(station, {
+    'docking-collar': [
+      ['back', 'props:truss-beam', 0, 248, 18, { hang: true, w: 780, tile: true, alpha: 0.85 }],
+      // Docking clamps beside the shuttle hatch.
+      ['back', 'props:rail-endcap', 196, 492, 24, { flip: true }],
+      // The collar's cable run feeds the door's breaker cabinet.
+      ['back', 'props:cable-tray', 300, 410, 12, { w: 352, tile: true, alpha: 0.75 }],
+      ['back', 'props:conduit-junction', 650, 424, 22],
+      ['back', 'props:breaker-cabinet', 694, 528, 60],
+      ['back', 'props:bulkhead-trim', 752, 528, 104],
+      ['back', 'props:wall-lamp', 718, 430, 22],
+      ['glow', 730, 444, 44, AMBER, { flicker: true }],
+      ['glow', 110, 474, 80, 'rgba(244,195,123,0.22)'],
+      // Route cue: the shuttle hatch lights once the escape is on.
+      ['cue', 214, 432, { step: 'escape' }]
+    ],
+    'quarantine-deck': [
+      // The breached door: a lintel and a ribbed column, red light either side.
+      ['back', 'props:truss-beam', 806, 438, 14, { w: 70 }],
+      ['back', 'props:ribbed-column', 806, 528, 150, { tone: 'shade' }],
+      ['glow', 812, 430, 64, ALARM, { pulse: 2400 }],
+      // The cable run carries on from the collar to the deck's vent stack.
+      ['back', 'props:cable-tray', 860, 302, 14, { w: 300, tile: true }],
+      ['back', 'props:vent-panel', 1160, 322, 40],
+      // Under the deck: one vent, one lamp, one cabinet; quiet between.
+      ['back', 'props:vent-panel', 1420, 474, 40],
+      ['back', 'props:wall-lamp', 1500, 424, 18],
+      ['glow', 1510, 436, 40, AMBER, { flicker: true }],
+      ['back', 'props:breaker-cabinet', 1690, 528, 56],
+      // The far exits framed: a column at the crawlway, trim at the catwalk.
+      ['back', 'props:ribbed-column', 1838, 528, 120, { tone: 'shade' }],
+      ['back', 'props:bulkhead-trim', 1842, 388, 136],
+      ['back', 'props:cable-tray', 1260, 262, 12, { hang: true, w: 570, tile: true, alpha: 0.8 }],
+      ['glow', 1864, 470, 52, ALARM, { pulse: 2400 }]
+    ],
+    'service-crawlway': [
+      ['back', 'props:cable-tray', 1900, 482, 10, { hang: true, w: 1220, tile: true, alpha: 0.7 }],
+      ['back', 'props:vent-panel', 2300, 520, 24],
+      ['back', 'props:vent-panel', 2780, 520, 24],
+      ['glow', 2312, 506, 30, AMBER, { flicker: true, alpha: 0.7 }],
+      ['glow', 2792, 506, 30, AMBER, { flicker: true, alpha: 0.7 }]
+    ],
+    'cargo-catwalk': [
+      ['back', 'props:truss-beam', 1960, 232, 16, { w: 1100, tile: true, alpha: 0.7 }],
+      ['back', 'props:rail-endcap', 2196, 376, 18],
+      ['back', 'props:rail-endcap', 2860, 376, 18],
+      ['back', 'props:wall-lamp', 2470, 300, 20],
+      ['glow', 2480, 312, 46, AMBER, { flicker: true }]
+    ],
+    'bay-plenum': [
+      ['back', 'props:cable-tray', 3230, 402, 12, { hang: true, w: 640, tile: true, alpha: 0.75 }],
+      ['back', 'props:vent-panel', 3460, 476, 38],
+      ['back', 'props:wall-lamp', 3660, 432, 18],
+      ['glow', 3670, 444, 42, AMBER, { flicker: true }],
+      ['back', 'props:breaker-cabinet', 3820, 528, 56]
+    ],
+    'observation-bay': [
+      // The analyst's console behind her, its twin knocked dark, an
+      // instrument mast and the frame's pipework against the planet.
+      ['back', 'props:cable-tray', 3150, 248, 12, { hang: true, w: 720, tile: true, alpha: 0.8 }],
+      ['lit', 'props:observation-console', 3482, 388, 52],
+      ['glow', 3512, 360, 46, SCREEN, { flicker: true }],
+      ['back', 'props:observation-console', 3646, 388, 40, { flip: true, tone: 'shade' }],
+      ['glow', 3668, 368, 26, SCREEN, { flicker: true, alpha: 0.6 }],
+      ['back', 'props:bulkhead-trim', 3300, 388, 110, { tone: 'shade' }],
+      ['back', 'props:vent-panel', 3770, 340, 30]
+    ],
+    'crew-quarters': [
+      ['back', 'props:vent-panel', 3640, 210, 32],
+      ['back', 'props:wall-lamp', 3460, 200, 18],
+      ['glow', 3470, 212, 40, AMBER, { flicker: true }]
+    ],
+    'engineering-entry': [
+      ['back', 'props:breaker-cabinet', 3934, 388, 56],
+      ['back', 'props:conduit-junction', 4236, 330, 22],
+      ['back', 'props:wall-lamp', 4320, 310, 20],
+      ['glow', 4330, 322, 44, AMBER, { flicker: true }]
+    ],
+    'reactor-floor': [
+      // The reactor coupling: the power run's source.
+      ['back', 'props:conduit-junction', 5360, 492, 30],
+      ['back', 'props:breaker-cabinet', 5290, 528, 60],
+      ['back', 'props:breaker-cabinet', 5428, 528, 60, { flip: true }],
+      ['glow', 5404, 476, 70, 'rgba(255,170,90,0.4)', { pulse: 3200 }],
+      // Run high on the wall (well above head height), so it never reads as a wire across the lane.
+      ['trace', [[5396, 470], [5396, 414], [4486, 414], [4486, 130], [4876, 130], [4876, 60], [5660, 60]], { lamp: 'rgba(255,190,110,0.7)', width: 5 }],
+      // A service stop on the way, and the drop from the console.
+      ['back', 'props:breaker-cabinet', 4700, 528, 52],
+      ['back', 'props:rail-endcap', 5980, 470, 24, { flip: true }],
+      ['back', 'props:wall-lamp', 6080, 430, 20],
+      ['glow', 6090, 442, 44, AMBER, { flicker: true }],
+      // Route cue: the service gate home, lit once it opens with the countdown.
+      ['cue', 3922, 426, { open: 'service-gate' }]
+    ],
+    'gantry-landing': [
+      ['back', 'props:wall-lamp', 4640, 180, 18],
+      ['glow', 4650, 192, 40, AMBER, { flicker: true }]
+    ],
+    'upper-gantry': [
+      ['back', 'props:conduit-junction', 4880, 72, 20],
+      ['back', 'props:wall-lamp', 5160, 70, 18],
+      ['glow', 5170, 82, 40, AMBER, { flicker: true }]
+    ],
+    'scuttle-console': [
+      // Every route ends here: trays from both sides into the console.
+      ['back', 'props:cable-tray', 5320, 48, 12, { w: 270, tile: true }],
+      ['back', 'props:cable-tray', 5780, 48, 12, { w: 250, tile: true }],
+      ['back', 'props:breaker-cabinet', 5592, 108, 54],
+      ['lit', 'props:observation-console', 5648, 108, 62],
+      ['back', 'props:breaker-cabinet', 5740, 108, 54, { flip: true }],
+      ['back', 'props:conduit-junction', 5604, 54, 20],
+      ['back', 'props:conduit-junction', 5750, 54, 20, { flip: true }],
+      ['glow', 5684, 74, 56, SCREEN, { flicker: true }],
+      ['glow', 5684, 40, 90, ALARM, { pulse: 1800, alpha: 0.6 }],
+      // Route cue: the drop to the reactor floor, the way out once armed.
+      ['cue', 6030, 84, { step: 'escape' }]
+    ]
+  });
+
+  // Jungle Planet: a research colony being swallowed. The basin and ravine
+  // are big shaded stone and root masses at scale; the canopy closes in
+  // with hanging vines; the colony's hardware (pylons, cabinets, vents,
+  // junctions) appears from the annex on, grown over, and one green power
+  // run leaves the annex generator for the relay. The upload defense keeps
+  // its four entries and the hauler climb its ledges clear.
+  const MOSS = 'rgba(130,255,190,0.32)', RELAY = 'rgba(140,240,190,0.42)';
+  decorate(jungle, {
+    'crash-basin': [
+      ['mid', 'kit:mossy-boulder', 60, 528, 230, { tone: 'haze', alpha: 0.8 }],
+      ['mid', 'kit:fallen-trunk', 760, 548, 110, { tone: 'haze', alpha: 0.5, flip: true }],
+      // A colony survey pylon, already under the vines.
+      ['back', 'props:bulkhead-trim', 300, 528, 132],
+      ['back', 'kit:hanging-vines', 280, 396, 76, { hang: true }],
+      ['back', 'kit:fern-clump', 150, 528, 24],
+      ['back', 'kit:glowing-fungi', 720, 528, 20],
+      ['glow', 732, 518, 30, MOSS, { pulse: 4200 }]
+    ],
+    'ravine-floor': [
+      // The open ravine: walls of stone at a scale the canopy never shows.
+      ['mid', 'kit:stone-ledge', 1330, 540, 270, { tone: 'haze', alpha: 0.85 }],
+      ['mid', 'kit:stone-ledge', 2520, 540, 300, { tone: 'haze', alpha: 0.85, flip: true }],
+      ['near', 'kit:mossy-boulder', 1960, 556, 140, { alpha: 0.7 }],
+      ['back', 'kit:fern-clump', 1480, 528, 26],
+      ['back', 'kit:fern-clump', 1860, 528, 22, { flip: true }],
+      ['back', 'kit:glowing-fungi', 2780, 528, 20],
+      ['glow', 2792, 518, 30, MOSS, { pulse: 4200 }]
+    ],
+    'canopy': [
+      // The canopy passage: close, hung with vines; glow fungi under the boughs.
+      ['back', 'kit:hanging-vines', 1420, 0, 120, { hang: true }],
+      ['back', 'kit:hanging-vines', 2050, 0, 150, { hang: true, flip: true }],
+      ['back', 'kit:hanging-vines', 2740, 0, 110, { hang: true }],
+      ['back', 'kit:glowing-fungi', 1880, 258, 16, { hang: true }],
+      ['glow', 1890, 268, 26, MOSS, { pulse: 3600 }],
+      ['back', 'kit:glowing-fungi', 2470, 258, 16, { hang: true, flip: true }],
+      ['glow', 2480, 268, 26, MOSS, { pulse: 3600 }],
+      // Route cue (quiet: the hidden way): the annex roof hatch.
+      ['cue', 2966, 208, { open: 'canopy-roof', quiet: true }],
+      // Hangs over the high bough walk: it fades whenever someone is under it.
+      ['front', 'kit:hanging-vines', 1900, 140, 90, { hang: true }]
+    ],
+    'research-annex': [
+      // Colony hardware, worn and grown over: the generator stack under the
+      // deck sends the power run out of the annex door toward the relay.
+      ['back', 'props:breaker-cabinet', 3220, 528, 58],
+      ['back', 'kit:hanging-vines', 3206, 262, 64, { hang: true }],
+      ['back', 'props:vent-panel', 3360, 474, 40],
+      ['back', 'props:wall-lamp', 3480, 412, 18],
+      ['glow', 3490, 424, 38, AMBER, { flicker: true, alpha: 0.7 }],
+      ['back', 'props:breaker-cabinet', 3910, 528, 56],
+      ['back', 'props:conduit-junction', 3964, 470, 22],
+      ['glow', 3986, 458, 34, RELAY, { pulse: 2600 }],
+      ['trace', [[3990, 456], [4060, 456], [4060, 446], [4258, 446], [4258, 300], [5080, 300], [5520, 300], [5520, 470]], { lamp: 'rgba(140,240,190,0.75)', color: '#14211b', width: 5 }],
+      ['back', 'props:cable-tray', 3620, 402, 10, { hang: true, w: 440, tile: true, alpha: 0.7 }]
+    ],
+    'relay-perimeter': [
+      ['mid', 'kit:mossy-boulder', 4560, 560, 220, { tone: 'haze', alpha: 0.8 }],
+      // Pylons carrying the power run over the perimeter.
+      ['back', 'props:bulkhead-trim', 4232, 528, 236],
+      ['back', 'props:conduit-junction', 4238, 312, 22],
+      ['back', 'props:conduit-junction', 5052, 312, 22, { flip: true }],
+      ['back', 'kit:hanging-vines', 5020, 290, 60, { hang: true, flip: true }],
+      ['back', 'kit:fern-clump', 4200, 528, 22]
+    ],
+    'relay-chamber': [
+      // The relay: its console lit at the anchor, the run arriving from above;
+      // the four entries (both blocks, both floor ends) stay bare.
+      ['back', 'props:conduit-junction', 5498, 316, 24],
+      ['lit', 'props:observation-console', 5462, 528, 58],
+      ['glow', 5496, 496, 60, RELAY, { pulse: 2600 }],
+      ['back', 'props:breaker-cabinet', 5390, 528, 54],
+      ['back', 'props:breaker-cabinet', 5566, 528, 54, { flip: true }],
+      ['back', 'props:vent-panel', 5250, 330, 34],
+      ['back', 'props:vent-panel', 5700, 330, 34, { flip: true }],
+      ['back', 'kit:hanging-vines', 5140, 262, 70, { hang: true }],
+      // Route cue: the facility fence, the freight shortcut once the relay has power.
+      ['cue', 5880, 426, { open: 'freight-fence' }]
+    ],
+    'freight-gantry': [
+      ['mid', 'kit:stone-ledge', 6320, 560, 260, { tone: 'haze', alpha: 0.8, flip: true }],
+      // The hauler's side: its rail under the high slab, lamps at the climb.
+      ['back', 'props:truss-beam', 6250, 262, 16, { hang: true, w: 350, tile: true, alpha: 0.8 }],
+      ['back', 'props:wall-lamp', 6080, 330, 18],
+      ['glow', 6090, 342, 40, AMBER, { flicker: true }],
+      ['back', 'props:wall-lamp', 6460, 200, 18],
+      ['glow', 6470, 212, 40, AMBER, { flicker: true }]
+    ]
+  });
+
+  // CyberCity: the far skyline and its transit ring, the freight district
+  // in the middle distance, and the utility blocks near. Exposed routes
+  // (scan lane, neon roof, courier berth) show the ring and gantries; the
+  // utility tunnel is ductwork, wet bulkheads and dim maintenance lamps.
+  // Each stop reads at a glance: the scan lane's blue checkpoint, the toll
+  // alley's magenta and amber, the impound's red warning lamps over its
+  // cargo rails, the courier berth's cyan berth lights.
+  const POLICE = 'rgba(90,150,255,0.4)', TOLL = 'rgba(255,90,200,0.34)', WARN = 'rgba(255,70,60,0.42)', BERTH = 'rgba(110,230,255,0.4)';
+  decorate(cyber, {
+    'scan-lane': [
+      ['far', 'city:far-skyline', -120, 470, 190],
+      ['mid', 'city:freight-district', 80, 520, 150],
+      // The checkpoint: scanner cabinets either side, blue police light.
+      ['back', 'props:breaker-cabinet', 300, 528, 58],
+      ['back', 'props:breaker-cabinet', 608, 528, 58, { flip: true }],
+      ['glow', 330, 460, 46, POLICE, { pulse: 1500 }],
+      ['glow', 636, 460, 46, POLICE, { pulse: 1500 }],
+      ['back', 'props:cable-tray', 360, 470, 12, { w: 240, tile: true, alpha: 0.8 }]
+    ],
+    'toll-alley': [
+      // Street tax: a lit toll cabinet, neon, hanging cables, magenta and amber.
+      ['lit', 'props:breaker-cabinet', 1430, 528, 62],
+      ['glow', 1456, 470, 56, TOLL, { flicker: true }],
+      ['lit', 'kit:neon-fixture', 1560, 330, 30],
+      ['glow', 1592, 316, 60, TOLL, { flicker: true }],
+      ['back', 'kit:cables-and-pipes', 1700, 262, 46, { hang: true }],
+      ['back', 'kit:cables-and-pipes', 1300, 262, 40, { hang: true, flip: true }],
+      ['back', 'props:vent-panel', 1880, 340, 38],
+      ['lit', 'kit:neon-fixture', 1760, 420, 26, { flip: true }],
+      ['glow', 1788, 408, 52, 'rgba(255,170,80,0.32)', { flicker: true }],
+      ['back', 'props:wall-lamp', 2000, 300, 20],
+      ['glow', 2010, 312, 44, AMBER, { flicker: true }],
+      // Route cues at the fork, once the toll is paid: the tunnel lit, the roof stair quieter.
+      ['cue', 2286, 426, { open: 'alley-tunnel' }],
+      ['cue', 2286, 286, { open: 'alley-stair', quiet: true }]
+    ],
+    'utility-tunnel': [
+      ['back', 'props:cable-tray', 2324, 454, 12, { hang: true, w: 1476, tile: true, alpha: 0.75 }],
+      ['wet', 2480, 466, 528, 90], ['wet', 3060, 466, 528, 120], ['wet', 3560, 466, 528, 80],
+      ['back', 'props:wall-lamp', 2560, 500, 16], ['glow', 2568, 510, 30, AMBER, { flicker: true, alpha: 0.6 }],
+      ['back', 'props:vent-panel', 2860, 482, 18],
+      ['back', 'props:wall-lamp', 3200, 500, 16], ['glow', 3208, 510, 30, AMBER, { flicker: true, alpha: 0.6 }],
+      ['back', 'props:conduit-junction', 3460, 486, 16],
+      // Route cue: the shutter into the impound (it replaces the last maintenance lamp).
+      ['cue', 3786, 468, { open: 'tunnel-impound' }]
+    ],
+    'neon-roof': [
+      // The exposed route: the transit ring over the towers, the freight
+      // gantries between, a utility block close by.
+      ['far', 'city:far-skyline', 2150, 360, 240],
+      ['mid', 'city:freight-district', 2350, 400, 150],
+      ['near', 'city:utility-right', 3380, 404, 120],
+      ['cue', 3786, 352, { open: 'roof-impound', quiet: true }]
+    ],
+    'impound': [
+      ['far', 'city:far-skyline', 4400, 176, 130, { p: 0.3 }],
+      // Cargo rails under the decks, capped at their ends; red lamps at the
+      // lockdown door and at the terminal's breaker cabinet.
+      ['back', 'props:truss-beam', 4400, 262, 16, { hang: true, w: 840, tile: true, alpha: 0.8 }],
+      ['back', 'props:rail-endcap', 5214, 262, 22, { hang: true, flip: true }],
+      ['back', 'props:rail-endcap', 4424, 402, 22, { hang: true, flip: true }],
+      ['glow', 3880, 448, 50, WARN, { pulse: 1400 }],
+      ['lit', 'props:breaker-cabinet', 5010, 248, 56],
+      ['glow', 5032, 200, 46, WARN, { pulse: 1400 }],
+      ['back', 'props:wall-lamp', 4260, 440, 18], ['glow', 4270, 452, 40, AMBER, { flicker: true }],
+      ['back', 'props:vent-panel', 4800, 480, 40],
+      // Impound bays on the floor: dividers, each with its red lamp.
+      ['back', 'props:bulkhead-trim', 4196, 528, 126], ['glow', 4210, 410, 36, WARN, { pulse: 1400 }],
+      ['back', 'props:bulkhead-trim', 4616, 528, 126], ['glow', 4630, 410, 36, WARN, { pulse: 1400 }],
+      ['back', 'props:bulkhead-trim', 5036, 528, 126], ['glow', 5050, 410, 36, WARN, { pulse: 1400 }],
+      // Route cues. The climb: a conduit from the lockdown door up beside
+      // each ladder to the terminal cabinet, pulsing toward it until it is used.
+      ['trace', [[3880, 470], [4022, 470], [4022, 404], [4422, 404], [4422, 176], [5010, 176]], { lead: 'terminal', lamp: 'rgba(255,190,110,0.75)', width: 4 }],
+      // Then the berth: a cyan run along the cargo rail toward it, and a lamp at each way through, once they open.
+      ['trace', [[4420, 272], [5560, 272]], { open: 'impound-gate', lamp: 'rgba(110,230,255,0.8)', width: 3 }],
+      ['cue', 5262, 146, { open: 'terminal-chute' }],
+      ['cue', 5262, 426, { open: 'impound-gate' }]
+    ],
+    'courier-berth': [
+      ['far', 'city:far-skyline', 5300, 450, 200],
+      ['mid', 'city:freight-district', 5420, 500, 160],
+      ['near', 'city:utility-left', 6060, 540, 140],
+      ['back', 'props:rail-endcap', 5504, 262, 20, { hang: true, flip: true }],
+      ['glow', 6420, 470, 60, BERTH, { pulse: 2200 }],
+      ['glow', 6540, 470, 60, BERTH, { pulse: 2200 }]
+    ]
+  });
+
+  // Ancient Planet Ruins: mesas far off, then the broken ring gateway as the
+  // approach's landmark, near colonnades on the terrace. Inside, the lower
+  // tunnel is low rubble under warm bronze lamps, the gallery tall and lit
+  // pale from above; small mineral glints grow brighter toward each power
+  // terminal. The archive is framed dark; the extraction opens out again.
+  const MINERAL = a => `rgba(110,230,210,${a})`, LAMP = 'rgba(255,180,90,0.42)', DAY = 'rgba(255,225,170,0.22)';
+  decorate(desert, {
+    'dunes': [
+      // Depth from the exterior in: mesas far off, a broken colonnade between
+      // (the painted backdrop carries the distant gateway).
+      ['far', 'ruins:far-mesas', -60, 470, 200],
+      ['mid', 'ruins:colonnade-ruin', 260, 592, 170, { tone: 'haze', alpha: 0.7 }]
+    ],
+    'terrace': [
+      // The gateway revealed close: it stands over the climb to the temple
+      // doors, the landmark the dunes were heading for.
+      ['far', 'ruins:far-mesas', 1400, 450, 180],
+      ['near', 'ruins:ring-gateway', 1930, 430, 290, { p: 0.72, tone: 'shade', alpha: 0.92 }]
+    ],
+    'antechamber': [
+      ['back', 'kit:bronze-lamp', 2690, 262, 26, { hang: true }], ['glow', 2698, 290, 44, LAMP, { flicker: true }],
+      // Mineral glints by the two ways down and up: the routes to the terminals.
+      ['glow', 2776, 380, 22, MINERAL(0.3)], ['glow', 3306, 262, 22, MINERAL(0.3)],
+      // Route cues: a dark conduit from each way to its terminal, lit when
+      // that terminal has power, both into the inner threshold; its lamp
+      // comes on when it opens.
+      ['trace', [[2792, 380], [2792, 276], [3354, 276], [3354, 300]], { powered: 'terminal-a', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }],
+      ['trace', [[3318, 262], [3318, 318], [3354, 318]], { powered: 'terminal-b', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }],
+      ['cue', 3362, 280, { open: 'inner-threshold' }]
+    ],
+    'lower-tunnel': [
+      // Collapsed and low: rubble, warm lamps, glints toward terminal A.
+      ['back', 'kit:collapsed-wall', 2880, 528, 40],
+      ['back', 'kit:masonry-pile', 3560, 528, 30],
+      ['back', 'kit:collapsed-wall', 4250, 528, 34, { flip: true }],
+      ['back', 'kit:bronze-lamp', 2850, 402, 24, { hang: true }], ['glow', 2858, 428, 40, LAMP, { flicker: true }],
+      ['back', 'kit:bronze-lamp', 3600, 402, 24, { hang: true }], ['glow', 3608, 428, 40, LAMP, { flicker: true }],
+      ['glow', 3900, 500, 16, MINERAL(0.22)], ['glow', 4250, 470, 18, MINERAL(0.3)], ['glow', 4470, 490, 22, MINERAL(0.4)],
+      ['glow', 4576, 480, 34, MINERAL(0.5), { pulse: 2800 }],
+      // Route cue: the conduit under the roof from the hub ladder to terminal A.
+      ['trace', [[2800, 414], [4576, 414], [4576, 452]], { lead: 'terminal-a', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }]
+    ],
+    'pillared-gallery': [
+      // Tall and pale-lit from above; glints toward terminal B.
+      ['back', 'ruins:near-glyph-colonnade', 2700, 248, 118, { tone: 'dim' }],
+      ['back', 'ruins:near-arch-colonnade', 3980, 248, 118, { tone: 'dim', flip: true }],
+      ['glow', 3040, 150, 70, DAY], ['glow', 3640, 150, 70, DAY],
+      ['glow', 3950, 236, 16, MINERAL(0.22)], ['glow', 4300, 230, 18, MINERAL(0.3)], ['glow', 4470, 236, 22, MINERAL(0.4)],
+      ['glow', 4576, 212, 34, MINERAL(0.5), { pulse: 2800 }],
+      // Route cue: the conduit under the ceiling from the hub ladder to terminal B.
+      ['trace', [[3320, 136], [4576, 136], [4576, 184]], { lead: 'terminal-b', lamp: 'rgba(110,230,210,0.8)', color: '#1d2224', width: 4 }]
+    ],
+    'sanctum': [
+      ['back', 'ruins:near-arch-colonnade', 3720, 388, 122, { tone: 'dim' }],
+      ['back', 'kit:bronze-lamp', 4150, 262, 24, { hang: true }], ['glow', 4158, 288, 40, LAMP, { flicker: true }]
+    ],
+    'archive': [
+      // The reveal, framed dark: shadowed arches around one mineral light.
+      ['back', 'ruins:near-arch-colonnade', 4930, 388, 240, { tone: 'shade' }],
+      ['glow', 5266, 340, 90, MINERAL(0.42), { pulse: 3600 }],
+      // Route cue (quiet, optional): the crypt ladder down.
+      ['cue', 5132, 368, { step: 'activate', quiet: true }]
+    ],
+    'crypt': [
+      ['back', 'kit:bronze-lamp', 5000, 402, 22, { hang: true }], ['glow', 5008, 426, 36, LAMP, { flicker: true }],
+      ['back', 'kit:masonry-pile', 5716, 528, 28]
+    ],
+    'extraction-passage': [
+      // Out into the open again, toward the courier.
+      ['far', 'ruins:far-mesas', 5900, 470, 210],
+      ['mid', 'ruins:colonnade-ruin', 6300, 520, 230],
+      ['glow', 6880, 440, 120, DAY]
+    ]
+  });
 
   root.SpaceMissions = { station, jungle, cyber, desert };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceMissions;
