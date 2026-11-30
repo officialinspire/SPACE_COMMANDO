@@ -28,7 +28,13 @@ All of these are CC0 1.0, per [assets/audio/field-sfx/README.md](assets/audio/fi
 | robot-move.mp3 | MnG - Mech Step.wav (Freesound) | SergeyIonov |
 | zombie-hurt.mp3 | Monster Sound Effects Pack, monster-3.wav (OpenGameArt) | Ogrebane |
 
-Story cues (radio squelch, the Analyst's signature, playback glitch, seal release, station alarm, courier ignition, archive drone and fly buzz) are synthesized in the game code (`combat-audio.js`) and are original. Menu interface cues (a navigation tick, confirm, back and denied/locked) are also original synthesized recipes in `combat-audio.js`; no audio file is involved. They replaced `select_sfx.mp3` on every menu. Door, relay, blast and ship-fire cues reuse the CC0 clips above. See the Story cues table in [assets/audio/field-sfx/README.md](assets/audio/field-sfx/README.md).
+These cues are original synthesized recipes in the game code (`combat-audio.js`); no audio file is involved:
+
+- **Story cues:** comms open, close and switch; the radio and recording beds; playback start and stop; the Analyst's signature; the playback glitch; seal release; the station alarm; courier ignition; the archive drone and the fly buzz.
+- **Gameplay foley:** the boot-and-gear ground jump, the suit-assist air jump, the suit hit, console interaction, the ammo, gold and health pickups, and the grenade throw.
+- **Interface cues:** the navigation tick, confirm, back, denied/locked and alert. They replaced `select_sfx.mp3` on every menu.
+
+The audit of every shipped cue (keep, remix, replace or retire, and why) is in [assets/audio/field-sfx/README.md](assets/audio/field-sfx/README.md). Door, relay, blast and ship-fire cues reuse the CC0 clips above. See the Story cues table in [assets/audio/field-sfx/README.md](assets/audio/field-sfx/README.md).
 
 ## Typeface
 
@@ -55,8 +61,8 @@ These files ship with the game, but no record in the repository names their crea
   - Iron and Sand (Instrumental Credits)
 
   There's no composer, source or licence for any of them.
-- **Legacy audio:** `menu_background_music.mp3`, `game-background-music.mp3` and `starting-menu-theme-music.mp3`, used as music fallbacks. Also `pistol_shoot.mp3`, `rifle_shoot.mp3`, `shotgun_shoot.mp3`, `laser_shoot.mp3`, `select_sfx.mp3` (now only the in-world interact sound), `player_jump.mp3`, `player_damage.mp3` and `enemy_death.mp3`. They have no source record.
-- **Combat cue bank:** `assets/audio/combat-bank.mp3` has no source record. The README only covers `assets/audio/field-sfx/`.
+- **Legacy audio:** `menu_background_music.mp3`, `game-background-music.mp3` and `starting-menu-theme-music.mp3`, used as music fallbacks. Also `pistol_shoot.mp3`, `rifle_shoot.mp3`, `shotgun_shoot.mp3`, `laser_shoot.mp3`, `select_sfx.mp3`, `player_damage.mp3` and `enemy_death.mp3`, which now play only when Web Audio is unavailable. They have no source record. `player_jump.mp3` is retired and removed.
+- **Combat cue bank:** `assets/audio/combat-bank.mp3` has no source record. It still supplies the enemy tells, attacks and defeats, the dry-fire click and the reload-ready cues; the audit flags it to recover or replace. The README only covers `assets/audio/field-sfx/`.
 - **Art:**
   - the player, enemy, pickup and expansion-enemy sprite sheets (`assets/sprites/`, `assets/characters/`);
   - the station parallax (`assets/station/`, `space_station_parallax.png`);

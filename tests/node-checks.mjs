@@ -114,6 +114,26 @@ vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filena
 const STORY = sandbox.SpaceStory;
 const LAYOUT = sandbox.SpaceStation;
 
+// ------------------------------------------------------------------ audio data
+{
+  const audioSrc = fs.readFileSync(file('combat-audio.js'), 'utf8');
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const recipes = new Set([...audioSrc.matchAll(/^    (\w+)\(ctx, out, t/gm)].map(m => m[1]));
+  const badSynth = Object.entries(STORY.SFX).filter(([, s]) => s.synth && !recipes.has(s.synth)).map(([id, s]) => `${id}:${s.synth}`);
+  check('audio: every story cue\'s synth names a recipe in combat-audio.js', !badSynth.length, badSynth.join());
+  const channels = new Set(['radio', 'present', 'recording']);
+  const badCh = Object.entries(STORY.SPEAKERS).filter(([, sp]) => !channels.has(sp.channel)).map(([id]) => id);
+  check('audio: every speaker declares its channel (radio, present or recording)', !badCh.length, badCh.join());
+  check('audio: radio speakers are on the radio channel, and only they', Object.values(STORY.SPEAKERS).every(sp => Boolean(sp.radio) === (sp.channel === 'radio')));
+  check('audio: the comms and playback cues exist', ['radio-in', 'radio-out', 'comms-switch', 'playback-start', 'playback-stop'].every(id => STORY.SFX[id]));
+  const fx = [...audioSrc.matchAll(/(\w+): \[[\d.]+, '(foley|self|pickup)'/g)].map(m => m[1]);
+  check('audio: foley cues for both jumps, the suit hit, interaction, pickups and the grenade throw', ['jumpGround', 'jumpAir', 'suitHit', 'interact', 'pickupAmmo', 'pickupGold', 'pickupHealth', 'grenadeThrow'].every(n => fx.includes(n)), fx.join());
+  check('audio: the legacy jump clip is retired (no reference left in index.js)', !/player_jump\.mp3|jumpSfx/.test(indexSrc));
+  const credits = fs.readFileSync(file('CREDITS.md'), 'utf8');
+  const clipFiles = [...audioSrc.matchAll(/\['([\w-]+\.mp3)', [\d.]+\]/g)].map(m => m[1]);
+  check('audio: every field clip combat-audio.js loads exists and is credited', clipFiles.length > 10 && clipFiles.every(f => exists('assets/audio/field-sfx/' + f) && credits.includes(f)), clipFiles.filter(f => !credits.includes(f)).join());
+}
+
 // ------------------------------------------------------------------ room decor
 {
   const env = json('assets/environments/manifest.json');

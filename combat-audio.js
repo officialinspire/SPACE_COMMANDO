@@ -52,7 +52,9 @@
     grenadeExplosion: ['grenade-explosion.mp3', 1.4]
   };
   // Grenade blasts get their own small cap so a chain never floods the mix.
-  const voiceLimits = { fire: 5, reload: 2, enemy: 6, hurt: 3, move: 2, blast: 2 };
+  // Attack tells have their own group, so attacks and defeats filling the
+  // enemy group can never cut a windup cue.
+  const voiceLimits = { fire: 5, reload: 2, enemy: 6, tell: 3, hurt: 3, move: 2, blast: 2 };
   // Story cues share the SFX master but have their own bus, cap and stop-all.
   const STORY_VOICE_LIMIT = 4;
   // Interface cues: their own quiet bus and a cap of two, so a held arrow
@@ -148,19 +150,23 @@
   document.addEventListener('visibilitychange', () => {
     if (!context) return;
     // Pending, delayed and looping story cues (and interface cues) never survive a hidden tab.
-    if (document.hidden) { stopStory(); stopUi(); }
+    if (document.hidden) { stopStory(); stopUi(); stopFx(); }
     if (document.hidden) context.suspend().catch(() => {});
     else if (unlocked) context.resume().catch(() => {});
   });
 
-  // Enemy warnings briefly duck gunfire so they stay audible under sustained fire.
+  // Enemy warnings duck gunfire so they stay audible under sustained fire:
+  // to 0.32 within 25 ms, held 0.3 s (a windup's length), back over 0.4 s.
+  // Measured in tests/audio-audition.mjs (tells): at 0.55 a tell sat only
+  // 0-3 dB over automatic rifle fire.
+  const TELL_DUCK = 0.32;
   function duckFire() {
     const now = context.currentTime;
     fireBus.gain.cancelScheduledValues(now);
     fireBus.gain.setValueAtTime(fireBus.gain.value, now);
-    fireBus.gain.linearRampToValueAtTime(0.55, now + 0.03);
-    fireBus.gain.setValueAtTime(0.55, now + 0.28);
-    fireBus.gain.linearRampToValueAtTime(1, now + 0.65);
+    fireBus.gain.linearRampToValueAtTime(TELL_DUCK, now + 0.025);
+    fireBus.gain.setValueAtTime(TELL_DUCK, now + 0.3);
+    fireBus.gain.linearRampToValueAtTime(1, now + 0.7);
   }
 
   function release(voice) {
@@ -179,6 +185,7 @@
 
   function play(name, group, volume, pan = 0) {
     if (!context || context.state !== 'running') return false;
+    if (name.endsWith('Warn') && group === 'enemy') group = 'tell';
     const clip = clips[name];
     if (!clip && (!bank || !cues[name])) return false;
     const voices = active.filter(voice => voice.group === group);
@@ -251,16 +258,6 @@
   }
   // Each recipe wires into `out` from time t and returns its length in seconds.
   const RECIPES = {
-    // Radio key-up or release: a short band-limited noise burst with a click.
-    squelch(ctx, out, t, o) {
-      const dur = o.release ? 0.09 : 0.07;
-      const n = noiseSource(ctx, t, dur);
-      const bp = filter(ctx, 'bandpass', o.release ? 1500 : 2100, 1.4);
-      const g = ctx.createGain();
-      env(g.gain, t, [[0, 0], [0.004, 1], [dur * 0.5, 0.5], [dur, 0]]);
-      n.connect(bp).connect(g).connect(out);
-      return dur;
-    },
     // The Analyst's signature: a 1.4 kHz carrier broken by two knocks.
     carrier(ctx, out, t) {
       const dur = 0.62;
@@ -345,6 +342,71 @@
       tone.connect(bp).connect(g).connect(out);
       return dur;
     },
+    // Comms open: the exchange keys up. A soft two-step chirp (1.25 → 1.85 kHz)
+    // through a narrow band, then a short band-limited breath of carrier noise.
+    commsOpen(ctx, out, t) {
+      const dur = 0.15;
+      const bp = filter(ctx, 'bandpass', 1700, 1.6);
+      bp.connect(out);
+      const a = osc(ctx, 'sine', 1250, t, 0.045);
+      const b = osc(ctx, 'sine', 1850, t + 0.04, 0.05);
+      const ga = ctx.createGain(); env(ga.gain, t, [[0, 0], [0.004, 0.5], [0.04, 0.3], [0.045, 0]]);
+      const gb = ctx.createGain(); env(gb.gain, t + 0.04, [[0, 0], [0.004, 0.45], [0.045, 0.25], [0.05, 0]]);
+      a.connect(ga).connect(bp); b.connect(gb).connect(bp);
+      const n = noiseSource(ctx, t + 0.08, 0.07);
+      const ng = ctx.createGain(); env(ng.gain, t + 0.08, [[0, 0], [0.006, 0.55], [0.07, 0]]);
+      n.connect(ng).connect(bp);
+      return dur;
+    },
+    // Comms close: a single falling step and a softer release breath.
+    commsClose(ctx, out, t) {
+      const dur = 0.13;
+      const bp = filter(ctx, 'bandpass', 1450, 1.6);
+      bp.connect(out);
+      const n = noiseSource(ctx, t, 0.06);
+      const ng = ctx.createGain(); env(ng.gain, t, [[0, 0], [0.004, 0.45], [0.06, 0]]);
+      n.connect(ng).connect(bp);
+      const o = osc(ctx, 'sine', 1500, t + 0.05, 0.08);
+      o.frequency.exponentialRampToValueAtTime(950, t + 0.13);
+      const g = ctx.createGain(); env(g.gain, t + 0.05, [[0, 0], [0.004, 0.35], [0.08, 0]]);
+      o.connect(g).connect(bp);
+      return dur;
+    },
+    // Another remote voice on an open channel: one soft key click, no squelch.
+    commsSwitch(ctx, out, t) {
+      const dur = 0.03;
+      const n = noiseSource(ctx, t, dur);
+      const bp = filter(ctx, 'bandpass', 2300, 2.2);
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.002, 0.5], [dur, 0]]);
+      n.connect(bp).connect(g).connect(out);
+      return dur;
+    },
+    // A recovered recording starts: a tape-drive spin-up (a band sweeping up
+    // through noise over a 60 Hz hum), then the archive's stutter.
+    playbackStart(ctx, out, t) {
+      const dur = 0.42;
+      const n = noiseSource(ctx, t, 0.24);
+      const bp = filter(ctx, 'bandpass', 300, 3);
+      bp.frequency.setValueAtTime(300, t);
+      bp.frequency.exponentialRampToValueAtTime(2200, t + 0.22);
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.03, 0.4], [0.2, 0.3], [0.24, 0]]);
+      n.connect(bp).connect(g).connect(out);
+      const hum = osc(ctx, 'sine', 60, t, 0.3);
+      const hg = ctx.createGain(); env(hg.gain, t, [[0, 0], [0.04, 0.25], [0.3, 0]]);
+      hum.connect(hg).connect(out);
+      RECIPES.glitch(ctx, out, t + 0.22);
+      return dur;
+    },
+    // The recording ends: a transport click and a short wow down.
+    playbackStop(ctx, out, t) {
+      const dur = 0.16;
+      const o = osc(ctx, 'triangle', 900, t, 0.14);
+      o.frequency.exponentialRampToValueAtTime(240, t + 0.14);
+      const lp = filter(ctx, 'lowpass', 1800);
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.003, 0.4], [0.14, 0]]);
+      o.connect(lp).connect(g).connect(out);
+      return dur;
+    },
     // Archival playback glitch: a fixed stutter of short tonal blips.
     glitch(ctx, out, t) {
       const pattern = [[0, 1800, 0.025], [0.045, 600, 0.02], [0.07, 2400, 0.018], [0.11, 900, 0.03], [0.16, 1500, 0.02]];
@@ -359,6 +421,198 @@
       return 0.2;
     }
   };
+
+  // ---------------------------------------------------------------------
+  // Gameplay foley: original recipes on the sound-effects master (the same
+  // limiter as combat), each in a small capped group so nothing stacks.
+  // Deterministic and renderable offline, like the story recipes.
+  const FX_RECIPES = {
+    // Ground jump: a boot pushing off (a short low thump with a rubber scuff)
+    // and the kit settling (two small metallic ticks). About 0.12 s.
+    jumpGround(ctx, out, t) {
+      const thump = osc(ctx, 'sine', 120, t, 0.06);
+      thump.frequency.exponentialRampToValueAtTime(62, t + 0.06);
+      const tg = ctx.createGain(); env(tg.gain, t, [[0, 0], [0.003, 0.9], [0.06, 0]]);
+      thump.connect(tg).connect(out);
+      const scuff = noiseSource(ctx, t, 0.05);
+      const sb = filter(ctx, 'bandpass', 1100, 1.2);
+      const sg = ctx.createGain(); env(sg.gain, t, [[0, 0], [0.004, 0.35], [0.05, 0]]);
+      scuff.connect(sb).connect(sg).connect(out);
+      for (const [at, f] of [[0.035, 3300], [0.075, 4200]]) {
+        const tick = noiseSource(ctx, t + at, 0.022);
+        const tb = filter(ctx, 'bandpass', f, 9);
+        const kg = ctx.createGain(); env(kg.gain, t + at, [[0, 0], [0.001, 0.8], [0.022, 0]]);
+        tick.connect(tb).connect(kg).connect(out);
+      }
+      return 0.12;
+    },
+    // Air jump: the suit assist, a restrained rising pulse (230 → 380 Hz)
+    // with a soft high air puff. Pitched and shaped apart from the boots.
+    jumpAir(ctx, out, t) {
+      const dur = 0.15;
+      const o = osc(ctx, 'triangle', 230, t, dur);
+      o.frequency.exponentialRampToValueAtTime(380, t + 0.1);
+      const lp = filter(ctx, 'lowpass', 1400);
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.012, 0.5], [0.07, 0.32], [dur, 0]]);
+      o.connect(lp).connect(g).connect(out);
+      const puff = noiseSource(ctx, t, 0.11);
+      const hp = filter(ctx, 'highpass', 2600);
+      const pg = ctx.createGain(); env(pg.gain, t, [[0, 0], [0.01, 0.22], [0.11, 0]]);
+      puff.connect(hp).connect(pg).connect(out);
+      return dur;
+    },
+    // The player is hit: a dull suit impact and a short armour crackle.
+    suitHit(ctx, out, t) {
+      const thump = osc(ctx, 'sine', 95, t, 0.11);
+      thump.frequency.exponentialRampToValueAtTime(48, t + 0.11);
+      const tg = ctx.createGain(); env(tg.gain, t, [[0, 0], [0.003, 1], [0.11, 0]]);
+      thump.connect(tg).connect(out);
+      const crack = noiseSource(ctx, t, 0.09);
+      const bp = filter(ctx, 'bandpass', 1900, 0.9);
+      const cg = ctx.createGain(); env(cg.gain, t, [[0, 0], [0.002, 0.7], [0.03, 0.25], [0.09, 0]]);
+      crack.connect(bp).connect(cg).connect(out);
+      return 0.12;
+    },
+    // Using a story console or switch: a soft dry key press and a low acknowledge.
+    interact(ctx, out, t) {
+      const key = noiseSource(ctx, t, 0.015);
+      const kb = filter(ctx, 'bandpass', 2800, 3);
+      const kg = ctx.createGain(); env(kg.gain, t, [[0, 0], [0.001, 0.6], [0.015, 0]]);
+      key.connect(kb).connect(kg).connect(out);
+      const o = osc(ctx, 'sine', 740, t + 0.03, 0.09);
+      const g = ctx.createGain(); env(g.gain, t + 0.03, [[0, 0], [0.006, 0.45], [0.09, 0]]);
+      o.connect(g).connect(out);
+      return 0.12;
+    },
+    // Ammo: two short magazine clicks.
+    pickupAmmo(ctx, out, t) {
+      for (const [at, f] of [[0, 2600], [0.05, 3400]]) {
+        const n = noiseSource(ctx, t + at, 0.025);
+        const b = filter(ctx, 'bandpass', f, 6);
+        const g = ctx.createGain(); env(g.gain, t + at, [[0, 0], [0.001, 0.9], [0.025, 0]]);
+        n.connect(b).connect(g).connect(out);
+      }
+      return 0.08;
+    },
+    // Gold: a small bright two-tone credit chime (1.57 → 2.35 kHz).
+    pickupGold(ctx, out, t) {
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.004, 0.4], [0.05, 0.22], [0.055, 0.4], [0.16, 0]]);
+      osc(ctx, 'sine', 1570, t, 0.06).connect(g);
+      osc(ctx, 'sine', 2350, t + 0.055, 0.105).connect(g);
+      g.connect(out);
+      return 0.16;
+    },
+    // Health: a warm rising pair, slow attack, no click.
+    pickupHealth(ctx, out, t) {
+      const g = ctx.createGain(); env(g.gain, t, [[0, 0], [0.03, 0.4], [0.12, 0.3], [0.26, 0]]);
+      osc(ctx, 'sine', 523, t, 0.26).connect(g);
+      osc(ctx, 'sine', 784, t + 0.08, 0.18).connect(g);
+      g.connect(out);
+      return 0.26;
+    },
+    // Grenade throw: the pin's ting and a short low whoosh.
+    grenadeThrow(ctx, out, t) {
+      const pin = osc(ctx, 'triangle', 3100, t, 0.06);
+      const pg = ctx.createGain(); env(pg.gain, t, [[0, 0], [0.002, 0.28], [0.06, 0]]);
+      pin.connect(pg).connect(out);
+      const w = noiseSource(ctx, t + 0.04, 0.16);
+      const bp = filter(ctx, 'bandpass', 500, 0.8);
+      bp.frequency.setValueAtTime(500, t + 0.04);
+      bp.frequency.exponentialRampToValueAtTime(1400, t + 0.2);
+      const wg = ctx.createGain(); env(wg.gain, t + 0.04, [[0, 0], [0.05, 0.4], [0.16, 0]]);
+      w.connect(bp).connect(wg).connect(out);
+      return 0.2;
+    }
+  };
+  // Volume, group and minimum gap (s) per foley cue.
+  const FX = {
+    jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
+    suitHit: [0.42, 'self', 0.12], pickupAmmo: [0.5, 'pickup', 0.06], pickupGold: [0.2, 'pickup', 0.06], pickupHealth: [0.26, 'pickup', 0.06]
+  };
+  const FX_LIMITS = { foley: 2, self: 1, pickup: 2 };
+  const fxVoices = [];
+  const fxLast = {};
+  const fxLog = [];
+  function stopFxVoice(voice) {
+    const i = fxVoices.indexOf(voice);
+    if (i >= 0) fxVoices.splice(i, 1);
+    clearTimeout(voice.timer);
+    try { voice.gain.disconnect(); } catch {}
+  }
+  // Play a foley cue: true if it sounded. Silent before unlock and while hidden.
+  function playFx(name, pan = 0) {
+    const spec = FX[name];
+    if (!spec || !context || context.state !== 'running' || document.hidden) return false;
+    const [volume, group, gap] = spec;
+    const now = context.currentTime;
+    if (now - (fxLast[name] ?? -1) < gap) return false;
+    fxLast[name] = now;
+    const same = fxVoices.filter(v => v.group === group);
+    if (same.length >= FX_LIMITS[group]) stopFxVoice(same[0]);
+    const gain = context.createGain();
+    gain.gain.value = volume;
+    let node = gain;
+    const panner = context.createStereoPanner?.();
+    if (panner) { panner.pan.value = pan; gain.connect(panner); node = panner; }
+    node.connect(output);
+    const length = FX_RECIPES[name](context, gain, now);
+    const voice = { name, group, gain, timer: 0 };
+    voice.timer = setTimeout(() => { stopFxVoice(voice); try { panner?.disconnect(); } catch {} }, (length + 0.1) * 1000);
+    fxVoices.push(voice);
+    fxLog.push({ name, t: Math.round(now * 1000) });
+    if (fxLog.length > 200) fxLog.shift();
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Channel beds: while a radio exchange is open, a very faint band-limited
+  // carrier hiss (remote voices are filtered and thin); while a recovered
+  // recording plays, tape hiss over a low hum. Present speakers get none:
+  // dry. One bed at a time on the story bus, cut with every story stop.
+  let bed = null;
+  function stopBed() {
+    if (!bed) return;
+    const b = bed;
+    bed = null;
+    try {
+      const now = context.currentTime;
+      b.gain.gain.cancelScheduledValues(now);
+      b.gain.gain.setValueAtTime(b.gain.gain.value, now);
+      b.gain.gain.linearRampToValueAtTime(0, now + 0.12);
+      for (const n of b.nodes) n.stop?.(now + 0.15);
+    } catch {}
+    setTimeout(() => { try { b.gain.disconnect(); } catch {} }, 220);
+  }
+  function setBed(kind) {
+    if (!kind) { stopBed(); return null; }
+    if (bed?.kind === kind) return kind;
+    stopBed();
+    if (!context || context.state !== 'running' || !storyBus || document.hidden) return null;
+    const now = context.currentTime;
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(kind === 'radio' ? 0.022 : 0.03, now + 0.25);
+    gain.connect(storyBus);
+    const nodes = [];
+    const n = context.createBufferSource();
+    n.buffer = noiseFor(context);
+    n.loop = true;
+    const f = kind === 'radio' ? filter(context, 'bandpass', 1900, 1.2) : filter(context, 'highpass', 3800);
+    n.connect(f).connect(gain);
+    n.start(now);
+    nodes.push(n);
+    if (kind === 'recording') {
+      const hum = context.createOscillator();
+      hum.frequency.value = 60;
+      const hg = context.createGain();
+      hg.gain.value = 0.9;
+      hum.connect(hg).connect(gain);
+      hum.start(now);
+      nodes.push(hum);
+    }
+    bed = { kind, gain, nodes };
+    return kind;
+  }
 
   // A cleared clip with an optional rate, low-pass and repeats.
   // ---------------------------------------------------------------------
@@ -411,7 +665,19 @@
       return dur;
     }
   };
-  const UI_GAIN = { tick: 0.1, confirm: 0.16, back: 0.14, denied: 0.18 };
+  // A critical status (a sealed exit, a locked console): one soft two-note
+  // fall in the mid band, quieter than gunfire and well apart from tells.
+  UI_RECIPES.alert = (ctx, out, t) => {
+    const dur = 0.24;
+    const g = ctx.createGain();
+    const lp = filter(ctx, 'lowpass', 2400, 0.7);
+    osc(ctx, 'triangle', 988, t, 0.1).connect(lp);
+    osc(ctx, 'triangle', 740, t + 0.11, 0.13).connect(lp);
+    env(g.gain, t, [[0, 0], [0.006, 0.6], [0.09, 0.35], [0.11, 0.55], [0.2, 0.3], [dur, 0]]);
+    lp.connect(g).connect(out);
+    return dur;
+  };
+  const UI_GAIN = { tick: 0.1, confirm: 0.16, back: 0.14, denied: 0.18, alert: 0.17 };
   function stopUi() {
     for (const voice of uiVoices.splice(0)) { clearTimeout(voice.timer); try { voice.gain.disconnect(); } catch {} }
   }
@@ -469,6 +735,10 @@
 
   function stopStory() {
     for (const voice of [...storyVoices]) stopStoryVoice(voice);
+    stopBed();
+  }
+  function stopFx() {
+    for (const voice of [...fxVoices]) stopFxVoice(voice);
   }
 
   // Play a story cue now or after `delay` seconds. Returns how it played:
@@ -501,7 +771,7 @@
   // Render a recipe offline (tests): peak and RMS, and a sample checksum.
   async function renderStory(spec) {
     const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const recipe = RECIPES[spec.synth] || (spec.ui && UI_RECIPES[spec.ui]);
+    const recipe = RECIPES[spec.synth] || (spec.ui && UI_RECIPES[spec.ui]) || (spec.fx && FX_RECIPES[spec.fx]);
     if (!OfflineCtx || !recipe) return null;
     const ctx = new OfflineCtx(1, 44100 * 3, 44100);
     const g = ctx.createGain();
@@ -517,13 +787,37 @@
     return { length, peak, rms: Math.sqrt(sum / n), hash, pitch: Math.round(crossings / 2 / length) };
   }
 
+  // Render one synthesized cue offline and return its samples (auditions):
+  // kind is 'story' (a story.js spec), 'fx' or 'ui' (a recipe name).
+  async function renderSamples(kind, nameOrSpec) {
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const spec = kind === 'story' ? nameOrSpec : null;
+    const recipe = kind === 'fx' ? FX_RECIPES[nameOrSpec] : kind === 'ui' ? UI_RECIPES[nameOrSpec] : RECIPES[spec?.synth];
+    if (!OfflineCtx || !recipe) return null;
+    const ctx = new OfflineCtx(1, 44100 * 3, 44100);
+    const g = ctx.createGain();
+    g.gain.value = kind === 'fx' ? FX[nameOrSpec][0] : kind === 'ui' ? UI_GAIN[nameOrSpec] : (spec.gain ?? 0.3);
+    g.connect(ctx.destination);
+    const length = recipe(ctx, g, 0, spec || {});
+    return Array.from((await ctx.startRendering()).getChannelData(0).subarray(0, Math.ceil((length + 0.05) * 44100)));
+  }
+
   window.combatAudio = {
+    renderSamples,
     play,
     playUi,
     stopUi,
     uiLog,
     uiVoices: () => uiVoices.length,
     renderUi: name => UI_RECIPES[name] ? renderStory({ ui: name, gain: UI_GAIN[name] }) : Promise.resolve(null),
+    playFx,
+    stopFx,
+    fxLog,
+    fxVoices: group => fxVoices.filter(v => !group || v.group === group).length,
+    renderFx: name => FX_RECIPES[name] ? renderStory({ fx: name, gain: FX[name][0] }) : Promise.resolve(null),
+    fxNames: () => Object.keys(FX),
+    setBed,
+    bed: () => bed?.kind || null,
     playStory,
     stopStory,
     renderStory,
@@ -539,6 +833,8 @@
       storyBus.gain.setValueAtTime(storyBus.gain.value, now);
       storyBus.gain.linearRampToValueAtTime(target, now + 0.25);
     },
+    // The sound-effects level in force (diagnostics and tests).
+    level: () => masterLevel,
     // Sound-effects volume, applied after the limiter.
     setVolume(level) {
       masterLevel = Math.max(0, Math.min(1, level));
@@ -552,6 +848,7 @@
       for (const voice of [...active]) {
         if (!group || voice.group === group) stopVoice(voice);
       }
+      if (!group) stopFx();
     }
   };
 })();

@@ -839,7 +839,10 @@
   // 0.45, the shop at 0.6, a major radio beat at 0.72. The duck eases in with
   // a 120 ms time constant (about 0.35 s to settle) and releases with 300 ms
   // (about 0.9 s), so leaving a menu swells the music back rather than jumping.
-  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, attackMs: 120, releaseMs: 300 };
+  // An attack tell dips the music to 0.62 for 700 ms so the windup reads
+  // over the theme (the gun bus dips too, in combat-audio.js).
+  const MUSIC_DUCK = { pause: 0.45, shop: 0.6, radio: 0.72, tell: 0.62, tellMs: 700, attackMs: 120, releaseMs: 300 };
+  let tellDuckUntil = 0;
 
   // -----------------------------------------------------------------------------
   // Sound effects
@@ -859,7 +862,6 @@
     a.src = src;
     return a;
   }
-  const jumpSfx    = quietAudio('player_jump.mp3');
   const pistolSfx  = quietAudio('pistol_shoot.mp3');
   const rifleSfx   = quietAudio('rifle_shoot.mp3');
   const shotgunSfx = quietAudio('shotgun_shoot.mp3');
@@ -872,7 +874,7 @@
   // ignored without throwing an error.
   const playerDamageSfx = quietAudio('player_damage.mp3');
   const enemyDeathSfx   = quietAudio('enemy_death.mp3');
-  [jumpSfx, pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
+  [pistolSfx, rifleSfx, shotgunSfx, laserSfx, selectSfx, playerDamageSfx, enemyDeathSfx].forEach(a => {
     if (a) {
       // Fetched once the title and its sprites are up; never interrupts a play.
       // (Raising preload starts the fetch by itself; an extra load() would
@@ -900,7 +902,7 @@
   function applySfxLevel() {
     const level = AUDIO_LEVELS[SETTINGS.sfxLevel];
     window.combatAudio?.setVolume(level);
-    const clips = [jumpSfx, selectSfx, playerDamageSfx, enemyDeathSfx, ...Object.values(shotVoices).flat()];
+    const clips = [selectSfx, playerDamageSfx, enemyDeathSfx, ...Object.values(shotVoices).flat()];
     for (const clip of clips) clip.volume = (clip.baseVolume ?? 0.6) * level;
   }
 
@@ -932,12 +934,30 @@
     clip.play().catch(() => {});
   }
 
+  // The empty click: one per tap, but never closer than 120 ms, so a hammered
+  // trigger on an empty magazine reads as clicks rather than a buzz.
+  let dryFireAt = -Infinity;
+  function playDryFire() {
+    if (!SETTINGS.sfx || performance.now() - dryFireAt < 120) return;
+    dryFireAt = performance.now();
+    window.combatAudio?.play('dryFire', 'fire', 0.32);
+  }
+
+  // A foley cue (combat-audio.js): true if it sounded. Without Web Audio a
+  // legacy clip stands in where one is given; otherwise the cue is silent.
+  function playFoley(name, fallback = null, pan = 0) {
+    if (!SETTINGS.sfx) return false;
+    if (window.combatAudio?.playFx?.(name, pan)) return true;
+    if (fallback && !window.combatAudio?.fxNames) playLegacyEffect(fallback);
+    return false;
+  }
+
   function stopEffects() {
     window.combatAudio?.stop();
     for (const voices of Object.values(shotVoices)) {
       for (const voice of voices) voice.pause();
     }
-    for (const clip of [jumpSfx, playerDamageSfx, enemyDeathSfx]) clip.pause();
+    for (const clip of [selectSfx, playerDamageSfx, enemyDeathSfx]) clip.pause();
   }
 
   // Track total elapsed play time in milliseconds.  This value is incremented
@@ -1217,6 +1237,7 @@
       if (gameState === 'menu' || (gameState === 'settings' && prevSettingsState === 'menu')) return MUSIC_DUCK.pause;
       if (gameState === 'gameover' && endKind === 'dead') return MUSIC_DUCK.pause;
       if (gameState === 'shop') return MUSIC_DUCK.shop;
+      if (gameState === 'play' && performance.now() < tellDuckUntil) return MUSIC_DUCK.tell;
       if (gameState === 'play' && story?.caption?.major) return MUSIC_DUCK.radio;
       return 1;
     }
@@ -1344,16 +1365,16 @@
     let airJumpsLeft = MOVEMENT.airJumps;
     const jumpEvents = [];
     let airJumpFx = [];
-    // Jump sounds: one event per jump, 'jump-ground' or 'jump-air'. Today the
-    // ground jump plays the legacy clip and the air jump a quicker take of it;
-    // a dedicated cue can listen for the event.
+    // Jump sounds: one event per jump that happens, 'jump-ground' or
+    // 'jump-air' (called only once the jump has taken effect). The ground
+    // jump is a boot-and-gear push-off, the air jump a restrained suit-assist
+    // pulse (combat-audio.js jumpGround / jumpAir).
     function playJumpCue(kind) {
       jumpEvents.push({ kind, t: Math.round(elapsedTime) });
       if (jumpEvents.length > 100) jumpEvents.shift();
       document.dispatchEvent(new CustomEvent('commando-sfx', { detail: { event: kind } }));
       if (!SETTINGS.sfx) return;
-      jumpSfx.playbackRate = kind === 'jump-air' ? 1.3 : 1;
-      playLegacyEffect(jumpSfx);
+      window.combatAudio?.playFx?.(kind === 'jump-air' ? 'jumpAir' : 'jumpGround');
     }
     let accumulator = 0;
     let lastTime = null;
@@ -2603,7 +2624,11 @@
       statusBox.classList.add('enter');
       const last = statusState.said.get(key);
       const fresh = !last || last.text !== text || elapsedTime - last.at > quiet;
-      if (fresh) { statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical); }
+      if (fresh) {
+        statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical);
+        // A fresh alert gets one soft warning cue (never for a counter ticking over or a repeat).
+        if (critical && gameState === 'play') uiCue('alert');
+      }
       statusLog.push({ key, text, critical, announced: fresh, t: Math.round(elapsedTime) });
       if (statusLog.length > 200) statusLog.shift();
     }
@@ -2656,7 +2681,7 @@
       if (speaker.radio) return 'radio';
       // An unidentified voice is a signal; a known one on a recording is playback.
       if (speaker.faction === 'signal' && !speaker.portrait) return 'signal';
-      if (speaker.sfx || line.signature) return 'log';
+      if (speaker.channel === 'recording' || line.signature) return 'log';
       return 'voice';
     }
     const CHANNEL_LABEL = { radio: 'Radio', log: 'Playback', signal: 'Signal', voice: 'Voice', narration: '' };
@@ -2745,16 +2770,54 @@
       window.combatAudio?.stopStory();
     }
 
-    // The cue for a caption: its own, its speaker's, or a squelch when a
-    // radio speaker keys up. `state.lastRadio` tracks the open transmission.
+    // The cues around a caption, by its speaker's channel (story.js
+    // SPEAKERS): one comms open per radio exchange (and one close, once
+    // nobody follows; see updateCaptions), a soft click when another remote
+    // voice takes the open channel, nothing for a present speaker, and
+    // playback start/stop around a recovered recording. A line's or a
+    // speaker's own `sfx` plays on top. `state` (the story or a scene)
+    // holds the open channel. Captions carry everything; these are texture.
+    const channelOf = speaker => { const sp = STORY.SPEAKERS[speaker] || {}; return sp.channel || (sp.radio ? 'radio' : 'present'); };
     function lineSfx(line, state) {
       const speaker = STORY.SPEAKERS[line.speaker] || {};
+      const channel = channelOf(line.speaker);
       const cues = [];
+      if (channel === 'radio') {
+        if (state.channel === 'recording') cues.push('playback-stop');
+        if (state.channel !== 'radio') cues.push('radio-in');
+        else if (state.voice !== line.speaker) cues.push('comms-switch');
+        state.channel = 'radio';
+        state.voice = line.speaker;
+      } else if (channel === 'recording') {
+        if (state.channel === 'radio') cues.push('radio-out');
+        if (state.channel !== 'recording' || state.voice !== line.speaker) cues.push('playback-start');
+        state.channel = 'recording';
+        state.voice = line.speaker;
+      } else if (state.channel === 'recording') {
+        // A present reply ends a recording; an open radio exchange stays open around it.
+        cues.push('playback-stop');
+        state.channel = null;
+        state.voice = null;
+      }
+      state.channelIdle = 0;
       if (line.sfx) cues.push(line.sfx);
       else if (speaker.sfx) cues.push(speaker.sfx);
-      else if (speaker.radio && state.lastRadio !== line.speaker) cues.push('radio-in');
-      state.lastRadio = speaker.radio ? line.speaker : null;
       storySfx(cues);
+      syncChannelBed(line);
+    }
+    // The faint bed under a remote or recorded line; a present line is dry.
+    function syncChannelBed(line) {
+      const kind = line && SETTINGS.sfx ? channelOf(line.speaker) : null;
+      window.combatAudio?.setBed?.(kind === 'radio' || kind === 'recording' ? kind : null);
+    }
+    // Close the open channel: comms-close or playback-stop.
+    const CHANNEL_IDLE_MS = 650;
+    function closeChannel(state) {
+      if (!state?.channel) return;
+      storySfx([state.channel === 'radio' ? 'radio-out' : 'playback-stop']);
+      state.channel = null;
+      state.voice = null;
+      syncChannelBed(null);
     }
 
     function closeCaption() {
@@ -2768,21 +2831,27 @@
     // Captions age with simulation time, so pause and menus hold them.
     function updateCaptions(dt) {
       if (story.caption) {
+        // Keeps the bed after a pause or a hidden tab cut it (a no-op when it plays).
+        syncChannelBed(story.caption.line);
         story.caption.left -= dt;
         if (story.caption.left > 0) return;
         // `heard` means the line finished (or was cut): gated anchors open now.
         story.heard.add(story.caption.line.id);
         story.caption = null;
         captionBox.hidden = true;
-        // The transmission ends when nothing follows straight away.
-        if (!story.queue.length && story.lastRadio) {
-          storySfx(['radio-out']);
-          story.lastRadio = null;
-        }
+        syncChannelBed(null);
       }
       let line = story.queue.shift();
       while (line && lineStale(line)) line = story.queue.shift();
-      if (!line) return;
+      if (!line) {
+        // The exchange ends once nobody has followed for a moment (a line
+        // queued just after keeps the channel open: no close and reopen).
+        if (story.channel) {
+          story.channelIdle = (story.channelIdle || 0) + dt;
+          if (story.channelIdle >= CHANNEL_IDLE_MS) closeChannel(story);
+        }
+        return;
+      }
       lineSfx(line, story);
       story.caption = { line, left: lineDuration(line), major: Boolean(line.major) };
       fillCaption(captionBox, line);
@@ -3009,7 +3078,7 @@
 
     function interact(id) {
       story.done.add(id);
-      playLegacyEffect(selectSfx);
+      playFoley('interact', selectSfx);
       const step = story.data.steps[story.step];
       if (story.data.anchors[id].optional) {
         say(story.data.interactions?.[id]?.lines || []);
@@ -3163,7 +3232,9 @@
       // A staged scene plays in the engine when its art and every mark are
       // there; otherwise its still frames play, as for any scene.
       const stage = data.staged ? stagePlan(data.staged) : null;
-      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus, stage, fallback: Boolean(data.staged && !stage) };
+      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus, stage, fallback: Boolean(data.staged && !stage), channel: null, voice: null };
+      // The scene's lines open their own exchange; play's open channel ends here, quietly.
+      if (story) { story.channel = null; story.voice = null; }
       gameState = 'scene';
       sceneTitle.textContent = data.title;
       reclaim(sceneLayer);
@@ -3543,6 +3614,8 @@
       // Scene cues (and anything delayed or still sounding) stop with it.
       stopStorySfx();
       const closed = closeSceneView();
+      // A scene that ends by itself closes its exchange (Skip cuts everything).
+      if (!skipped) closeChannel(closed);
       gameState = 'play';
       resetGameplayInput();
       // A staged scene hands back where its actor stands (a checked,
@@ -5162,11 +5235,12 @@
         addFloatingText(player.x + player.width / 2, player.y - 6, 'NO GRENADES', '#f4c37b');
         const live = document.getElementById('hud-live');
         if (live) live.textContent = live.textContent === 'No grenades.' ? 'No grenades.\u200b' : 'No grenades.';
-        if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+        playDryFire();
         grenadeLog.push({ t: elapsedTime, thrown: false });
         return false;
       }
       player.grenades--;
+      playFoley('grenadeThrow');
       const facing = player.facing || 1;
       const [vx, vy] = GRENADE.throws[aimUp ? 'high' : (aimLow ? 'low' : 'level')];
       const { box, blocked } = grenadeSpawn(facing);
@@ -5348,7 +5422,7 @@
       screenShakeTimer = Math.max(screenShakeTimer, 130);
       screenShakeStrength = Math.max(screenShakeStrength, 5);
       if (player.health <= 0) { if (playMode === 'firefight') endFirefight(false); else showEnd('dead'); }
-      playLegacyEffect(playerDamageSfx);
+      playFoley('suitHit', playerDamageSfx);
       return true;
     }
 
@@ -5595,7 +5669,7 @@
           fireRound(key, weapon, aimingUp);
           player.shootCooldown = weapon.fireRate + cadenceCarry;
         } else if (shootTap && player.ammoInClip[key] === 0) {
-          if (SETTINGS.sfx) window.combatAudio?.play('dryFire', 'fire', 0.32);
+          playDryFire();
           addFloatingText(player.x + player.width / 2, player.y - 6,
             player.reserveAmmo[key] ? 'RELOAD' : 'NO AMMO', '#ffd66b');
         }
@@ -5734,7 +5808,7 @@
         rect.y >= camera.y && rect.y + rect.height <= camera.y + viewHeight;
     }
 
-    const ENEMY_CUE_LEVEL = { Warn: 0.48, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
+    const ENEMY_CUE_LEVEL = { Warn: 0.56, Attack: 0.42, Down: 0.42, Hurt: 0.36, Move: 0.26, Land: 0.34, Impact: 0.3, Blast: 0.5 };
     // A tell that cancels and restarts quickly warns only once.
     const WARN_CUE_GAP_MS = 900;
     const HURT_CUE_GAP_MS = 260;
@@ -5762,6 +5836,8 @@
       const group = cue === 'Hurt' ? 'hurt' : (cue === 'Move' || cue === 'Land' ? 'move' : (cue === 'Blast' ? 'blast' : 'enemy'));
       const played = Boolean(window.combatAudio?.play(name, group, gain, pan));
       if (!played && cue === 'Down') playLegacyEffect(enemyDeathSfx);
+      // A tell also dips the music briefly (gunfire is dipped in combat-audio.js).
+      if (played && cue === 'Warn') tellDuckUntil = performance.now() + MUSIC_DUCK.tellMs;
       return played;
     }
 
@@ -6479,6 +6555,7 @@
             player.health = Math.min(player.health + (p.value || 5), 100);
             addFloatingText(player.x + player.width / 2, player.y - 6, `+${p.value || 5} HP`, '#8dff8d');
           }
+          playFoley(p.type === 'gold' ? 'pickupGold' : p.type === 'health' ? 'pickupHealth' : 'pickupAmmo');
           screenShakeTimer = Math.max(screenShakeTimer, 30);
           screenShakeStrength = Math.max(screenShakeStrength, 1.4);
           pickups.splice(i,1);

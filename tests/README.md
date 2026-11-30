@@ -395,6 +395,38 @@ No emergency lock releases occurred after the change.
 
 **Variance:** runs vary by a few seconds under machine load, and the baseline does too. In one of five loaded CyberCity utility-tunnel runs, the bot stalled in the impound; three later runs, alone and under load, cleared in about 5:26–5:31.
 
+## Audio auditions
+
+- **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.
+  - **Station:** the breach handoff into the quarantine fight.
+  - **Jungle:** the relay boot and the upload defense.
+  - **CyberCity:** the impound lockdown call, the police patrol and the fight.
+  - **Ruins:** the archive insert and the reveal stills.
+  - **FIREFIGHT:** a Jungle run.
+  - **`tells`:** sustained rifle fire with a tell from each family.
+
+  `--sampler` adds `sampler.wav`: every synthesized cue in turn. `--block=` makes missing-audio runs.
+- **`python3 tests/audio-analyze.py DIR`** writes listenable WAV mixes and stems, and `report.json`:
+  - which cues sounded, and how many times;
+  - the comms sequence, in caption order;
+  - which beds played;
+  - each tell's margin over the mix just before it, over what plays under it, and over the music;
+  - peaks.
+- **These are recordings, not listening tests.** Headless Chromium renders the game's audio without a speaker: they measure the mix, not a device.
+- **Automated in the `audio` smoke group:**
+  - the foley, comms and alert recipes render short, peak under −1 dBFS, and the foley renders deterministically;
+  - jumps sound only when they happen, once per press;
+  - the exchange sequence: open once, a switch click per new remote voice, nothing for the same voice or a present reply, a close after a real pause; recordings get their own start and stop;
+  - the beds per channel;
+  - captions in full with Sound effects off;
+  - the Sound effects and Music levels are independent;
+  - voice caps and the separate tell group;
+  - the tell's music dip;
+  - pause/resume and Skip;
+  - hidden-tab cleanup;
+  - nothing before unlock;
+  - every MP3 blocked.
+
 ## Level art: room decor, art sets and the Squad Leader
 
 **Runtime assets** (packed by `python3 tools/pack-art.py` from the source PNGs, which stay untouched)

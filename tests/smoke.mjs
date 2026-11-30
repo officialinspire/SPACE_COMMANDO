@@ -751,6 +751,88 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- audio: foley, jumps, comms channels, buses and cleanup
+  async audio() {
+    const AU = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.step = (n = 1) => { for (let i = 0; i < n; i++) updateGame(STEP_MS); };
+      window.fx = () => window.combatAudio.fxLog.map(e => e.name);
+      window.openFloor = (len = 500) => { const r = layout.regions.filter(r => r.x1 - r.x0 > len).sort((a, b) => b.y - a.y)[0]; return r; };
+      window.capLines = (ids, ticks) => { closeCaption(); story.channel = null; story.voice = null; storySfxLog.length = 0; const beds = []; say(ids); for (let i = 0; i < ticks; i++) { updateCaptions(STEP_MS); const b = window.combatAudio.bed(); if (beds.at(-1)?.[0] !== b) beds.push([b, story.caption?.line.id || null]); }
+        return { cues: storySfxLog.map(e => e.id), beds }; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(AU);
+    // ---- The new recipes: short, under -1 dBFS at their gains, deterministic.
+    const rec = await g.ev(`(async () => { const out = {}; for (const n of window.combatAudio.fxNames()) { const a = await window.combatAudio.renderFx(n), b = await window.combatAudio.renderFx(n); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3), same: a.hash === b.hash, hash: a.hash }; }
+      for (const n of ['commsOpen', 'commsClose', 'commsSwitch', 'playbackStart', 'playbackStop']) { const a = await window.combatAudio.renderStory({ synth: n, gain: 0.2 }); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3) }; }
+      const al = await window.combatAudio.renderUi('alert'); out.alert = { len: +al.length.toFixed(3), peak: +al.peak.toFixed(3) }; return out; })()`);
+    check('audio recipes: every foley, comms, playback and alert cue renders short (≤ 0.45 s) and peaks under -1 dBFS; foley renders sample-identical each time', Object.values(rec).every(r => r.len > 0 && r.len <= 0.45 && r.peak > 0.005 && r.peak < 0.89) && Object.entries(rec).filter(([k]) => !/^comms|^playback|alert/.test(k)).every(([, r]) => r.same), JSON.stringify(rec));
+    check('audio recipes: the ground jump (boot and gear, ~0.12 s) and the air jump (suit assist, ~0.15 s) are different sounds, the air one the quieter', rec.jumpGround.hash !== rec.jumpAir.hash && rec.jumpGround.len < rec.jumpAir.len && rec.jumpAir.peak < rec.jumpGround.peak, JSON.stringify({ g: rec.jumpGround, a: rec.jumpAir }));
+    // ---- Jumps sound only when they happen.
+    // (The foley repeat guard runs on the audio clock, so presses are spaced in real time.)
+    const J = async src => { await wait(130); return g.ev(`(() => { const take = () => { const l = fx().filter(n => /^jump/.test(n)); window.combatAudio.fxLog.length = 0; return l.join(); }; ${src} })()`); };
+    await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); calm(); const r = openFloor(); feet(r.x0 + 80, r.y); step(3); window.combatAudio.fxLog.length = 0; return 1; })()`);
+    const j = {};
+    j.ground = await J(`pressedKeys.add('Space'); step(1); return take();`);
+    j.air = await J(`step(8); pressedKeys.add('Space'); step(1); return take();`);
+    j.spent = await J(`step(8); pressedKeys.add('Space'); step(1); const t = take(); for (let i = 0; i < 200 && !player.onGround; i++) step(); step(2); take(); return t;`);
+    j.held = await J(`pressedKeys.add('Space'); keyboardKeys.set('Space', 1); step(40); keyboardKeys.delete('Space'); const t = take(); for (let i = 0; i < 200 && !player.onGround; i++) step(); return t;`);
+    j.off = await J(`SETTINGS.sfx = false; feet(500, 528); step(2); pressedKeys.add('Space'); step(1); const t = take(); SETTINGS.sfx = true; for (let i = 0; i < 200 && !player.onGround; i++) step(); return t;`);
+    check('audio jumps: a ground jump plays the boot-and-gear cue, a fresh press in the air the suit-assist pulse, a press with the air jump spent nothing (no jump, no sound); a held key sounds once, never repeating; nothing with Sound effects off', j.ground === 'jumpGround' && j.air === 'jumpAir' && j.spent === '' && j.held === 'jumpGround' && j.off === '', JSON.stringify(j));
+    // ---- Comms: one open per exchange, a click per new remote voice, nothing for the same voice or a present reply; playback has its own texture.
+    const c = await g.ev(`(() => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = []; campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (scene) closeScene(true); calm();
+      return capLines(['dock-orders', 'scuttle-time', 'dock-door', 'scuttle-time', 'dock-seal', 'dock-seal', 'analyst-log', 'dock-door'], 60 * 70); })()`);
+    check('audio comms: commander, commander, a Commando reply, commander, Squad Leader ×2, a recording, a reply → open once, no cue for the same voice or the present reply, one click when the Squad Leader takes the channel, the radio closes as the recording starts (its own start and stop), and nothing more', c.cues.join() === 'radio-in,comms-switch,radio-out,playback-start,analyst-signature,playback-stop', JSON.stringify(c.cues));
+    check('audio comms beds: a faint carrier bed under remote lines (one bed across both remote voices), tape texture under the recording, dry (none) under the Commando, none once the exchange ends', JSON.stringify(c.beds.map(b => b[0])) === JSON.stringify(['radio', null, 'radio', 'recording', null]), JSON.stringify(c.beds));
+    const gap = await g.ev(`(() => { closeCaption(); story.channel = null; storySfxLog.length = 0; say(['dock-orders']); for (let i = 0; i < 60 * 9; i++) updateCaptions(STEP_MS); say(['scuttle-time']); for (let i = 0; i < 60 * 9; i++) updateCaptions(STEP_MS); return storySfxLog.map(e => e.id); })()`);
+    check('audio comms: a line queued within a moment of the last keeps the channel; one after a real pause closes and reopens it', gap.join() === 'radio-in,radio-out,radio-in,radio-out', gap.join());
+    const quiet = await g.ev(`(() => { SETTINGS.sfx = false; const r = capLines(['dock-orders', 'analyst-log'], 60 * 3); const shown = !captionBox.hidden && captionBox.textContent.length > 20; SETTINGS.sfx = true; return { ...r, shown }; })()`);
+    check('audio comms: with Sound effects off the captions still show in full, and no comms cue or bed plays', quiet.shown && quiet.cues.length === 0 && quiet.beds.every(b => b[0] === null), JSON.stringify(quiet));
+    // ---- Levels are independent; caps hold; tells have their own group (once the cue bank has decoded).
+    await g.page.waitForFunction(() => window.__ev(`Boolean(window.combatAudio.source('zombieAttack'))`), null, { timeout: 20000 });
+    const lv = await g.ev(`(() => { const out = {}; const m0 = SETTINGS.musicLevel, s0 = SETTINGS.sfxLevel; SETTINGS.sfxLevel = 1; applySfxLevel(); out.sfx = window.combatAudio.level(); out.music = SETTINGS.musicVolume * AUDIO_LEVELS[SETTINGS.musicLevel];
+      SETTINGS.musicLevel = 0; applySfxLevel(); out.sfxAfterMusic = window.combatAudio.level(); SETTINGS.musicLevel = m0; SETTINGS.sfxLevel = s0; applySfxLevel(); out.restored = window.combatAudio.level(); return out; })()`);
+    check('audio levels: the Sound effects level sets the effects master only, and the Music level leaves it alone', Math.abs(lv.sfx - 0.35) < 1e-6 && lv.sfxAfterMusic === lv.sfx && lv.restored === 1, JSON.stringify(lv));
+    const caps = await g.ev(`(() => { const out = {}; window.combatAudio.stop(); for (let i = 0; i < 9; i++) window.combatAudio.play('zombieAttack', 'enemy', 0.3); out.enemy = window.combatAudio.voices('enemy');
+      out.warn = window.combatAudio.play('zombieWarn', 'enemy', 0.3); for (let i = 0; i < 4; i++) window.combatAudio.play('zombieAttack', 'enemy', 0.3); out.tell = window.combatAudio.voices('tell');
+      for (const n of ['pickupAmmo', 'pickupGold', 'pickupHealth']) window.combatAudio.playFx(n); out.pickup = window.combatAudio.fxVoices('pickup');
+      out.gap = [window.combatAudio.playFx('suitHit'), window.combatAudio.playFx('suitHit')]; window.combatAudio.stop(); out.after = window.combatAudio.voices() + window.combatAudio.fxVoices(); return out; })()`);
+    check('audio caps: enemy cues hold at 6; a tell lives in its own group so later attacks never cut it; pickups hold at 2; a second suit hit within 120 ms is dropped; stop() clears everything', caps.enemy === 6 && caps.warn && caps.tell === 1 && caps.pickup <= 2 && caps.gap.join() === 'true,false' && caps.after === 0, JSON.stringify(caps));
+    const duck = await g.ev(`(() => { tellDuckUntil = 0; const before = musicDuck(); playCueAt(player.x + 120, player.y + 20, 'zombieWarn', 'Warn'); return { before, during: musicDuck(), tell: MUSIC_DUCK.tell }; })()`);
+    check('audio tells: a tell near the player dips the music (and the gun bus) for its windup', duck.before === 1 && duck.during === duck.tell, JSON.stringify(duck));
+    // ---- Skip, pause/resume and a hidden tab leave nothing playing.
+    const sk = await g.ev(`(() => { const out = {}; closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); out.bed = window.combatAudio.bed();
+      handleMenuInput({ key: 'Escape' }); out.paused = [gameState, window.combatAudio.bed(), window.combatAudio.storyVoices()]; handleMenuInput({ key: 'Escape' }); updateGame(STEP_MS); out.resumed = [gameState, window.combatAudio.bed()];
+      openScene('docking'); out.scene = window.combatAudio.storyVoices(); closeScene(true); out.skipped = [window.combatAudio.storyVoices(), window.combatAudio.bed()]; return out; })()`);
+    check('audio skip/pause: pausing cuts the comms bed and story cues, resuming brings the bed back under the line; Skip on a scene stops every scene cue and bed', sk.bed === 'radio' && sk.paused[0] === 'menu' && sk.paused[1] === null && sk.paused[2] === 0 && sk.resumed.join() === 'play,radio' && sk.scene > 0 && sk.skipped.join() === '0,', JSON.stringify(sk));
+    await g.ev(`closeCaption(); story.channel = null; say(['dock-orders']); updateCaptions(STEP_MS); window.combatAudio.playFx('pickupGold'); 1`);
+    await g.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+    const hid = await g.ev(`({ bed: window.combatAudio.bed(), story: window.combatAudio.storyVoices(), fx: window.combatAudio.fxVoices(), ui: window.combatAudio.uiVoices(), play: window.combatAudio.playFx('pickupAmmo') })`);
+    await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+    check('audio hidden tab: the bed, story, foley and interface cues all stop, and none start while hidden', hid.bed === null && hid.story === 0 && hid.fx === 0 && hid.ui === 0 && hid.play === false, JSON.stringify(hid));
+    check('audio: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Before a gesture: nothing. Missing audio files: everything carries on, foley and comms are synthesized.
+    {
+      const b = await page({ boot: false });
+      const r = await b.ev(`({ fx: window.combatAudio.playFx('jumpGround'), story: window.combatAudio.playStory('radio-in', { synth: 'commsOpen' }) })`);
+      check('audio unlock: no foley or comms cue plays before a gesture unlocks audio', r.fx === false && r.story === false, JSON.stringify(r));
+      await b.close();
+    }
+    {
+      const m = await page({ films: false, block: ['**/assets/audio/**', '**/*.mp3'] });
+      await m.ev(HELPERS); await m.ev(AU);
+      await wait(1500);
+      const r = await m.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); calm(); const f = openFloor(); feet(f.x0 + 80, f.y); step(2); window.combatAudio.fxLog.length = 0; pressedKeys.add('Space'); step(1);
+        const jump = fx().join(); const src = window.combatAudio.source('pistolFire'); playShot('pistol'); damagePlayer(1); step(30);
+        const ids = STAGES.map(st => st.id); campaign.cleared = []; campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (scene) closeScene(true); calm(); const cap = capLines(['dock-orders'], 30);
+        return { jump, src, cap: cap.cues, shown: !captionBox.hidden, state: gameState }; })()`);
+      check('audio missing files: with every MP3 blocked the game plays on: jumps and comms are synthesized, combat cues fall silent (no bank), captions show, no errors', r.jump === 'jumpGround' && r.src === null && r.cap.join() === 'radio-in' && r.shown && r.state === 'play', JSON.stringify(r));
+      check('audio missing files: no console errors beyond the blocked loads', !m.errors.filter(e => !/Failed to load|ERR_FAILED|net::/.test(e)).length, m.errors.join(' | '));
+      await m.close();
+    }
+  },
+
   // ------------------------------------------- level art: room decor, art sets, the Squad Leader
   async levelart() {
     const LA = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
@@ -1911,8 +1993,8 @@ const GROUPS = {
       await g.page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
       check('UI cues limits: Sound effects Off is silent; eight confirms leave at most two voices; a burst of ticks plays once; a hidden tab stops them and plays none', caps.off === false && caps.voices <= 2 && caps.ticks === 1 && hidden.voices === 0 && hidden.played === false, JSON.stringify({ caps, hidden }));
       // Gameplay and story cues are untouched.
-      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'squelch', gain: 0.16 }), legacy: typeof selectSfx }))()`);
-      check('UI cues: story recipes still render; the in-world interact clip is kept', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
+      const story = await g.ev(`(async () => ({ story: await window.combatAudio.renderStory({ synth: 'commsOpen', gain: 0.2 }), legacy: typeof selectSfx }))()`);
+      check('UI cues: story recipes still render; the in-world interact clip is kept as the no-Web-Audio fallback', story.story && story.story.peak > 0 && story.legacy === 'object', JSON.stringify(story));
       check('UI cues: no console errors', !g.errors.length, g.errors.join(' | '));
       await g.close();
     }

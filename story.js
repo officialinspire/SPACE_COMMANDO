@@ -14,21 +14,31 @@
   // Speaker IDs are roles until the cast has names. `signal` is a voice the
   // player can't identify yet; the same recording later plays as `analyst`.
   const SPEAKERS = {
-    commando: { label: 'Commando', faction: 'commando' },
-    // `radio` speakers key up with a squelch at the start of a transmission
-    // and release one when it ends; `sfx` plays on each of their lines.
-    'squad-leader': { label: 'Squad Leader', portrait: 'squad-leader', radio: true, faction: 'squad' },
-    squad: { label: 'Squad channel', radio: true, faction: 'squad' },
-    signal: { label: 'Unknown signal', faction: 'signal' },
-    analyst: { label: 'Analyst · recovered log', portrait: 'analyst', faction: 'signal' },
-    commander: { label: 'Fleet Commander', portrait: 'commander', radio: true, faction: 'fleet' },
-    priestess: { label: 'Dark Elf Priestess', portrait: 'elf-leader', faction: 'elf' },
-    'police-commander': { label: 'Police Commander', portrait: 'police-commander', radio: true, faction: 'police' },
-    'thug-leader': { label: 'Thug Leader', portrait: 'thug-leader', faction: 'thug' },
-    recorder: { label: 'Colonial recorder', sfx: 'playback-glitch', faction: 'archive' },
-    interference: { label: 'Interference', radio: true, faction: 'signal' },
-    archive: { label: 'Archive', sfx: 'playback-glitch', faction: 'archive' },
-    narration: { label: '' }
+    // `channel` sets how a speaker's lines sound around their captions
+    // (index.js lineSfx; captions read the same in silence):
+    //   radio      remote, over comms: the exchange opens with comms-open and
+    //              closes with comms-close once nobody follows; another remote
+    //              voice on the open channel is one soft comms-switch click,
+    //              never a new squelch; a faint carrier bed under it
+    //   present    here, in person, visibly: dry, no channel cue; an open
+    //              exchange stays open around a reply
+    //   recording  a recovered recording: playback-start (spin-up and the
+    //              archive stutter), tape hiss over hum while it plays,
+    //              playback-stop when it ends
+    // `sfx` still plays on each of a speaker's lines when set.
+    commando: { label: 'Commando', faction: 'commando', channel: 'present' },
+    'squad-leader': { label: 'Squad Leader', portrait: 'squad-leader', radio: true, channel: 'radio', faction: 'squad' },
+    squad: { label: 'Squad channel', radio: true, channel: 'radio', faction: 'squad' },
+    signal: { label: 'Unknown signal', faction: 'signal', channel: 'recording' },
+    analyst: { label: 'Analyst · recovered log', portrait: 'analyst', faction: 'signal', channel: 'recording' },
+    commander: { label: 'Fleet Commander', portrait: 'commander', radio: true, channel: 'radio', faction: 'fleet' },
+    priestess: { label: 'Dark Elf Priestess', portrait: 'elf-leader', faction: 'elf', channel: 'present' },
+    'police-commander': { label: 'Police Commander', portrait: 'police-commander', radio: true, channel: 'radio', faction: 'police' },
+    'thug-leader': { label: 'Thug Leader', portrait: 'thug-leader', faction: 'thug', channel: 'present' },
+    recorder: { label: 'Colonial recorder', faction: 'archive', channel: 'recording' },
+    interference: { label: 'Interference', radio: true, channel: 'radio', faction: 'signal' },
+    archive: { label: 'Archive', faction: 'archive', channel: 'recording' },
+    narration: { label: '', channel: 'present' }
   };
 
   // The analyst's last transmission. Heard as an unknown signal on the way
@@ -398,8 +408,13 @@
   // Levels stay low so cues sit under captions; the story bus ducks further
   // while a caption is on screen.
   const SFX = {
-    'radio-in': { synth: 'squelch', gain: 0.16 },
-    'radio-out': { synth: 'squelch', release: true, gain: 0.11 },
+    // Comms: one open and one close per exchange; a click when another remote voice takes the channel.
+    'radio-in': { synth: 'commsOpen', gain: 0.2 },
+    'radio-out': { synth: 'commsClose', gain: 0.15 },
+    'comms-switch': { synth: 'commsSwitch', gain: 0.12 },
+    // Recovered recordings: their own texture, unlike the radio.
+    'playback-start': { synth: 'playbackStart', gain: 0.16 },
+    'playback-stop': { synth: 'playbackStop', gain: 0.12 },
     'analyst-signature': { synth: 'carrier', gain: 0.13 },
     'playback-glitch': { synth: 'glitch', gain: 0.08 },
     'bulkhead-servo': { clip: 'robotMove', rate: 0.62, lowpass: 1800, gain: 0.55 },

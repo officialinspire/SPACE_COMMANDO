@@ -44,7 +44,7 @@ Music plays through HTML audio elements, separate from these cues, so the Music 
 Each frame the director turns the screen into one desired track plus an entry key. A new key (a new stage entry, scene opening, clear screen or completion) starts a story cue or stage theme from the top. The same key (pause, Shop, Settings from pause, game over and Retry, a hidden tab, mute and unmute) continues from the same position.
 
 - **Fades:** linear in gain from wherever the track is, so any fade can be cancelled or reversed. Fade-in is 900 ms and only advances once the track is actually playing. Fade-out is 700 ms. At most one track fades in and one fades out; any older one stops.
-- **Ducking:** pause, pause Settings and game over duck the current track to 0.45, the Shop to 0.6, and major radio beats to 0.72. Each track eases its own duck with a 120 ms attack and a 300 ms release time constant. An outgoing track keeps the duck it had.
+- **Ducking:** pause, pause Settings and game over duck the current track to 0.45, the Shop to 0.6, major radio beats to 0.72, and an attack tell near the player to 0.62 for 700 ms. Each track eases its own duck with a 120 ms attack and a 300 ms release time constant. An outgoing track keeps the duck it had.
 - **Music level:** eases over 150 ms, so muting fades out.
 - **Stale playback:** a play request or media event that arrives after a track stopped being wanted, or after the tab was hidden, can't restart it.
 - **Failures:** a track that hasn't started within 10 s hands over to its stand-in and is retried later.
@@ -58,9 +58,11 @@ Story events (radio key-ups, doors, the scuttle, the courier launch and the arch
 
 | Cue | When | Source | License |
 | --- | --- | --- | --- |
-| `radio-in` / `radio-out` | A radio speaker keys up / the transmission ends | Synthesized in `combat-audio.js` (band-passed noise burst) | Original, part of the game code |
+| `radio-in` / `radio-out` | A radio exchange opens / closes (once each per exchange; see Dialogue channels) | Synthesized (`commsOpen`: a soft 1.25 → 1.85 kHz chirp and a breath of band-limited carrier; `commsClose`: a release breath and one falling step) | Original, part of the game code |
+| `comms-switch` | Another remote voice takes an open channel | Synthesized (one soft band-passed key click) | Original |
+| `playback-start` / `playback-stop` | A recovered recording starts / ends | Synthesized (tape spin-up over 60 Hz hum, then the archive stutter / a transport click and wow down) | Original |
 | `analyst-signature` | Both plays of the Analyst's packet-six recording; renders sample-identical every time | Synthesized (1.4 kHz carrier with two knocks and a hiss bed) | Original |
-| `playback-glitch` | Archive and colonial recorder lines | Synthesized (fixed stutter of short square blips) | Original |
+| `playback-glitch` | Inside `playback-start` (no longer on every recorder and archive line) | Synthesized (fixed stutter of short square blips) | Original |
 | `bulkhead-servo` | A story door opening (once per real unlock; checkpoint reloads are silent) | `robot-move.mp3` at 0.62× rate, low-passed | CC0 1.0 (SergeyIonov) |
 | `seal-release` | 0.32 s after the servo | Synthesized (decaying high hiss) | Original |
 | `relay-startup` | Jungle relay power, each archive terminal | `laser-reload.mp3` at 0.85× rate | CC0 1.0 (Sojan) |
@@ -73,3 +75,127 @@ Story events (radio key-ups, doors, the scuttle, the courier launch and the arch
 | `fly-buzz` | Archive reveal, host frame (very faint) | Synthesized (saw with a 28 Hz flutter) | Original |
 
 Missing files: if a field clip fails to load or decode, its cue is silent (no fallback). The synthesized cues need no files. Dialogue never depends on these cues; every line is a caption.
+
+## Dialogue channels
+
+There is no recorded speech: every line is a caption, readable with Sound effects off. The cues only say *how* a line arrives, by the speaker's `channel` in `story.js`.
+
+| Channel | Speakers | What plays |
+| --- | --- | --- |
+| `radio` (remote) | Squad Leader, Squad channel, Fleet Commander, Police Commander, Interference | **Open:** `radio-in` once when the exchange opens. **Close:** `radio-out` once nobody has followed for 650 ms; a line queued within that time keeps the channel open. **Changes:** another remote voice is one `comms-switch` click; the same voice again gets nothing. **Bed:** a faint band-passed carrier hiss, 1.9 kHz at about −33 dB before the master, under remote lines. |
+| `present` (here, in person) | Commando, Dark Elf Priestess, Thug Leader, narration | Nothing: dry. An open radio exchange stays open around a reply, and its bed pauses under the reply. |
+| `recording` (recovered) | Unknown signal, Analyst's log, Colonial recorder, Archive | **Start:** `playback-start` (spin-up and stutter) when a recording starts; a radio exchange is closed first. **End:** `playback-stop` when it ends. **Bed:** tape hiss over a 60 Hz hum underneath. The Analyst's `analyst-signature` still plays on her two lines. |
+
+**Where the beds sit:** they play on the story bus (ducked under captions, capped, Sound effects master). They stop on pause, Skip, scene close, retry, stage changes, Sound effects off and a hidden tab, and come back with the next tick of the line they belong to. A scene's lines open their own exchange; a scene that ends by itself closes it, and Skip cuts everything.
+
+## Gameplay foley
+
+All original recipes in `combat-audio.js`, played on the sound-effects master in small capped groups: foley 2, self 1, pickup 2. Each has a minimum gap so repeats never stack.
+
+| Cue | When | Recipe |
+| --- | --- | --- |
+| `jumpGround` | A ground jump that happens (buffered and coyote jumps included) | Boot push-off (120 → 62 Hz thump, rubber scuff) and two small kit ticks, 0.12 s |
+| `jumpAir` | The air jump, when it fires | Suit assist: a restrained 230 → 380 Hz triangle pulse with a soft high air puff, 0.15 s, quieter than the ground jump |
+| `suitHit` | The player takes damage | A dull suit impact and an armour crackle, 0.12 s, at most one per 120 ms |
+| `interact` | Using a story console, switch or terminal | A dry key press and a low acknowledge tone |
+| `pickupAmmo` / `pickupGold` / `pickupHealth` | Collecting a pickup | Two magazine clicks / a small 1.57 → 2.35 kHz credit chime / a warm rising pair |
+| `grenadeThrow` | A grenade leaves the hand | The pin's ting and a short low whoosh |
+| `alert` (interface bus) | A fresh critical status: a sealed exit, a locked console | A soft two-note fall in the mid band, never on counter updates or repeats |
+
+## Attack tells through gunfire and music
+
+- **Their own group:** tells (`*Warn`) have a `tell` voice group (cap 3), so attacks and defeats filling the enemy group can't cut them.
+- **Level:** they play at 0.56 (was 0.48) before distance attenuation.
+- **Gun-bus dip:** a tell dips the gun bus to 0.32 within 25 ms, holds for 0.3 s (a windup's length) and recovers over 0.4 s. The dip was 0.55 before.
+- **Music dip:** a tell also dips the music to 0.62 for 700 ms.
+- **Measured** with `tests/audio-audition.mjs` (the `tells` scenario: sustained automatic rifle fire over the Station theme), in the 1–4 kHz band, against what plays underneath:
+
+  | | Median margin |
+  | --- | --- |
+  | Before | 5.0 dB |
+  | After | 7.4–8.7 dB (run to run) |
+
+  Tells stay at least 7.7 dB over the music in every run.
+
+## Audit: every shipped cue
+
+The cues were measured from the files (length, peak, RMS, loudest 150 ms, spectral centroid) and the bank segments. They were then checked in context with `tests/audio-audition.mjs`, which records the game's own output while it plays, and `--sampler`, which renders every synthesized cue in turn. The audition is measured and rendered, not listened to on a device.
+
+### Menus and transitions
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| UI `tick`, `confirm`, `back`, `denied` (synth) | Keep | Distinct from gunfire and speech, capped at two, deterministic |
+| UI `alert` | Added | Critical status notices (sealed exit, locked console) were silent |
+| Music director (stage themes, story cues) | Keep, remix | A tell now dips the theme briefly (above) |
+| `War Horn Dark Cinematic Sound Effect.mp3` (repository root) | Not wired | A 12 s cinematic horn with no place in the cue set; left unused. It has no source record |
+
+### Movement
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `player_jump.mp3` (legacy HTML clip) | Retire, replace | One clip served both jumps (the air jump was the same clip at 1.3×). It has no source record, ran 0.56 s, and went through HTML audio outside the buses. Replaced by `jumpGround` and `jumpAir`; the file is removed |
+| Landing, footsteps, ladders | No cue, by design | Frequent and already clear on screen; a cue each would clutter the mix |
+| `robot-move.mp3` (Sentry steps) | Keep | Sparse cadence, clear |
+
+### Weapons and reloads
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `pistol-fire`, `rifle-fire`, `shotgun-fire`, `laser-fire` | Keep | Cleared CC0 clips, peaks −4.6 to −9.1 dBFS, level-matched |
+| `pistol_shoot.mp3`, `rifle_shoot.mp3`, `shotgun_shoot.mp3`, `laser_shoot.mp3` | Keep (fallback only) | Used only without Web Audio. They clip (+1.2 to +2.7 dBFS peaks) and have no source record: retire them when the no-Web-Audio path goes |
+| Reload clips and the bank's `*Ready` and `shotgunReload` | Keep | Short, distinct |
+| `dryFire` (bank) | Keep, remix | Hammering an empty trigger played a click per tap (about 95 in 30 s in the Jungle audition). Now one per tap, never closer than 120 ms |
+
+### Grenade
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `grenade-explosion.mp3` | Keep | Clear and capped (`blast` 2) |
+| Grenade throw | Added `grenadeThrow` | The throw itself was silent |
+| No grenades left | Keep (the dry click) | |
+
+### Enemy tells and impacts
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| Bank `*Warn` (all families and factions) | Keep, remix | Their own group, a higher level, and deeper gun and music dips (above) |
+| Bank `*Attack`, `*Down` and the field `*Hurt` clips | Keep | Short, readable; hurt cues are already limited per enemy |
+| `enemy_death.mp3` | Keep (fallback only) | Plays a defeat only without Web Audio; no source record |
+| `combat-bank.mp3` provenance | Flag | No source record. It supplies the tells, attacks and defeats; recover its source, or replace it with original or cleared cues |
+
+### Player damage
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `player_damage.mp3` | Replace (kept as fallback) | It clips (+0.2 dBFS peak), has no source record, and played through HTML audio outside the voice caps and hidden-tab stop. Replaced by `suitHit` |
+
+### Dialogue
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `radio-in` / `radio-out` | Remix | They keyed on every speaker change and after any interruption: four squelches for the four breach lines, and the Jungle channel reopened mid-exchange. Now one open and one close per exchange (`commsOpen` / `commsClose`) |
+| `squelch` recipe | Retire | Superseded by the comms recipes |
+| `comms-switch`, the radio bed, the recording bed, `playback-start`, `playback-stop` | Added | The dialogue channels (above) |
+| `playback-glitch` | Remix | It played on every recorder and archive line; now once, inside `playback-start` |
+| `analyst-signature` | Keep | Story-critical, sample-identical each play |
+
+### Doors and objectives
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `bulkhead-servo`, `seal-release`, `relay-startup`, `station-alarm`, `distant-blast`, `station-blast`, `courier-ignition`, `ship-fire`, `archive-wake`, `fly-buzz` | Keep | Each heard once per event in the auditions, under captions |
+| `select_sfx.mp3` (in-world interaction) | Replace (kept as fallback) | A 1.9 s file with a long tail and no source record, through HTML audio. Replaced by `interact` |
+
+### Pickups
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| Ammo, gold, health | Added `pickupAmmo`, `pickupGold`, `pickupHealth` | Collecting was silent (a floating label only) |
+
+### UI warnings
+
+| Cue | Decision | Why |
+| --- | --- | --- |
+| `denied` | Keep | |
+| `alert` | Added | See Menus |
