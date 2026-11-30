@@ -2059,9 +2059,15 @@
     let lastLanding = -Infinity;
     // The highest point of the current fall (world y), for the hard landing.
     let airPeakY = Infinity;
-    const HARD_LANDING = 135;
+    // Hard: 200 units or more (a jump off a deck, or two decks down). A
+    // plain step off one deck (140) is routine here and stays quiet, and
+    // thumps keep 1.2 s apart, so a vertical room never chatters.
+    const HARD_LANDING = 200, HARD_LANDING_REST = 1200;
     const landLog = [];
+    let lastHardLanding = -Infinity;
     function hardLanding(fell) {
+      if (elapsedTime - lastHardLanding < HARD_LANDING_REST && elapsedTime >= lastHardLanding) return;
+      lastHardLanding = elapsedTime;
       const sounded = playFoley('landHard');
       landLog.push({ fell: Math.round(fell), sounded, t: Math.round(elapsedTime) });
       if (landLog.length > 100) landLog.shift();
@@ -2524,6 +2530,7 @@
       lullUntil = -Infinity;
       hudGains.health = hudGains.gold = hudGains.ammo = null;
       activeQuotaHint = null;
+      lockoutHint = null;
       // The opening zombie belongs to the station, wherever it sits in the route.
       const opening = STAGES[index].id === 'station';
       openingEnemyPending = opening;
@@ -3103,8 +3110,11 @@
       const lockedOut = !story.near && (data.steps[story.step]?.anchors || []).find(id => !story.done.has(id) && anchorSecured(id) && anchorInRange(storyPlan.anchors[id]));
       if (lockedOut && (story.securedHint?.id !== lockedOut || elapsedTime - story.securedHint.at > 5000)) {
         story.securedHint = { id: lockedOut, at: elapsedTime };
-        showStatus('locked:' + lockedOut, data.anchors[lockedOut].clearHint || 'Locked out. Clear the area first.', { critical: true, ms: 5200 });
+        const def = data.anchors[lockedOut];
+        const where = def.clearOf ? lockoutWhere(def.clearOf) : null;
+        showStatus('locked:' + lockedOut, (def.clearHint || 'Locked out. Clear the area first.') + (where ? ' ' + where : ''), { critical: true, ms: 5200 });
       }
+      if (lockoutHint && (elapsedTime > lockoutHint.until || lockoutHint.enemies.some(e => e.health > 0 && inCameraView(e, 0)) || lockoutHint.enemies.every(e => e.health <= 0 || e.defeated))) lockoutHint = null;
       // The Use prompt is shown in the objective lane; it is announced there too.
       if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
@@ -4893,8 +4903,13 @@
     function quotaHint(g) {
       const st = encounterState[g.key];
       if (!st) return null;
-      if (g.state !== 'active' || g.kills !== g.target - 1) { if (st.hint) st.hint.active = false; return null; }
       const eligible = enemies.filter(e => e.encounter === g.key && e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === g.room);
+      // One short, or every hostile the room can field already out and hiding
+      // (its cap reached or its budget spent): either way nobody more comes until they are found.
+      const set = quotaSet(g.room, g.step)?.set;
+      const held = eligible.length && set && (st.left <= 0 || eligible.length >= set.cap);
+      if (g.state !== 'active' || (g.kills !== g.target - 1 && !held)) { if (st.hint) st.hint.active = false; return null; }
+      const last = g.kills === g.target - 1;
       const pr = regionAt(player);
       const h = st.hint;
       if (h?.active) {
@@ -4908,6 +4923,20 @@
       const since = Math.max(st.lastCreditAt ?? st.startedAt ?? 0, st.resumeAt ?? -Infinity, ...eligible.map(e => e.lastHurtAt ?? -Infinity));
       if (elapsedTime - since < QUOTA_STALL_MS || h?.token === since) return null;
       if (!pr || !eligible.length || eligible.some(e => inCameraView(e, 0))) return null;
+      const w = hostileWay(eligible);
+      if (!w) return null;
+      st.hint = { token: since, at: elapsedTime, active: true, enemy: w.e, text: last ? `Last hostile: ${w.deck}, ${w.way}` : `${eligible.length} hostiles held up: ${w.deck}, ${w.way}`, point: w.point, kind: w.kind, side: w.side };
+      quotaHintLog.push({ key: g.key, text: st.hint.text, t: Math.round(elapsedTime) });
+      if (quotaHintLog.length > 50) quotaHintLog.shift();
+      return st.hint;
+    }
+
+    // Which way to the nearest of these hostiles by the route (fewest
+    // ladders and drops, then the nearest): the deck it is on and the way
+    // there, said from where the player stands, and the point to mark.
+    function hostileWay(eligible) {
+      const pr = regionAt(player);
+      if (!pr) return null;
       let best = null;
       for (const e of eligible) {
         const er = regionAt(e);
@@ -4929,17 +4958,27 @@
         Math.min(centre, point.x) < c.at[0] && c.at[0] < Math.max(centre, point.x));
       const way = edge?.kind === 'ladder' ? `ladder to your ${side}` : edge?.kind === 'drop' ? `drop down to your ${side}` : door ? `through the doorway to your ${side}` : `to your ${side}`;
       const kind = edge?.kind === 'ladder' ? (er.y < pr.y ? 'up' : 'down') : edge?.kind === 'drop' ? 'down' : 'side';
-      st.hint = { token: since, at: elapsedTime, active: true, enemy: e, text: `Last hostile: ${deck}, ${way}`, point, kind, side };
-      quotaHintLog.push({ key: g.key, text: st.hint.text, t: Math.round(elapsedTime) });
-      if (quotaHintLog.length > 50) quotaHintLog.shift();
-      return st.hint;
+      return { e, point, kind, side, deck, way };
+    }
+    // At a console locked out by hostiles the player can't see (the last of
+    // a room's security on another deck, say), the lockout line also says
+    // where they are, and the same chevron marks the ladder or drop. It
+    // lasts as long as the line, and ends once one of them is in view.
+    let lockoutHint = null;
+    function lockoutWhere(roomId) {
+      const left = enemies.filter(e => e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === roomId);
+      if (!left.length || left.some(e => inCameraView(e, 0))) return null;
+      const w = hostileWay(left);
+      if (!w) return null;
+      lockoutHint = { at: elapsedTime, until: elapsedTime + 5200, enemies: left, point: w.point, kind: w.kind, side: w.side };
+      return `${left.length} left: ${w.deck}, ${w.way}.`;
     }
 
     // The hint's mark in the world: a chevron over the ladder or drop it
     // names (up or down), at the player's deck. A shape, not only colour;
     // reduced effects hold it still.
     function drawQuotaHint(view) {
-      const h = activeQuotaHint;
+      const h = activeQuotaHint || lockoutHint;
       if (!h || h.kind === 'side' || gameState !== 'play') return;
       const { x, y } = h.point;
       if (!onScreen(view, x - 20, y - 90, 40, 90)) return;
@@ -6406,7 +6445,7 @@
       }
       if (!wasGrounded && player.onGround) {
         lastLanding = elapsedTime;
-        // A hard landing: a drop of more than any jump on the flat can make (a deck or more).
+        // A hard landing: a long fall (see HARD_LANDING).
         if (!player.isClimbing && player.y - airPeakY >= HARD_LANDING) hardLanding(player.y - airPeakY);
       }
       airPeakY = player.onGround || player.isClimbing ? player.y : Math.min(airPeakY, player.y);

@@ -564,7 +564,8 @@ const GROUPS = {
       const box = await btn.boundingBox();
       await btn.tap(); await wait(300);
       const s1 = await g.ev(`({ gs: gameState, mode: playMode, hud: !document.getElementById('story-hud').hidden || null })`);
-      await g.ev(`ffRun(400); 1`); await wait(200);
+      // (Past the results screen's 280 ms arming window, whenever the run ended.)
+      await g.ev(`ffRun(400); 1`); await wait(450);
       const back = g.page.locator('.menu-layer .menu-row', { hasText: 'Return to Star Map' });
       await back.tap(); await wait(200);
       const s2 = await g.ev(`gameState`);
@@ -903,10 +904,10 @@ const GROUPS = {
       // The console drop to the reactor floor (three decks).
       feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); tick(90);
       return { flat, staged, after: landLog.slice(), sounded: fx('landHard') - f0 }; })()`);
-    check('hard landing: no thump for a jump, a double jump or a drop broken by cover; one boot-and-gear thump for the console drop', s.flat === 0 && s.staged === 0 && s.after.length === 1 && s.after[0].fell >= 135 && s.after[0].sounded && s.sounded === 1, JSON.stringify(s));
+    check('hard landing: no thump for a jump, a double jump, a one-deck step off or a drop broken by cover; one boot-and-gear thump for the console drop', s.flat === 0 && s.staged === 0 && s.after.length === 1 && s.after[0].fell >= 200 && s.after[0].sounded && s.sounded === 1, JSON.stringify(s));
     // Drop again with SFX Off and with reduced effects.
     s = await g.ev(`(() => { const drop = () => { feet(5990, 108); tick(2); keyboardKeys.set('ArrowRight', 1); let n = 0; while (player.onGround && n++ < 200) updateGame(STEP_MS); keyboardKeys.clear(); particles = []; let peak = 0; for (let i = 0; i < 90; i++) { updateGame(STEP_MS); peak = Math.max(peak, particles.filter(q => q.color === 'rgba(190,180,160,0.8)').length); } return peak; };
-      landLog.length = 0; const f0 = fx('landHard'); SETTINGS.sfx = false; const p1 = drop(); SETTINGS.sfx = true;
+      landLog.length = 0; const f0 = fx('landHard'); SETTINGS.sfx = false; const p1 = drop(); SETTINGS.sfx = true; tick(90);
       const fxOff = fx('landHard') - f0; const prev = SETTINGS.effects; SETTINGS.effects = 'reduced'; const p2 = drop(); SETTINGS.effects = prev;
       return { log: landLog.map(l => l.sounded), fxOff, dustOn: p1, dustReduced: p2 }; })()`);
     check('hard landing: SFX Off makes no sound; reduced effects drop the grit (each landing still counted once)', s.log.length === 2 && !s.log[0] && s.fxOff === 0 && s.dustOn > 0 && s.dustReduced === 0, JSON.stringify(s));
@@ -929,6 +930,32 @@ const GROUPS = {
       for (let i = 0; i < 60 * 3; i++) { enemies = []; updateGame(STEP_MS); } tellDuckUntil = 0; const after = elapsedTime < lullUntil;
       return { r, lulls, lulling, duck, after, shut, moved: Math.round(moved), hiss }; })()`);
     check('lull: a sector clear dips the music once (and hisses the doors once); the doors are open and the player moves at once; the music returns', s.lulls === 1 && s.lulling && s.duck === 0.6 && !s.after && s.shut === 0 && s.moved > 20 && s.hiss === 1, JSON.stringify(s));
+    // ---- A console locked out by guards out of sight says where they are (the CyberCity impound stall).
+    s = await g.ev(`(() => { campaignAt('cyber'); calm(); for (const k of Object.keys(encounterState)) delete encounterState[k];
+      // The impound's gate under way (4 of 18 down, more to come), two police left on the floor, the player at the terminal on the top deck.
+      encounterState['impound#0'] = { left: 10, next: Infinity, spawned: 6, stalled: 0, startedAt: elapsedTime, kills: 4 };
+      encounterState['gate:cyber/impound:terminal'] = { state: 'active', since: elapsedTime, kills: 4 };
+      encounterState['lock:impound:terminal'] = { state: 'done', why: 'left', at: 0 };
+      const a = storyPlan.anchors.terminal; feet(a.x, a.y);
+      const floor = layout.regions.find(r => Math.abs(r.y - 528) < 1 && r.x0 <= 4300 && r.x1 >= 4700);
+      for (const x of [4300, 4700]) { const n0 = enemies.length; spawnEnemy({ type: 'cybercity-police', points: [{ x: 3880, y: 528, region: floor?.id, room: 'impound' }] }); const e = enemies.length > n0 ? enemies.at(-1) : null; if (e) { e.x = x; e.y = 528 - e.height; e.onGround = true; e.encounter = 'impound#0'; e.spawnGrace = 1e9; } }
+      const seen = enemies.map(e => inCameraView(e, 0));
+      story.securedHint = null; for (let i = 0; i < 3; i++) { for (const e of enemies) { e.x = e.x; e.attackTimer = 0; } player.invulnTimer = 1e9; updateGame(STEP_MS); }
+      return { n: enemies.length, seen, status: statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent, hint: lockoutHint && { kind: lockoutHint.kind, side: lockoutHint.side } }; })()`);
+    check('lockout hint: a terminal locked by guards out of sight names how many are left and where (lower deck, by the ladder), with the chevron', s.n === 2 && s.seen.every(v => !v) && /Take down impound security\. 2 left: lower deck, ladder to your left\./.test(s.status || '') && s.hint?.kind === 'down', JSON.stringify(s));
+    // ---- A quota gate stalled with every hostile it can field out of sight (its cap reached) points the way too, not only at one short.
+    s = await g.ev(`(() => { campaignAt('cyber'); calm(); for (const k of Object.keys(encounterState)) delete encounterState[k];
+      encounterState['impound#0'] = { left: 10, next: Infinity, spawned: 7, stalled: 0, startedAt: elapsedTime, kills: 4, lastCreditAt: elapsedTime };
+      encounterState['gate:cyber/impound:terminal'] = { state: 'active', since: elapsedTime, kills: 4 };
+      encounterState['lock:impound:terminal'] = { state: 'done', why: 'left', at: 0 };
+      feet(4700, 248);
+      const floor = layout.regions.find(r => Math.abs(r.y - 528) < 1 && r.x0 <= 4300 && r.x1 >= 4900); const spots = [4300, 4560, 4860];
+      for (const x of spots) { const n0 = enemies.length; spawnEnemy({ type: 'cybercity-police', points: [{ x: 3880, y: 528, region: floor?.id, room: 'impound' }] }); const e = enemies.length > n0 ? enemies.at(-1) : null; if (e) { e.x = x; e.y = 528 - e.height; e.onGround = true; e.encounter = 'impound#0'; } }
+      let text = null;
+      for (let i = 0; i < 60 * 9 && !text; i++) { enemies.forEach((e, j) => { e.x = spots[j]; e.y = 528 - e.height; e.vx = 0; e.attackTimer = 0; }); player.invulnTimer = 1e9; player.x = 4700; updateGame(STEP_MS);
+        const t = statusBox.hidden ? '' : statusBox.querySelector('.status-text').textContent; if (/held up/.test(t)) text = t; }
+      return { n: enemies.length, text, chevron: activeQuotaHint && activeQuotaHint.kind }; })()`);
+    check('stall hint: a gate stalled 8 s with its cap of hostiles out of sight adds "3 hostiles held up: lower deck, …" and the chevron', s.n === 3 && /3 hostiles held up: lower deck, ladder to your left/.test(s.text || '') && s.chevron === 'down', JSON.stringify(s));
     check('feedback group: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
   },

@@ -583,9 +583,16 @@ No emergency lock releases occurred after the change.
 
 | Moment | Trigger | Response | Settings |
 | --- | --- | --- | --- |
-| Hard landing | a landing at least 135 units below the fall's highest point: more than any jump on the flat (a double jump rises about 127), so a deck drop or more | `landHard` in `combat-audio.js`, the jump's boot-and-gear family, lower and heavier (0.2 s, about 2.7 dB over the ground jump and 2.7 dB under a suit hit); a little grit at the boots | SFX Off: no sound. Reduced effects or particles off: no grit. A drop broken by cover doesn't count. |
+| Hard landing | a landing at least 200 units below the fall's highest point: a jump off a deck, or two decks down. A plain step off one deck (140) and any jump on the flat (a double jump rises about 127) stay quiet. Thumps keep 1.2 s apart. | `landHard` in `combat-audio.js`, the jump's boot-and-gear family, lower and heavier (0.2 s, about 2.7 dB over the ground jump and 2.7 dB under a suit hit); a little grit at the boots | SFX Off: no sound. Reduced effects or particles off: no grit. A drop broken by cover doesn't count. |
 | Door opening | a story door that really opens, or an encounter lock releasing | the bulkhead servo and one brief seal hiss (0.42 s). Doors opening together share one, within 0.5 s | SFX Off: none. Restoring doors on entry or retry is silent. |
 | Sector clear | the room's locks releasing | the music dips to 0.6 for 2.6 s of play, then eases back; the "SECTOR CLEAR" marker shows as before | Presentation only: the doors are open and input works at once. A pause holds the lull. |
+
+**Stall and lockout hints (found in play)**
+
+- **The stall:** in the CyberCity impound at 568×320, the bot stood at the terminal deck for over a minute. The impound's gate was at 4 of 18. Three police were camped on the floor below, out of view. The spawner was at its cap of 3, so nobody new came, and the last-hostile hint only fires at one short. Nothing on screen said where to go until the gate's timeout released it.
+- **The quota stall hint:** it now also fires when every hostile the room can field is out and hiding (its cap reached or its budget spent). It needs 8 s without a credit and every one out of view. It reads "3 hostiles held up: lower deck, ladder to your left", with the same chevron. At one short it still reads "Last hostile: …".
+- **The lockout line:** a console locked out by its room adds how many are left and where, when none of them is in view ("Terminal locked out. Take down impound security. 2 left: lower deck, ladder to your left."). The chevron marks the way, and it ends when one comes into view.
+- **The bot:** it now follows both, as a player reading them would. The playthrough line counts lockout hunts and stall hints followed.
 
 **Smoke group `feedback`**
 
@@ -596,7 +603,8 @@ No emergency lock releases occurred after the change.
   - the Station escape;
 - the hard landing: none on the flat, after a double jump or for a drop broken by cover; one for the console drop; SFX Off and reduced effects;
 - the door hiss: one per opening, shared, silent on restore, none with SFX Off;
-- the lull: once per clear, no wait, and it ends.
+- the lull: once per clear, no wait, and it ends;
+- the lockout line and the stall hint, with guards out of sight on the impound floor.
 
 **Playthrough rough-spots line**
 

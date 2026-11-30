@@ -170,6 +170,14 @@ window.__bot = (opts) => {
     const prey = !story && enemies.filter(e => e.firefight != null).sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
     let goal = !story ? (drop ? { x: drop.x - 10, y: player.y + player.height } : prey ? { x: prey.x, y: prey.y + prey.height } : { x: layout.arena.mission.start.x, y: layout.arena.mission.start.y })
       : drop ? { x: drop.x - 10, y: player.y + player.height } : waypoint ? { x: waypoint[0], y: waypoint[1] } : step.type === 'reach' ? { x: (layout.exit.x0 + layout.exit.x1) / 2 - 16, y: layout.exit.y } : anchorFor(step.anchors ? ([opts.prefer, ...step.anchors].find(id => id && step.anchors.includes(id) && !story.done.has(id)) || step.anchors[0]) : step.anchor);
+    // Told a console is locked out (its line names where the last guards are), go after them, as a player would.
+    if (story && step.anchors && story.securedHint && step.anchors.includes(story.securedHint.id) && !story.done.has(story.securedHint.id) && anchorSecured(story.securedHint.id)) {
+      const holdRoom = story.data.anchors[story.securedHint.id].clearOf;
+      const left = enemies.filter(e => e.health > 0 && !e.defeated && roomAt(e.x + e.width / 2, e.y + e.height)?.id === holdRoom).sort((a, b) => Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y));
+      if (left.length && !drop) { goal = { x: left[0].x, y: left[0].y + left[0].height }; log.hunts = (log.hunts || 0) + (log.huntTarget === left[0] ? 0 : 1); log.huntTarget = left[0]; }
+    }
+    // A stall hint on the status line ("Last hostile…", "3 hostiles held up…"): follow it, as a player would.
+    if (story && !drop && activeQuotaHint?.active && activeQuotaHint.enemy?.health > 0) { const e = activeQuotaHint.enemy; goal = { x: e.x, y: e.y + e.height }; if (log.hintTarget !== e) { log.hints = (log.hints || 0) + 1; log.hintTarget = e; } }
     const keys = new Set();
     // Shopping, as a player would between fights: the rifle once affordable,
     // then ammo for the weapon in hand.
@@ -307,10 +315,13 @@ window.__bot = (opts) => {
     noAmmoReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'no ammo').length, timeoutReleases: Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.why === 'timeout').length };
   log.end = gameState + ':' + endKind;
   log.unseen = window.__unseen;
-  log.backtracks = (log.trail || []).map(t => t.split('@')[0]).filter((id, i, all) => all.indexOf(id) < i);
+  // A room re-entered after at least 8 s elsewhere (a ladder on a room boundary isn't a backtrack).
+  { const tr = (log.trail || []).map(t => { const [id, rest] = t.split('@'); return { id, at: parseInt(rest, 10) }; });
+    log.backtracks = tr.filter((e, i) => { const j = tr.slice(0, i).map(o => o.id).lastIndexOf(e.id); return j >= 0 && (i === j + 1 ? false : tr[j + 1].at <= e.at - 8); }).map(e => e.id + '@' + e.at + 's'); }
   log.feedback = { landings: landLog.length, doors: doorLog.filter(d => d.played).length, lulls: lullLog.length };
   if (ff) log.ff = { seed: ff.seed, result: ff.result, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback };
   log.total = Math.round(clock);
+  delete log.huntTarget; delete log.hintTarget;
   log.escapeTime = log.escapeStart ? Math.round(elapsedTime - log.escapeStart) : null;
   return log;
 };`;
@@ -358,8 +369,10 @@ window.__bot = (opts) => {
     await page.locator('.menu-layer button', { hasText: 'Star map' }).click();
     await page.waitForTimeout(200); await fits('star map');
     if (mode === 'firefight') {
-      await page.locator('.waypoint').nth(['station', 'jungle', 'cyber', 'desert'].indexOf(stage)).click();
-      await page.locator('.map-actions .action-firefight').click();
+      // (On a phone the map pages; the waypoint and its action are pressed through the DOM, as a tap on the paged view would.)
+      const pick = ['station', 'jungle', 'cyber', 'desert'].indexOf(stage);
+      if (phone || portrait || short) { await page.evaluate(i => document.querySelectorAll('.waypoint')[i].click(), pick); await page.waitForTimeout(150); await page.evaluate(() => document.querySelector('.map-actions .action-firefight').click()); }
+      else { await page.locator('.waypoint').nth(pick).click(); await page.locator('.map-actions .action-firefight').click(); }
     } else await page.locator('.menu-layer button', { hasText: /Continue|Start/ }).first().click();
     await page.waitForTimeout(800);
     const entry = await ev(`STAGES[stageIndex].id + ' ' + gameState + ':' + (window.commandoFilm.open()?.src || '') + (sessionEntry?.checkpoint ? ' checkpoint ' + sessionEntry.checkpoint.at + ' (step ' + sessionEntry.checkpoint.step + ')' : '')`);
@@ -398,7 +411,7 @@ window.__bot = (opts) => {
     if (r.supply) console.log(`  supply in required fights (fewest rounds held · time dry): ${Object.entries(r.supply).map(([room, a]) => `${room} ${a.min}${a.dryMs ? ` · dry ${(a.dryMs / 1000).toFixed(1)}s from ${a.dryFrom}s into the fight at ${a.killsAtDry}` : ''}${a.caches && a.caches !== '0/0' ? ` · caches ${a.caches} taken/left` : ''}`).join(' · ')}`);
     if (r.econ) { const e = r.econ, k = Math.max(1, r.kills); console.log(`  economy: ${r.kills} kills · gold ${e.gold} (${(e.gold / k).toFixed(2)}/kill) · ammo drops ${e.ammoDrops}, usable ${e.usable} rds (${(e.usableDamage / k).toFixed(1)} dmg/kill), wasted ${e.wasted} rds · health ${e.health} · end gold ${r.gold} · end rounds ${JSON.stringify(e.reserve)} · buys ${e.buys} · lock releases: no-ammo ${e.noAmmoReleases}, timeout ${e.timeoutReleases}`); }
     console.log(`  rooms: ${r.route.map(id => `${id} ${fmt(r.rooms[id])}`).join(' → ')}`);
-    console.log(`  rough spots: unseen hits ${r.unseen.length}${r.unseen.length ? ' (' + r.unseen.slice(0, 8).join(', ') + (r.unseen.length > 8 ? ', …' : '') + ')' : ''} · backtracks ${r.backtracks.length ? r.backtracks.join(', ') : 'none'} · retry to play ${r.retryMs?.length ? r.retryMs.join('/') + ' ms' : '—'} · feedback: ${r.feedback.landings} hard landings, ${r.feedback.doors} door hisses, ${r.feedback.lulls} lulls`);
+    console.log(`  rough spots: unseen hits ${r.unseen.length}${r.unseen.length ? ' (' + r.unseen.slice(0, 8).join(', ') + (r.unseen.length > 8 ? ', …' : '') + ')' : ''} · backtracks ${r.backtracks.length ? r.backtracks.join(', ') : 'none'} · retry to play ${r.retryMs?.length ? r.retryMs.join('/') + ' ms' : '—'} · lockout hunts ${r.hunts || 0} · stall hints followed ${r.hints || 0} · feedback: ${r.feedback.landings} hard landings, ${r.feedback.doors} door hisses, ${r.feedback.lulls} lulls`);
     console.log(`  enemy types: ${Object.entries(r.types).map(([t, n]) => `${t} ×${n}`).join(', ')}`);
     if (r.locks.length) console.log(`  locks: ${r.locks.join(' · ')}`);
     console.log(`  spawned/budget: ${r.budgets.join(' · ')}`);
