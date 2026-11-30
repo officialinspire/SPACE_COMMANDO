@@ -2479,6 +2479,8 @@
       beams = [];
       slashes = [];
       damageOverlayTimer = 0;
+      // A new attempt starts with no damage context: no markers, no last or fatal hit.
+      clearHits();
       // The opening zombie belongs to the station, wherever it sits in the route.
       const opening = STAGES[index].id === 'station';
       openingEnemyPending = opening;
@@ -4696,6 +4698,11 @@
         if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
           const e = enemies.at(-1);
           e.encounter = key;
+          // Local tuning from the room's encounter (missions.js `tuning`).
+          if (set.tuning?.pounce && EXPANSION[e.type]?.kind === 'pounce') {
+            e.pounceTune = set.tuning.pounce;
+            if (set.tuning.pounce.holdRange) e.preferredRange = set.tuning.pounce.holdRange;
+          }
           // Every second melee enemy of a set flanks (the alternate route).
           e.flank = isMeleeType(e.type) && st.spawned % 2 === 1;
           // The breach is telegraphed: a burst at the entry, the family's warning cue.
@@ -5412,8 +5419,34 @@
     }
     window.commandoGrenade = { tuning: GRENADE, log: grenadeLog, active: () => grenades, blasts: () => blasts };
 
+    // What hurt the player: one name per family attack, used by the hit
+    // indicator's log and the results screen ("Downed by a Jungle dinosaur
+    // pounce."). Keyed by enemy type and attack.
+    const ATTACK_NAME = {
+      zombie: { melee: 'Breach Infantry lunge', contact: 'Breach Infantry lunge' },
+      ghost: { melee: 'Phase Echo strike', contact: 'Phase Echo strike' },
+      robot: { shot: 'Sentry bolt', contact: 'Sentry collision' },
+      alien: { shot: 'Ravel Scout volley', contact: 'Ravel Scout contact' },
+      'cybercity-police': { special: 'CyberCity police breach pulse' },
+      'cybercity-thug': { special: 'CyberCity thug shock dash' },
+      'jungle-dinosaur': { special: 'Jungle dinosaur pounce' },
+      'jungle-dark-elf': { special: 'Dark elf violet lance' }
+    };
+    // A damage source: its name and the world x it came from (null: unknown,
+    // and the indicator shows the neutral cue).
+    function attackSource(type, kind, x = null) {
+      const names = ATTACK_NAME[type] || {};
+      return { label: names[kind] || Object.values(names)[0] || 'an unknown attack', type, kind, x };
+    }
+    // The last hit taken and the one that ended the run (cleared on stage entry and retry).
+    let lastHit = null;
+    let fatalHit = null;
+    const hitLog = [];
+
     // Apply damage to the player while respecting invulnerability frames.
-    function damagePlayer(amount) {
+    // Only damage that lands is recorded and indicated; a hit absorbed by
+    // invulnerability (or by cover, which never reaches here) leaves no trace.
+    function damagePlayer(amount, source = null) {
       if (player.invulnTimer > 0) return false;
       player.health -= amount;
       player.invulnTimer = 520;
@@ -5421,9 +5454,36 @@
       damageOverlayTimer = 120;
       screenShakeTimer = Math.max(screenShakeTimer, 130);
       screenShakeStrength = Math.max(screenShakeStrength, 5);
-      if (player.health <= 0) { if (playMode === 'firefight') endFirefight(false); else showEnd('dead'); }
+      const center = player.x + player.width / 2;
+      const side = source && Number.isFinite(source.x) && Math.abs(source.x - center) > 4 ? Math.sign(source.x - center) : 0;
+      lastHit = { label: source?.label || 'an unknown attack', type: source?.type || null, side, amount, at: elapsedTime, fatal: player.health <= 0 };
+      hitLog.push(lastHit);
+      if (hitLog.length > 100) hitLog.shift();
+      markHit(side);
+      if (player.health <= 0) {
+        fatalHit = lastHit;
+        // The cause goes in the results screen; a mission's own failure reasons (the countdown) are set elsewhere.
+        if (playMode !== 'firefight') endReason = `Downed by ${article(fatalHit.label)}.`;
+        if (playMode === 'firefight') endFirefight(false); else showEnd('dead');
+      }
       playFoley('suitHit', playerDamageSfx);
       return true;
+    }
+    const article = label => (/^an? /.test(label) ? label : (/^[AEIOU]/i.test(label) ? 'an ' : 'a ') + label);
+
+    // The hit indicator: a brief marker at the screen edge on the side the
+    // damage came from (left or right), or a neutral one at the centre when
+    // the direction is unknown. A shape and a word, not only colour or sound.
+    const HIT_MARK_MS = 700;
+    const hitMarks = { '-1': null, '0': null, '1': null };
+    function markHit(side) {
+      const prev = hitMarks[side];
+      hitMarks[side] = { at: elapsedTime, count: prev && elapsedTime - prev.at < HIT_MARK_MS ? prev.count + 1 : 1 };
+    }
+    function clearHits() {
+      hitMarks['-1'] = hitMarks['0'] = hitMarks['1'] = null;
+      lastHit = null;
+      fatalHit = null;
     }
 
     // Sweep the projectile center against a rectangle expanded by its
@@ -5948,7 +6008,7 @@
     function meleeHit(e, def, zone) {
       if (e.special.hit || !rectIntersect(zone, player)) return;
       e.special.hit = true;
-      if (damagePlayer(specialDamage(def))) {
+      if (damagePlayer(specialDamage(def), attackSource(e.type, 'special', e.x + e.width / 2))) {
         const push = 14 * e.special.dir;
         const from = player.x;
         player.x = clamp(player.x + push, 0, worldWidth - player.width);
@@ -5978,6 +6038,8 @@
         } else {
           const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           if (gap > def.reach || gap < -8 || Math.abs(dy) > 30) return;
+          // A locally tuned pounce never starts from point blank: it needs room to land.
+          if (e.pounceTune && gap < e.pounceTune.minGap) return;
           if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
           // A pounce needs floor all the way to where it lands, so it never
           // leaps off a ledge and its vulnerable landing is always reachable.
@@ -6061,6 +6123,20 @@
       if (sp.t >= art.total) endSpecial(e, def);
     }
 
+    // A pounce's forward speed. Encounters may tune it locally (missions.js
+    // `tuning.pounce`, today only the Jungle ravine): `aim` lands the jaw on
+    // where the player stood at launch instead of the fixed full-length arc,
+    // which overshot anyone more than ~60 away and left a point-blank leap as
+    // the only real hit. Elsewhere it is the fixed arc, unchanged.
+    function pounceSpeed(e, def, dir) {
+      if (!e.pounceTune?.aim) return def.pounce[0];
+      const airTicks = Math.ceil(-2 * def.pounce[1] / 0.25);
+      const target = player.x + player.width / 2;
+      const front = dir > 0 ? e.x + e.width : e.x;
+      const travel = Math.max(0, (target - front) * dir + (e.pounceTune.overreach ?? 10));
+      return clamp(travel / airTicks, e.pounceTune.minSpeed ?? 1.8, def.pounce[0]);
+    }
+
     // The pounce arc's landing span at the same feet height: ballistic
     // flight from the pounce velocity under enemy gravity (0.25 per tick).
     function pounceLandingSupported(e, def, dir) {
@@ -6092,7 +6168,7 @@
         if (sp.kind === 'projectile') {
           // One blue pulse from the carbine muzzle; it flies and can be blocked like any shot.
           enemyBullets.push({ x: muzzle.x - 5, y: muzzle.y - 2, vx: aim.ux * def.shotSpeed, vy: aim.uy * def.shotSpeed,
-            width: 10, height: 4, damage: specialDamage(def), kind: 'police', origin: { x: e.x + e.width / 2, y: muzzle.y } });
+            width: 10, height: 4, damage: specialDamage(def), kind: 'police', source: e.type, origin: { x: e.x + e.width / 2, y: muzzle.y } });
           spawnHitSparks(muzzle.x, muzzle.y, 'police');
         } else {
           // One brief violet lance: it ends at the first solid or at the player.
@@ -6104,7 +6180,7 @@
             const point = { x: muzzle.x + aim.ux * d, y: muzzle.y + aim.uy * d, width: 1, height: 1 };
             if (rectIntersect(point, player)) { reach = d; hit = true; break; }
           }
-          if (hit) damagePlayer(specialDamage(def));
+          if (hit) damagePlayer(specialDamage(def), attackSource(e.type, 'special', muzzle.x));
           const end = { x: muzzle.x + aim.ux * reach, y: muzzle.y + aim.uy * reach };
           beams.push({ x0: muzzle.x, y0: muzzle.y, x1: end.x, y1: end.y, life: frame.ms, maxLife: frame.ms, hit });
           spawnHitSparks(end.x, end.y, 'elf');
@@ -6112,7 +6188,7 @@
       } else if (sp.kind === 'dash') {
         e.moveVx = sp.dir * def.dashSpeed;
       } else if (sp.kind === 'pounce') {
-        e.moveVx = sp.dir * def.pounce[0];
+        e.moveVx = sp.dir * pounceSpeed(e, def, sp.dir);
         e.vy = def.pounce[1];
         e.onGround = false;
         sp.airborne = true;
@@ -6382,7 +6458,8 @@
             enemyBullets.push({
               x: e.x + (e.targetDir < 0 ? -8 : e.width), y: e.y + e.height / 2 - 2,
               vx: e.targetDir * ranged.speed, vy: 0, width: 8, height: 4,
-              damage: Math.max(1, Math.round(total / (ranged.volley || 1))), kind: e.type
+              damage: Math.max(1, Math.round(total / (ranged.volley || 1))), kind: e.type, source: e.type,
+              origin: { x: e.x + e.width / 2, y: e.y + e.height / 2 }
             });
             playEnemyCue(e, 'Attack');
             e.attackTimer = 140;
@@ -6484,7 +6561,8 @@
       updateGrenades(dt);
       advanceProjectiles(enemyBullets, [player], (b, hit) => {
         spawnHitSparks(hit.x, hit.y, 'enemy');
-        if (hit.target === player) damagePlayer(b.damage);
+        // A shot's side is where it was travelling from (its muzzle when known).
+        if (hit.target === player) damagePlayer(b.damage, attackSource(b.source || b.kind, b.kind === 'police' ? 'special' : 'shot', b.origin?.x ?? (b.vx ? hit.x - Math.sign(b.vx) * 40 : null)));
         // A Breach Pulse breaking on cover or a wall plays one impact cue.
         else if (b.kind === 'police') playCueAt(hit.x, hit.y, 'robotAttack', 'Impact');
       });
@@ -6524,7 +6602,7 @@
           // Expansion enemies only hurt through their specials.
           if (!EXPANSION[e.type] && !e.spawnGrace && e.contactDamageTimer <= 0 && (!closeAttack || inStrike)) {
             const baseDamage = e.type === 'zombie' ? 5 : (e.type === 'ghost' ? 4 : (e.type === 'robot' ? 6 : 5));
-            if (damagePlayer(baseDamage)) {
+            if (damagePlayer(baseDamage, attackSource(e.type, closeAttack ? 'melee' : 'contact', e.x + e.width / 2))) {
               const push = e.type === 'robot' ? 12 : 9;
               const pushedFrom = player.x;
               player.x = Math.max(0, Math.min(worldWidth - player.width, player.x + (player.x < e.x ? -push : push)));
@@ -7736,10 +7814,76 @@
         ctx.fillStyle = `rgba(255,45,40,${alpha})`;
         ctx.fillRect(0, 0, width, height);
       }
+      if (gameState === 'play') drawHitMarks(reduced);
       if (gameState === 'play') {
         renderHud();
         drawStageBanner();
       } else hideHud();
+    }
+
+    // Hit markers, in canvas space. They sit at the top of the band every
+    // layout keeps clear (below the HUD, objective and status lanes and the
+    // comms panel; above the touch controls, whose landscape Shop and Reload
+    // buttons reach up to y 243), at the screen edge on the damage's side, or
+    // centred for an unknown direction. Each is a chevron and the word HIT
+    // on a dark plate, so it reads without colour or sound; at least 30 CSS
+    // px tall on any screen. Reduced effects: no slide, a plain cut.
+    const HIT_BAND = { top: 182, bottom: 243 };
+    function hitMarkRects() {
+      const field = canvas.getBoundingClientRect();
+      const scale = field.width ? field.width / width : 1;
+      const size = Math.max(44, 30 / scale);
+      const y = HIT_BAND.top;
+      const w = size * 2.3;
+      return { size, '-1': { x: 8, y, w, h: size }, '1': { x: width - 8 - w, y, w, h: size }, '0': { x: width / 2 - w / 2, y, w, h: size } };
+    }
+    function drawHitMarks(reduced) {
+      let rects = null;
+      for (const side of ['-1', '0', '1']) {
+        const m = hitMarks[side];
+        if (!m) continue;
+        const age = elapsedTime - m.at;
+        if (age >= HIT_MARK_MS || age < 0) { hitMarks[side] = null; continue; }
+        rects ||= hitMarkRects();
+        const r = rects[side];
+        const k = age / HIT_MARK_MS;
+        const alpha = reduced ? 1 : (k < 0.5 ? 1 : 1 - (k - 0.5) / 0.5);
+        const slide = reduced ? 0 : (side === '0' ? 0 : Number(side) * k * 6);
+        const s = rects.size;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(r.x + slide, r.y);
+        // Plate.
+        ctx.fillStyle = 'rgba(8,12,18,0.82)';
+        ctx.strokeStyle = 'rgba(255,214,170,0.9)';
+        ctx.lineWidth = Math.max(1.5, s * 0.05);
+        ctx.beginPath();
+        ctx.roundRect ? ctx.roundRect(0, 0, r.w, r.h, s * 0.18) : ctx.rect(0, 0, r.w, r.h);
+        ctx.fill();
+        ctx.stroke();
+        // Chevron toward the source: "<" on the left, ">" on the right, a diamond when unknown.
+        ctx.fillStyle = '#fff1d6';
+        ctx.strokeStyle = '#ff6a4d';
+        ctx.lineWidth = Math.max(1, s * 0.04);
+        const cy = r.h / 2, a = s * 0.34;
+        ctx.beginPath();
+        if (side === '-1') { const x = s * 0.18; ctx.moveTo(x, cy); ctx.lineTo(x + a, cy - a); ctx.lineTo(x + a, cy - a * 0.45); ctx.lineTo(x + a * 0.55, cy); ctx.lineTo(x + a, cy + a * 0.45); ctx.lineTo(x + a, cy + a); }
+        else if (side === '1') { const x = r.w - s * 0.18; ctx.moveTo(x, cy); ctx.lineTo(x - a, cy - a); ctx.lineTo(x - a, cy - a * 0.45); ctx.lineTo(x - a * 0.55, cy); ctx.lineTo(x - a, cy + a * 0.45); ctx.lineTo(x - a, cy + a); }
+        else { const x = s * 0.18 + a * 0.5; ctx.moveTo(x, cy - a * 0.7); ctx.lineTo(x + a * 0.7, cy); ctx.lineTo(x, cy + a * 0.7); ctx.lineTo(x - a * 0.7, cy); }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // The word, with a count when hits stack on one side.
+        ctx.font = font(700, Math.round(s * 0.36), 'display');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fff1d6';
+        const tx = side === '-1' ? r.w * 0.64 : side === '1' ? r.w * 0.36 : r.w * 0.62;
+        ctx.fillText(m.count > 1 ? `HIT ×${m.count}` : 'HIT', tx, cy + s * 0.02);
+        ctx.restore();
+      }
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
     }
 
     // A short title card when a stage begins.
@@ -8693,6 +8837,7 @@
         panel.append(element('p', 'gameover-story', ff.result === 'won'
           ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
           : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}. The arena falls quiet without you.`));
+        if (ff.result !== 'won' && fatalHit) panel.append(element('p', 'gameover-summary', `Downed by ${article(fatalHit.label)}.`));
         panel.append(element('p', 'gameover-summary', `Waves cleared ${ff.cleared}/${FF.WAVE_COUNT} · Time ${clockText(ff.time)} · ${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`));
         panel.append(element('p', 'gameover-summary', `Seed ${ff.seed} · Map v${ff.version}${ff.fallback ? ' · standby arena' : ''}`));
         if (best) panel.append(element('p', 'gameover-summary', `${ff.newBest ? 'New best · ' : 'Best · '}${best.bestWaves}/${FF.WAVE_COUNT} waves${best.bestTime !== null ? ` · fastest clear ${clockText(best.bestTime)}` : ''} · campaign progress unchanged`));

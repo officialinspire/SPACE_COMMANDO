@@ -105,7 +105,7 @@ window.__bot = (opts) => {
     if (gameState === 'scene') { log.scenes.push(scene.id); closeScene(false); continue; }
     // First-clear: a death is retried from the checkpoint (or the stage start), as a player would.
     if (gameState === 'gameover' && endKind === 'dead' && fc && log.deaths < 15) {
-      log.deaths++; log.retries.push((roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(clock / 1000) + 's');
+      log.deaths++; log.retries.push((roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(clock / 1000) + 's' + (typeof fatalHit !== 'undefined' && fatalHit ? ' ' + fatalHit.label : ''));
       playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' });
       if (window.commandoFilm.open()) finishFilm('t');
       if (scene) closeScene(false);

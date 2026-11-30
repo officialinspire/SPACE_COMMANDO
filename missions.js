@@ -275,7 +275,12 @@
         zones: { ravine: [1310, 0, 1500, L0] },
         foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
         encounters: [
-          { quota: { id: 'jungle/ravine-floor', kills: 11 }, steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
+          { quota: { id: 'jungle/ravine-floor', kills: 11 }, steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]],
+            // Local pounce tuning (index.js pounceSpeed): the ravine's open floor let
+            // dinosaurs crowd in and leap from point blank, where no dodge works (the
+            // documented Hard death loop). Here they hold off (~150 from centre),
+            // never start closer than 90 and aim the leap at where the player stood.
+            tuning: { pounce: { minGap: 90, holdRange: 150, aim: true } } }
         ]
       },
       {

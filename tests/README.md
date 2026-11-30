@@ -233,7 +233,7 @@ Hit points, projectile speeds and per-hit damage are unchanged. A volley splits 
 
 Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle runs vary from run to run even with a fixed `--rng`, because expansion sprites load at different times. Its rows span three seeds.
 
-- **Hard ravine-floor:** the first-clear bot death-loops here (15 retries) on the ravine's dinosaurs both before and after the change. Before: 2 of 2 runs, one never clearing. After: 2 of 3 runs, neither clearing; the third cleared with 3 deaths. This is still unresolved and needs a human pass.
+- **Hard ravine-floor:** the first-clear bot death-looped here (15 retries) on the ravine's dinosaurs. Resolved by a local pounce tuning; see Hits and the ravine tuning below.
 - **Expert profile on Station:** it never picks up drops, so it still runs dry. Emergency releases stayed at 6 in total (no-ammo releases 4 → 6, timeouts 2 → 0).
 - **Arc check:** an earlier arc check that also treated low cover and ceilings as blocking stopped dinosaur pounces at relay-perimeter. That doubled the Hard canopy deaths and added a lock timeout. It now blocks only bulkheads and doors.
 
@@ -394,6 +394,64 @@ No game screen or panel scrolls. `.menu-layer` is `overflow: hidden`; wheel and 
 No emergency lock releases occurred after the change.
 
 **Variance:** runs vary by a few seconds under machine load, and the baseline does too. In one of five loaded CyberCity utility-tunnel runs, the bot stalled in the impound; three later runs, alone and under load, cleared in about 5:26–5:31.
+
+## Hits, the fatal hit and the ravine tuning
+
+**Damage sources**
+
+- **What gets recorded:** every hit that lands goes through `damagePlayer(amount, source)`, where the source is a named attack and the world x it came from. Hits absorbed by invulnerability or stopped by cover leave no record.
+- **Names:**
+
+  | Attacker | Attack names |
+  | --- | --- |
+  | Breach Infantry | lunge |
+  | Phase Echo | strike |
+  | Sentry | bolt, collision |
+  | Ravel Scout | volley, contact |
+  | CyberCity police | breach pulse |
+  | CyberCity thug | shock dash |
+  | Jungle dinosaur | pounce |
+  | Dark elf | violet lance |
+
+  The table is `ATTACK_NAME` in `index.js`.
+- **The hit indicator:**
+  - **Placement:** a brief marker at the left or right screen edge on the side the damage came from, or a neutral diamond at the centre when the direction is unknown.
+  - **Form:** a chevron and the word HIT on a dark plate, so it reads without colour or sound; "HIT ×2" when hits stack on one side within 0.7 s.
+  - **Position:** the top of the band every layout keeps clear, canvas y 182–243. That is below the HUD, the objective and status lanes and the comms panel, and above the touch controls (the landscape Shop and Reload buttons reach up to y 243).
+  - **Size:** at least 30 CSS px tall on any screen.
+  - **Motion:** with effects on it slides out and fades; with reduced effects it holds still and cuts.
+- **The results screen:**
+  - **A damage death** names the fatal hit: "Downed by a Jungle dinosaur pounce."
+  - **FIREFIGHT:** an overrun run does too.
+  - **Mission failures keep their own reasons**, such as the Station countdown's "The self-destruct went off…".
+  - **Reset:** stage entry and every retry clear the last hit, the fatal hit and any marker.
+- **The playthrough bot** now logs each death's cause.
+
+**The Hard ravine death loop**
+
+- **Reproduced:** `playthrough.mjs --stage=jungle --route=ravine-floor --profile=first-clear --difficulty=hard`. Seed 2 died 15 times in the ravine, every death a "Jungle dinosaur pounce". Seed 3 died 10 times there, then 5 more times to dark elf lances.
+- **Why:** the logged hits showed the bot empty-handed and pinned against the shield at x 1700, with a dinosaur pouncing from point blank about every 4.5 s. The empty rifle is the bot's own weakness: it never switches weapons, and it still had pistol rounds and drops nearby.
+- **The player's side:** probed deterministically, each response at 250 ms and 380 ms reaction.
+  - **The warning:** the pounce warning is 433–450 ms on every difficulty, and the landing holds a 600 ms vulnerable recovery.
+  - **Untuned:** the full-length arc (about 155 units) overshoots anyone more than about 60 away. Its real hits come from 0–60 units, where stepping back, jumping, double-jumping and crouching all fail; only running through the dinosaur escapes. Ravine dinosaurs crowd in to 40 units, so a point-blank leap was the normal case.
+- **The local tuning:** on the ravine encounter only (`missions.js` `tuning.pounce`, read by `pounceSpeed` in `index.js`), dinosaurs:
+  - hold off about 150 units from centre;
+  - never start a pounce closer than 90;
+  - aim the leap to land on where the player stood at launch.
+- **Result:**
+  - **Response:** a player standing still is bitten; a step back at 300 ms escapes. A double jump escapes at some timings, so it isn't relied on.
+  - **Measured on Hard (first-clear, seeds 1–3):** 0 ravine deaths, where before it was 2, 15 and 10, and all three runs cleared. The remaining Hard deaths are dark elf lances in the relay rooms.
+  - **Untouched:** other rooms, the base dinosaur values, FIREFIGHT and other stages.
+- **Smoke group `hits`:**
+  - hits from both sides (a real Sentry bolt and a real pounce);
+  - blocked and invulnerable hits;
+  - stacking and both-sided markers;
+  - the neutral cue;
+  - sound off;
+  - the fatal source, the countdown reason and the retry reset;
+  - the FIREFIGHT overrun line;
+  - the ravine tuning and its response;
+  - marker size and clearance in portrait and landscape, with and without reduced effects.
 
 ## Audio auditions
 

@@ -751,6 +751,102 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- hits: damage sources, the hit indicator, the fatal hit, the ravine tuning
+  async hits() {
+    const HX = `window.campaignAt = (id, diff = 'normal') => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; SETTINGS.difficulty = diff; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true);
+        for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 0; v.next = Infinity; } enemies = []; enemyBullets = []; spawnCooldown = 1e9; return 1; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.step = (n = 1) => { for (let i = 0; i < n && gameState === 'play'; i++) updateGame(STEP_MS); };
+      window.marks = () => Object.fromEntries(Object.entries(hitMarks).filter(([, m]) => m).map(([k, m]) => [k, m.count]));
+      window.drawnWords = () => { const words = []; const f = ctx.fillText; ctx.fillText = function (t, ...a) { if (/^HIT/.test(t)) words.push(t); return f.call(this, t, ...a); }; drawGame(); ctx.fillText = f; return words; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(HX);
+    await g.ev(`warmStageArt('jungle'); warmStageArt('cyber'); 1`);
+    await g.page.waitForFunction(() => window.__ev(`Boolean(expansionArt['jungle-dinosaur'])`), null, { timeout: 15000 });
+    // ---- Real attacks from both sides: a Sentry bolt from the right, a dinosaur pounce from the left.
+    const sides = await g.ev(`(() => { const out = {}; campaignAt('station'); at(1200, 528); player.facing = 1; player.invulnTimer = 0; const hp = player.health;
+      enemyBullets.push({ x: player.x + 120, y: player.y + 14, vx: -4.1, vy: 0, width: 8, height: 4, damage: 8, kind: 'robot', source: 'robot', origin: { x: player.x + 300, y: player.y + 16 } });
+      for (let i = 0; i < 60 && player.health === hp; i++) step(); out.bolt = { label: lastHit?.label, side: lastHit?.side, marks: marks(), words: drawnWords() };
+      campaignAt('jungle'); at(2600, 528); player.facing = -1; player.invulnTimer = 0; clearHits();
+      const reg = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 2600 && k.x1 >= 2600);
+      spawnEnemy({ type: 'jungle-dinosaur', points: [{ x: 2200, y: 528, region: reg.id, room: 'ravine-floor' }] }); const e = enemies.at(-1); e.x = player.x - e.width - 2; e.y = 528 - e.height; e.dir = 1; e.spawnGrace = 0; e.shootTimer = 0; e.onGround = true;
+      const hp2 = player.health; for (let i = 0; i < 90 && player.health === hp2; i++) step(); out.pounce = { label: lastHit?.label, side: lastHit?.side, marks: marks(), words: drawnWords() };
+      return out; })()`);
+    check('hits sides: a Sentry bolt from the right marks the right edge ("Sentry bolt"); a dinosaur pounce from the left marks the left edge ("Jungle dinosaur pounce"); each draws the word HIT', sides.bolt.label === 'Sentry bolt' && sides.bolt.side === 1 && sides.bolt.marks['1'] === 1 && sides.bolt.words.join() === 'HIT' && sides.pounce.label === 'Jungle dinosaur pounce' && sides.pounce.side === -1 && sides.pounce.marks['-1'] === 1, JSON.stringify(sides));
+    // ---- Blocked and invulnerable hits leave no trace; overlapping hits stack or show both sides; unknown is neutral.
+    const blk = await g.ev(`(() => { const out = {}; campaignAt('station'); clearHits(); at(1040, 528); player.facing = -1; player.invulnTimer = 0; const hp = player.health; const n0 = hitLog.length;
+      // A bolt from the left into the barricade at 980.
+      enemyBullets.push({ x: 900, y: player.y + 20, vx: 4.1, vy: 0, width: 8, height: 4, damage: 8, kind: 'robot', source: 'robot', origin: { x: 880, y: player.y + 20 } });
+      step(60); out.blocked = { hp: player.health === hp, log: hitLog.length - n0, marks: marks() };
+      player.invulnTimer = 300; out.invuln = { took: damagePlayer(5, attackSource('zombie', 'melee', player.x - 30)), log: hitLog.length - n0, marks: marks() };
+      player.invulnTimer = 0; damagePlayer(3, attackSource('zombie', 'melee', player.x - 30)); step(Math.ceil(540 / STEP_MS)); damagePlayer(3, attackSource('zombie', 'melee', player.x - 30)); out.stack = marks();
+      player.invulnTimer = 0; damagePlayer(3, attackSource('robot', 'shot', player.x + 400)); out.both = { marks: marks(), words: drawnWords() };
+      player.invulnTimer = 0; damagePlayer(2, null); out.neutral = { side: lastHit.side, label: lastHit.label, marks: marks() };
+      step(Math.ceil(800 / STEP_MS)); out.faded = drawnWords(); return out; })()`);
+    check('hits blocked/invulnerable: a bolt stopped by cover and a hit during invulnerability take no health and add no record or marker', blk.blocked.hp && blk.blocked.log === 0 && Object.keys(blk.blocked.marks).length === 0 && blk.invuln.took === false && blk.invuln.log === 0 && Object.keys(blk.invuln.marks).length === 0, JSON.stringify({ b: blk.blocked, i: blk.invuln }));
+    check('hits overlapping: two hits from one side within the marker window read "HIT ×2"; a hit from the other side shows its own marker alongside; an unknown direction shows the neutral marker; all clear after 0.7 s', blk.stack['-1'] === 2 && blk.both.marks['-1'] === 2 && blk.both.marks['1'] === 1 && blk.both.words.includes('HIT ×2') && blk.both.words.includes('HIT') && blk.neutral.side === 0 && blk.neutral.marks['0'] === 1 && blk.neutral.label === 'an unknown attack' && blk.faded.length === 0, JSON.stringify(blk));
+    // ---- Sound off: the marker and its word still show; no suit-hit cue.
+    const quiet = await g.ev(`(() => { SETTINGS.sfx = false; campaignAt('station'); at(1200, 528); player.invulnTimer = 0; window.combatAudio.fxLog.length = 0; damagePlayer(3, attackSource('zombie', 'melee', player.x + 50)); const r = { marks: marks(), words: drawnWords(), fx: window.combatAudio.fxLog.map(e => e.name) }; SETTINGS.sfx = true; return r; })()`);
+    check('hits sound off: with Sound effects off the marker and the word HIT still show, and no hit cue plays', quiet.marks['1'] === 1 && quiet.words.join() === 'HIT' && quiet.fx.length === 0, JSON.stringify(quiet));
+    // ---- Death: the fatal source in the results; retry clears it; the Station countdown keeps its own reason.
+    const death = await g.ev(`(() => { const out = {}; campaignAt('jungle'); at(2600, 528); player.health = 3; player.invulnTimer = 0; damagePlayer(9, attackSource('jungle-dinosaur', 'special', player.x - 40));
+      syncMenu(true); out.state = gameState; out.summary = [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent);
+      retryStage(); if (scene) closeScene(true); syncMenu(); out.retry = { last: lastHit, fatal: fatalHit, reason: endReason, marks: marks() };
+      campaignAt('station'); syncMenu(); const esc = story.data.steps.findIndex(st => st.id === 'escape'); story.step = esc; beginStep(); story.timer = 1; player.invulnTimer = 1e9; step(5);
+      syncMenu(true); out.countdown = [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent); out.countdownFatal = fatalHit;
+      return out; })()`);
+    check('hits death: the results screen names the fatal hit ("Downed by a Jungle dinosaur pounce."); a retry starts with no last hit, fatal hit, reason or marker; the Station countdown still reports its own failure', death.state === 'gameover' && death.summary.includes('Downed by a Jungle dinosaur pounce.') && death.retry.last === null && death.retry.fatal === null && death.retry.reason === '' && Object.keys(death.retry.marks).length === 0 && death.countdown.some(t => /self-destruct/i.test(t)) && !death.countdown.some(t => /Downed by/.test(t)) && death.countdownFatal === null, JSON.stringify(death));
+    const ffd = await g.ev(`(() => { campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); syncMenu(); enemies = []; spawnCooldown = 1e9; player.health = 2; player.invulnTimer = 0; damagePlayer(8, attackSource('jungle-dark-elf', 'special', player.x + 200)); syncMenu(true); return { state: gameState, kind: endKind, text: [...document.querySelectorAll('.gameover-summary')].map(p => p.textContent) }; })()`);
+    check('hits FIREFIGHT: an overrun run names its fatal hit too ("Downed by a Dark elf violet lance.")', ffd.kind === 'firefight' && ffd.text.includes('Downed by a Dark elf violet lance.'), JSON.stringify(ffd));
+    // ---- The ravine tuning: its dinosaurs hold off, never leap from under 90, and aim; nowhere else changes.
+    const rv = await g.ev(`(() => { const out = {}; campaignAt('jungle', 'hard'); at(2150, 528); player.invulnTimer = 1e9; for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 15; v.next = 0; }
+      const starts = []; const seen = new Set();
+      for (let i = 0; i < 60 * 40; i++) { keyboardKeys.clear(); updateGame(STEP_MS); if (scene) closeScene(true); for (const e of enemies) if (e.special && !seen.has(e.special)) { seen.add(e.special); const dir = e.special.dir; starts.push(Math.round(dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width))); } }
+      out.starts = starts; out.tuned = enemies.filter(e => e.type === 'jungle-dinosaur').every(e => e.pounceTune?.minGap === 90);
+      const perim = layout.rooms.find(r => r.id === 'relay-perimeter'); const gantry = layout.rooms.find(r => r.id === 'freight-gantry');
+      out.elsewhere = [...(perim.encounters || []), ...(gantry.encounters || [])].every(s => !s.tuning) && EXPANSION['jungle-dinosaur'].pounce[0] === 4.2 && EXPANSION['jungle-dinosaur'].preferredRange === 40;
+      campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 3); out.ffUntuned = true; SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('hits ravine: on Hard its dinosaurs pounce (from 90 units or more, never point blank) and carry the local tuning; other rooms, the base dinosaur and FIREFIGHT are untouched', rv.starts.length >= 3 && rv.starts.every(gap => gap >= 89) && rv.tuned && rv.elsewhere, JSON.stringify(rv));
+    const dodge = await g.ev(`(() => { const out = {}; for (const [name, act] of [['stand', null], ['stepBack', 300], ['doubleJump', 250]]) {
+        campaignAt('jungle', 'hard'); at(2600, 528); player.facing = 1; player.invulnTimer = 0; player.health = 100;
+        const reg = layout.regions.find(k => Math.abs(k.y - 528) < 1 && k.x0 <= 2600 && k.x1 >= 2600);
+        spawnEnemy({ type: 'jungle-dinosaur', points: [{ x: 2900, y: 528, region: reg.id, room: 'ravine-floor' }] }); const e = enemies.at(-1); e.x = player.x + player.width + 120; e.y = 528 - e.height; e.dir = -1; e.spawnGrace = 0; e.shootTimer = 0; e.onGround = true;
+        e.pounceTune = layout.rooms.find(r => r.id === 'ravine-floor').encounters[0].tuning.pounce; e.preferredRange = e.pounceTune.holdRange;
+        let t0 = null, hit = false, fired = false;
+        for (let i = 0; i < 150; i++) { keyboardKeys.clear(); if (e.special && t0 === null) t0 = elapsedTime; const since = t0 === null ? -1 : elapsedTime - t0;
+          if (act !== null && since >= act && since < act + 500) { if (name === 'stepBack') keyboardKeys.set('ArrowLeft', 1); if (name === 'doubleJump' && since - act < STEP_MS) pressedKeys.add('Space'); if (name === 'doubleJump' && since - act - 230 >= 0 && since - act - 230 < STEP_MS) pressedKeys.add('Space'); }
+          const hp = player.health; updateGame(STEP_MS); if (player.health < hp) hit = true; if (e.special?.fired) fired = true; }
+        out[name] = { hit, fired }; } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('hits ravine response: a tuned pounce from 120 lands on a player who stands still, and a step back at 300 ms reaction escapes it (a double jump is timing-sensitive and not relied on)', dodge.stand.hit && dodge.stand.fired && !dodge.stepBack.hit && dodge.stepBack.fired, JSON.stringify(dodge));
+    check('hits: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Phones: the markers are readable size and clear of the HUD, objective, status, comms panel and touch controls; reduced effects hold still.
+    for (const [label, opts] of [['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }]]) {
+      for (const reducedMotion of [null, 'reduce']) {
+        const m = await page({ films: false, ...opts, reducedMotion: reducedMotion || undefined });
+        await m.ev(HELPERS); await m.ev(HX);
+        await m.ev(`campaignAt('station'); at(1200, 528); say(['dock-orders']); showStatus('x', 'Quarantine deck sealed · eliminate 18 hostiles', { critical: true }); 1`);
+        await wait(600);
+        const r = await m.ev(`(() => { player.invulnTimer = 0; damagePlayer(2, attackSource('zombie', 'melee', player.x - 40)); player.invulnTimer = 0; damagePlayer(2, attackSource('robot', 'shot', player.x + 300)); player.invulnTimer = 0; damagePlayer(2, null); player.invulnTimer = 1e9;
+          const field = canvas.getBoundingClientRect(); const k = field.width / width; const R = hitMarkRects();
+          const css = ['-1', '0', '1'].map(sd => { const q = R[sd]; return [field.left + q.x * k, field.top + q.y * k, q.w * k, q.h * k]; });
+          const boxes = [...document.querySelectorAll('#hud-strip, #story-objective-text, #story-status, #story-caption, .touch-controls button, .touch-controls [data-key]')].filter(el => !el.closest('[hidden]') && el.getBoundingClientRect().width).map(el => { const b = el.getBoundingClientRect(); return [el.id || el.textContent.trim().slice(0, 8), b.left, b.top, b.width, b.height]; });
+          const hit = (a, b) => a[0] < b[1] + b[3] && a[0] + a[2] > b[1] && a[1] < b[2] + b[4] && a[1] + a[3] > b[2];
+          const clashes = []; css.forEach((c, i) => boxes.forEach(b => { if (hit(c, b)) clashes.push(['-1', '0', '1'][i] + ' vs ' + b[0]); }));
+          const inside = css.every(c => c[0] >= field.left - 0.5 && c[0] + c[2] <= field.right + 0.5 && c[1] >= field.top - 0.5 && c[1] + c[3] <= field.bottom + 0.5);
+          // Reduced effects: the same position and opacity early and late in the marker's life.
+          const pos = []; const tr = ctx.translate; ctx.translate = function (x, y) { pos.push(Math.round(x * 10) / 10 + ':' + Math.round(ctx.globalAlpha * 100)); return tr.call(this, x, y); };
+          drawHitMarks(effectsReduced()); const early = pos.splice(0); for (const s of ['-1', '0', '1']) if (hitMarks[s]) hitMarks[s].at -= 500; drawHitMarks(effectsReduced()); const late = pos.splice(0); ctx.translate = tr;
+          return { minPx: Math.min(...css.map(c => c[3])), clashes, inside, reduced: effectsReduced(), still: early.join() === late.join(), early, late }; })()`);
+        check(`hits ${label}${reducedMotion ? ' (reduced effects)' : ''}: the left, neutral and right markers sit inside the playfield, at least 30 px tall, clear of the HUD, objective, status lane, comms panel and every touch control${reducedMotion ? '; with reduced effects they hold still (no slide or fade)' : '; with effects on they slide and fade'}`,
+          r.inside && r.minPx >= 29.5 && r.clashes.length === 0 && (reducedMotion ? r.reduced && r.still : !r.still), JSON.stringify(r));
+        check(`hits ${label}${reducedMotion ? ' (reduced)' : ''}: no console errors`, !m.errors.length, m.errors.join(' | '));
+        await m.close();
+      }
+    }
+  },
+
   // ------------------------------------------- audio: foley, jumps, comms channels, buses and cleanup
   async audio() {
     const AU = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
