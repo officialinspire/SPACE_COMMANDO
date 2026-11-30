@@ -227,14 +227,20 @@
   // player where the actor stands.
   //   exit   { actor, to }             walk to a mark, then leave the scene there
   //   hide   { actor }                 the actor is gone (boarded, withdrawn)
+  //   cue    { line, ms? }             walk-and-talk only: wait until that line is in the comms panel
+  //                                    (or has played), at most `ms` (default 8 s)
   //   await  { mark, ms }              walk-and-talk only: wait until the mark is in the camera's view
   //                                    (so the patrol is seen); after `ms` it quietly doesn't appear
   // `pose` also takes 'work' (hands busy at a console, the Commando only)
   // and 'gesture' (a faction actor's windup, a raised weapon). A walk-and-
   // talk staging (`ambient: true`) runs during play from a story trigger's
   // `stage`, once, with no camera, pause or input change; its actors are
-  // unnamed faction patrols drawn from the shipped enemy sheets, and if a
-  // sheet or a mark is missing it simply doesn't appear.
+  // faction patrols drawn from the shipped enemy sheets, or the Squad Leader
+  // (sprite 'squad-leader', assets/sprites/squad-leader: poses idle, alert,
+  // walk, hold, go, radio, beckon, ready, crouch, brace, rise). An actor
+  // with a `speaker` gets the speaker chevron while that speaker's line is
+  // in the comms panel. If a sheet or a mark is missing it simply doesn't
+  // appear, and its lines stay radio calls.
   const STAGED = {
     'analyst-recovery': {
       room: 'observation-bay',
@@ -316,6 +322,29 @@
         { do: 'move', actor: 'commando', to: 'back' },
         { do: 'turn', actor: 'commando', face: 'right' },
         { do: 'wait', ms: 700 }
+      ]
+    },
+    // Walk-and-talk: the breach handoff. The Squad Leader has the quarantine
+    // bulkhead behind the Commando: braced on "Breach!", waving them on with
+    // "Go", then holding the door and stepping back into the frame. His two
+    // lines are the trigger's, in the comms panel as ever; without his sheet
+    // they stay radio calls and nobody appears.
+    'breach-handoff': {
+      ambient: true,
+      room: 'quarantine-deck',
+      marks: { bulkhead: { room: 'left', dx: 14 }, door: { room: 'left', dx: 0 } },
+      actors: { leader: { sprite: 'squad-leader', speaker: 'squad-leader' } },
+      beats: [
+        { do: 'reveal', actor: 'leader', at: 'bulkhead' },
+        { do: 'turn', actor: 'leader', face: 'right' },
+        { do: 'pose', actor: 'leader', pose: 'alert' },
+        { do: 'cue', line: 'breach-hold', ms: 9000 },
+        { do: 'pose', actor: 'leader', pose: 'brace', hold: 1500 },
+        { do: 'cue', line: 'breach-go', ms: 7000 },
+        { do: 'pose', actor: 'leader', pose: 'go', hold: 1900 },
+        { do: 'pose', actor: 'leader', pose: 'alert', hold: 5200 },
+        { do: 'turn', actor: 'leader', face: 'left' },
+        { do: 'exit', actor: 'leader', to: 'door' }
       ]
     },
     // Walk-and-talk: a ranger patrol on the perimeter catwalk as the
@@ -421,7 +450,7 @@
         { id: 'corridor', at: { chunk: 0, f: 0.15 }, until: { chunk: 0, f: 0.4 }, zone: 'corridor', untilZone: 'breach', lines: ['corridor-tomb'] },
         // Her ping comes through right after the Squad Leader names it, heard
         // before the player knows whose voice it is or that it's a recording.
-        { id: 'breach', at: { chunk: 0, f: 0.4 }, zone: 'breach', lines: ['breach-hold', 'breach-go'], then: ['breach-static', 'packet-heard'], duck: true, urgent: true },
+        { id: 'breach', at: { chunk: 0, f: 0.4 }, zone: 'breach', lines: ['breach-hold', 'breach-go'], then: ['breach-static', 'packet-heard'], duck: true, urgent: true, stage: 'breach-handoff' },
         // On the authored station both routes pass this zone before the bay.
         { id: 'packet', at: { chunk: 0, f: 0.85 }, zone: 'packet', lines: ['packet-knock', 'packet-dismiss'] }
       ],

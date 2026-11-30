@@ -395,6 +395,98 @@ No emergency lock releases occurred after the change.
 
 **Variance:** runs vary by a few seconds under machine load, and the baseline does too. In one of five loaded CyberCity utility-tunnel runs, the bot stalled in the impound; three later runs, alone and under load, cleared in about 5:26–5:31.
 
+## Level art: room decor, art sets and the Squad Leader
+
+**Runtime assets** (packed by `python3 tools/pack-art.py` from the source PNGs, which stay untouched)
+
+| Asset | Source | Contents |
+|---|---|---|
+| `assets/environments/industrial/props.webp` | `assets/environments/source/industrial-prop-atlas.png` | 10 props at 0.75×: truss beam, bulkhead trim, ribbed column, cable tray, vent panel, breaker cabinet, wall lamp, conduit junction, observation console, rail endcap |
+| `assets/environments/cyberpunk-city/strips.webp` | `assets/environments/cyberpunk-city/source/parallax-strips.png` | far skyline (with the transit ring), freight district, and the near utility strip cut into left, span and right (feathered cuts) |
+| `assets/environments/desert-temple-ruins/strips.webp` | `assets/environments/desert-temple-ruins/source/parallax-strips.png` | far mesas, colonnade ruin and ring gateway (one strip cut in two, feathered), near arch and glyph colonnades |
+| `assets/sprites/squad-leader/squad-leader.webp` + `manifest.json` | `assets/characters/squad-leader/source/squad-leader-16-pose.png` | 16 poses at 0.42×; clips idle, alert, walk ×4, hold, go, radio, beckon, ready, crouch, brace, rise |
+
+**How the packer works**
+
+- **Rectangles and pixels:**
+  - Each piece's source rectangle was read from the sheet's alpha and checked on neutral grey.
+  - Only that piece's own alpha component is kept, so a neighbour's haze never bleeds in.
+  - Pixels under alpha 8 are cleared: the Ruins sheet hides an invisible red and yellow matte fringe there.
+- **Boot origins:** every pose stands on its boot sole. Its x is the median of the torso band (22–42% of the pose's height), so walk frames with a lifted foot and the crouch poses stay on one spot.
+- **Manifests:** the sets go into `assets/environments/manifest.json` under `sets`, and the leader gets his own manifest.
+
+**Loading** (`index.js`: `STAGE_SETS`, `warmArtSet`, `warmLeaderArt`)
+
+- **On demand:** each set is requested with the destination that uses it (when the stage is warmed or entered), never on the title screen.
+
+  | Destination | Sets |
+  |---|---|
+  | Station | props, Squad Leader |
+  | Jungle | props |
+  | CyberCity | props, city strips |
+  | Ruins | ruins strips |
+
+- **Missing sets:** decor that names a missing set simply isn't drawn. The kit art, painted backdrops, struts (a framing column's plain-strut fallback) and flat fallbacks are unchanged.
+- **Tinted copies:** dim, shade and haze copies are made once per piece, cropped, so the extra texture memory stays small. Toning whole sheets cost an ~18 ms frame on the courier berth, from texture thrash.
+
+**Room decor** (`missions.js`, "Set dressing"; formats above `drawDecorDepth` in `index.js`)
+
+- **Placement:** every authored room has a `decor` list, placed by hand and identical on every retry. Campaign rooms no longer use the seeded random floor props; Quickplay and FIREFIGHT keep theirs.
+- **Layers, back to front:**
+  - `far`, `mid`, `near`: parallax set pieces (rates 0.25 / 0.55 / 0.8), clipped to the room's span.
+  - `back`: dimmed wall props.
+  - `lit`: full-brightness landmarks behind the actors.
+  - `glow`: light pools, drawn additively.
+  - `trace`: power runs.
+  - `wet`: bulkhead sheen.
+  - `front`: occluders. They ease to see-through while they cover the player or a live enemy; reduced motion cuts instead of easing.
+- **Under reduced motion:** lights hold steady, and power runs show still taps instead of a travelling pulse.
+- **Node-check rules:**
+  - every sprite resolves to a set that stage loads;
+  - pieces stay inside their room;
+  - front pieces keep off doors, ladders, anchors and enemy entries;
+  - prop-scale floor pieces keep clear of cover, pickups and entries;
+  - every room is dressed.
+- **Untouched:** collision, routes, kill gates, checkpoints, rosters and the original-jump route. Decor is never solid, and the movement-graph checks are unchanged.
+
+**Per destination**
+
+- **Station:**
+  - **Docking collar:** clamps at the shuttle hatch, a truss under the ceiling, and a cable run that feeds the door's breaker cabinet.
+  - **Quarantine:** doors framed by ribbed columns and bulkhead trim under red warning light.
+  - **Observation:** the analyst's console lit behind her, its twin knocked dark, an instrument mast and the frame's pipework against the planet.
+  - **Power run:** one amber run climbs from the reactor coupling up the gantry to the scuttle console, where every cable tray converges.
+- **Jungle:**
+  - **Natural routes, at three scales:** hazed stone and root masses in the basin and ravine; the canopy hung close with vines and glowing fungi.
+  - **Colony hardware:** grown-over pylons, cabinets, vents and junctions appear from the annex on.
+  - **Relay power:** a green run leaves the annex generator, crosses the perimeter on pylons and drops into the relay console. The relay chamber's four entries stay bare.
+- **CyberCity:**
+  - **Strips:** far skyline and transit ring, freight district, and near utility blocks on the exposed routes (scan lane, neon roof, courier berth).
+  - **Utility tunnel:** ductwork, wet bulkheads and dim lamps.
+  - **One palette per stop:** the scan lane's blue checkpoint, the toll alley's magenta and amber, the impound's red bay lamps over capped cargo rails, the berth's cyan lights.
+- **Ruins:**
+  - **Exterior:** mesas and a broken colonnade (the backdrop paints the distant gateway). The ring gateway then stands dark and close over the climb to the temple doors.
+  - **Two routes, two looks:** low rubble under bronze lamps in the lower tunnel; tall colonnades lit pale from above in the gallery. Mineral glints brighten toward each terminal.
+  - **Archive and extraction:** the archive is framed in shadowed arches around one light; the extraction passage opens out again.
+
+**The Squad Leader** (`story.js` STAGED `breach-handoff`)
+
+- **The staging:** a walk-and-talk at the breach trigger. He appears at the quarantine bulkhead, braces on "Breach! I've got the bulkhead.", and signals on "Go. Bring her home." (the new `cue` beat waits for each line). Then he holds the door and steps back into the frame.
+- **Presentation only:** no AI, collision or credit. A speaker chevron marks him while his line is up.
+- **Without his sheet:** nobody appears and the lines stay radio calls.
+
+**Captures and checks**
+
+- **`node tests/capture-rooms.mjs --out=DIR`** frames six named rooms per mission identically on desktop 1280×720, phone portrait 390×844 and short landscape 844×390. Each room gets a calm view and a combat view (an enemy and a pickup in frame). `--block=` makes missing-art views.
+- **The `levelart` smoke group** covers:
+  - on-demand loading;
+  - decor drawn in every mission and stable across a retry;
+  - Quickplay and FIREFIGHT props;
+  - occluder fades;
+  - the breach handoff synced to its lines;
+  - missing-art recovery;
+  - still lights under reduced motion.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.

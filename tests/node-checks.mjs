@@ -70,6 +70,29 @@ const inside = ([x, y, w, h], [W, H]) => Number.isInteger(x) && x >= 0 && y >= 0
     const bad = Object.entries(level.sprites).filter(([, r]) => !inside(r, size)).map(([k]) => k);
     check(`environment: ${id} sprite rects inside the objects sheet`, !bad.length, bad.join());
   }
+  // Level-art sets (tools/pack-art.py) and the Squad Leader sheet.
+  for (const [id, set] of Object.entries(env.sets || {})) {
+    const img = `assets/environments/${set.image}`;
+    check(`art set: ${id} sheet exists`, exists(img), img);
+    const size = imageSize(img);
+    check(`art set: ${id} declared size matches the file`, size.join() === set.size.join(), `${size} vs ${set.size}`);
+    const bad = Object.entries(set.sprites).filter(([, r]) => !inside(r, size)).map(([k]) => k);
+    check(`art set: ${id} pieces inside the sheet`, !bad.length, bad.join());
+  }
+  check('art sets: industrial props and both strip sets are in the manifest', ['industrial-props', 'cyberpunk-city-strips', 'desert-temple-ruins-strips'].every(k => env.sets?.[k]));
+  for (const src of ['assets/characters/squad-leader/source/squad-leader-16-pose.png', 'assets/environments/source/industrial-prop-atlas.png', 'assets/environments/cyberpunk-city/source/parallax-strips.png', 'assets/environments/desert-temple-ruins/source/parallax-strips.png'])
+    check(`source art kept: ${src}`, exists(src));
+  {
+    const leader = json('assets/sprites/squad-leader/manifest.json');
+    const img = `assets/sprites/squad-leader/${leader.sheet}`;
+    const size = imageSize(img);
+    const frames = Object.values(leader.clips).flat();
+    check('squad leader: 16 poses, every frame inside the sheet with a duration', frames.length === 16 && frames.every(f => inside(f.rect, size) && f.ms > 0), `${frames.length} frames`);
+    check('squad leader: every origin is on the frame\'s boot sole (y = frame height) and inside it', frames.every(f => f.origin[1] === f.rect[3] && f.origin[0] > 0 && f.origin[0] < f.rect[2]));
+    check('squad leader: idle, alert, walk, gesture and crouch/brace clips', ['idle', 'alert', 'walk', 'hold', 'go', 'radio', 'beckon', 'ready', 'crouch', 'brace', 'rise'].every(k => leader.clips[k]?.length));
+    const h = frames.map(f => f.rect[3] * leader.drawScale);
+    check('squad leader: stands about Commando height (45–56 world units)', Math.max(...h) <= 56 && Math.max(...h) >= 45, h.map(Math.round).join());
+  }
   const icons = json('assets/ui/weapon-icons/manifest.json');
   const isize = imageSize(`assets/ui/weapon-icons/${icons.image}`);
   for (const w of ['pistol', 'rifle', 'shotgun', 'laser']) {
@@ -90,6 +113,56 @@ vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filenam
 vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
 const STORY = sandbox.SpaceStory;
 const LAYOUT = sandbox.SpaceStation;
+
+// ------------------------------------------------------------------ room decor
+{
+  const env = json('assets/environments/manifest.json');
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const alias = Object.fromEntries([...indexSrc.match(/const SET_ALIAS = \{([^}]*)\}/)[1].matchAll(/(\w+): '([\w-]+)'/g)].map(m => [m[1], m[2]]));
+  const stageSets = JSON.parse(indexSrc.match(/const STAGE_SETS = (\{[^\n]*\});/)[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"'));
+  const stageEnv = { station: null, jungle: 'jungle-planet', cyber: 'cyberpunk-city', desert: 'desert-temple-ruins' };
+  const LAYERS = new Set(['far', 'mid', 'near', 'back', 'lit', 'front', 'glow', 'trace', 'wet']);
+  for (const [id, mission] of Object.entries(sandbox.SpaceMissions)) {
+    const problems = [], crowd = [];
+    const lookup = name => {
+      const [set, sprite] = name.split(':');
+      if (set === 'kit') return stageEnv[id] && env.levels[stageEnv[id]]?.sprites[sprite];
+      if (!alias[set] || !(stageSets[id] || []).includes(alias[set])) return null;   // a set this stage never loads
+      return env.sets[alias[set]]?.sprites[sprite];
+    };
+    const ladders = mission.rooms.flatMap(r => (r.ladders || []).map(([x, top, bottom]) => [x - 4, top - 12, 40, bottom - top + 12]));
+    const doors = mission.connectors.filter(c => c.kind === 'doorway' || c.kind === 'shortcut' || c.kind === 'tunnel').map(c => [c.at[0] - 8, c.at[1], 40, c.at[2] - c.at[1]]);
+    const anchors = mission.rooms.flatMap(r => Object.values(r.anchors || {}).map(([x, y]) => [x - 8, y - 56, 48, 56]));
+    const entries = mission.rooms.flatMap(r => (r.encounters || []).flatMap(e => e.entries.map(([x, y]) => [x - 20, y - 56, 72, 56])));
+    const hit = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+    let pieces = 0;
+    for (const room of mission.rooms) {
+      const [x0, y0, x1, y1] = room.bounds;
+      const cover = (room.solids || []).filter(r => ['crate', 'shield', 'barricade'].includes(r[0])).map(([, x, y, w, h]) => [x - 6, y - h - 6, w + 12, h + 6]);
+      const supplies = (room.supplies || []).map(r => { const x = r[0] === 'ammo' ? r[2] : r[1]; const y = r[0] === 'ammo' ? r[3] : r[2]; return [x - 6, y - 26, 28, 26]; });
+      for (const d of room.decor || []) {
+        const [layer] = d;
+        if (!LAYERS.has(layer)) { problems.push(`${room.id}: layer ${layer}`); continue; }
+        if (layer === 'glow' || layer === 'trace' || layer === 'wet') continue;
+        const [, name, x, y, h, opts = {}] = d;
+        const r = lookup(name);
+        if (!r) { problems.push(`${room.id}: ${name} (not in a set this stage loads)`); continue; }
+        pieces++;
+        const w = opts.w ?? h * r[2] / r[3];
+        const box = [x, opts.hang ? y : y - h, w, h];
+        if (['back', 'lit', 'front'].includes(layer) && (x < x0 - 2 || x + w > x1 + 2)) problems.push(`${room.id}: ${name} at ${x} leaves the room`);
+        if (layer === 'front') for (const [what, list] of [['ladder', ladders], ['door', doors], ['anchor', anchors], ['enemy entry', entries]]) if (list.some(b => hit(box, b))) problems.push(`${room.id}: front ${name} over a ${what}`);
+        // A prop-scale piece standing on the room's floor stays clear of cover, pickups and entries, so it never
+        // reads as either (tall architecture behind them is backdrop, not a prop).
+        if ((layer === 'back' || layer === 'lit') && !opts.hang && Math.abs(y - room.floor) < 1 && h <= 80)
+          for (const [what, list] of [['cover', cover], ['pickup', supplies], ['enemy entry', entries]]) if (list.some(b => hit(box, b))) crowd.push(`${room.id}: ${name} at ${x} on a ${what}`);
+      }
+    }
+    check(`decor: ${id} names real sprites in sets it loads, inside their rooms, front pieces clear of doors, ladders, anchors and entries`, !problems.length, problems.join('; '));
+    check(`decor: ${id} floor props keep clear of cover, pickups and enemy entries`, !crowd.length, crowd.join('; '));
+    check(`decor: ${id} dresses every room with a few intentional groups (${pieces} pieces)`, mission.rooms.every(r => r.decor?.length) && pieces < mission.rooms.length * 12);
+  }
+}
 {
   const lineIds = new Set(Object.keys(STORY.LINES));
   const missing = [];

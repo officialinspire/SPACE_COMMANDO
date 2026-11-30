@@ -23,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Files whose changes a release must carry (served with ?v=<build>).
 export const BUSTED = ['styles.css', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'index.js',
-  'assets/sprites/manifest.json', 'assets/environments/manifest.json', 'assets/sprites/expansion-enemies/manifest.json', 'assets/ui/weapon-icons/manifest.json'];
+  'assets/sprites/manifest.json', 'assets/environments/manifest.json', 'assets/sprites/expansion-enemies/manifest.json', 'assets/ui/weapon-icons/manifest.json',
+  'assets/sprites/squad-leader/manifest.json'];
 const HTML_REFS = ['styles.css', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'index.js'];
 
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');

@@ -751,6 +751,83 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- level art: room decor, art sets, the Squad Leader
+  async levelart() {
+    const LA = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.frame = () => { drawGame(); };
+      window.pieces = () => { let n = 0; const f = drawDecorPiece; drawDecorPiece = (b, a) => { n++; return f(b, a); }; drawGame(); drawDecorPiece = f; return n; };
+      window.at = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(LA);
+    // ---- Sets load with their destination: nothing new on the title screen.
+    const sets = /assets\/environments\/(industrial\/props|cyberpunk-city\/strips|desert-temple-ruins\/strips)\.webp|squad-leader\.webp/;
+    check('level art: no prop atlas, strip set or Squad Leader sheet is requested on the title screen', !g.requests.some(u => sets.test(u)), g.requests.filter(u => sets.test(u)).join());
+    await g.ev(`campaignAt('desert'); 1`);
+    await wait(400);
+    const early = g.requests.filter(u => sets.test(u)).map(u => u.replace(/.*assets\//, '').replace(/\?.*/, ''));
+    check('level art: entering the Ruins requests the Ruins strips only (no industrial props, no Squad Leader)', early.length === 1 && /desert-temple-ruins\/strips/.test(early[0]), early.join());
+    await g.ev(`campaignAt('station'); 1`); await g.page.waitForFunction(() => window.__ev('Boolean(artSets["industrial-props"] && leaderArt)'), null, { timeout: 10000 });
+    check('level art: entering the Station loads the industrial props and the Squad Leader', await g.ev(`Boolean(artSets['industrial-props'] && leaderArt)`));
+    // ---- Every mission draws its decor; set dressing is data, the same on every retry.
+    const missions = {};
+    for (const [id, x, y] of [['station', 3420, 388], ['jungle', 5380, 528], ['cyber', 2700, 388], ['desert', 2250, 388]]) {
+      await g.ev(`campaignAt('${id}'); warmStageArt('${id}'); 1`);
+      await g.page.waitForFunction(id => window.__ev(`(STAGE_SETS['${id}'] || []).every(k => artSets[k])`), id, { timeout: 15000 });
+      missions[id] = await g.ev(`(() => { at(${x}, ${y}); const n = pieces(); const decor = JSON.stringify(layout.rooms.map(r => r.decor || null)); const seeded = decorations.length;
+        retryStage(); if (scene) closeScene(true); calm(); at(${x}, ${y}); const again = JSON.stringify(layout.rooms.map(r => r.decor || null));
+        return { n, same: decor === again, seeded, rooms: layout.rooms.filter(r => r.decor?.length).length, of: layout.rooms.length }; })()`);
+    }
+    check('level art: every campaign mission draws its rooms\' set pieces at a framed spot, every room has decor, and none use the old seeded floor props', Object.values(missions).every(m => m.n >= 3 && m.rooms === m.of && m.seeded === 0), JSON.stringify(missions));
+    check('level art: room decor is identical after a retry (placement is room data, not a roll)', Object.values(missions).every(m => m.same));
+    const qp = await g.ev(`(() => { startQuickplay('cyber'); calm(); const q = decorations.length; startFirefight('jungle', 7); calm(); return { q, ff: decorations.length, authored: Boolean(layout.authored) }; })()`);
+    check('level art: Quickplay and FIREFIGHT keep their seeded kit props (and draw without room decor)', qp.q > 0 && qp.ff > 0, JSON.stringify(qp));
+    // ---- Front occluders ease out over the player or a live enemy, and back.
+    await g.page.waitForFunction(() => window.__ev('Boolean(envArt["jungle-planet"]?.objects)'), null, { timeout: 15000 });
+    const fade = await g.ev(`(() => { campaignAt('jungle'); const room = layout.rooms.find(r => r.id === 'canopy'); const d = room.decor.find(e => e[0] === 'front');
+      const reg = layout.regions.find(k => Math.abs(k.y - 248) < 1 && k.x0 <= d[2] + 10 && k.x1 >= d[2] + 60);
+      at(d[2] + 160, 248); frame(); const clear = occluderFade.get(d) ?? 1;
+      const box = { x: d[2], y: d[3], width: 92, height: d[4] };
+      const fake = { x: d[2] + 20, y: 248 - 40, width: 32, height: 40, health: 3 }; enemies = [fake]; const byEnemy = occluderCovers(box); fake.health = 0; const byDead = occluderCovers(box); enemies = [];
+      at(d[2] + 30, 248); const e = byEnemy && !byDead;
+      const t0 = performance.now(); let first = null; for (let i = 0; i < 12; i++) { const t = t0 + i * 16; occluderFade.set('__t', t - 16); const n = performance.now; performance.now = () => t; frame(); performance.now = n; if (first === null) first = occluderFade.get(d); }
+      const covered = occluderFade.get(d); enemies = []; return { clear: +clear.toFixed(2), first: +first.toFixed(2), covered: +covered.toFixed(2), enemy: Boolean(e) }; })()`);
+    check('level art: a front-layer vine eases to see-through over the player (not a pop) and is opaque when clear; a live enemy under it counts as covered, a dead one does not', fade.enemy && fade.clear > 0.9 && fade.first > 0.4 && fade.covered < 0.4, JSON.stringify(fade));
+    // ---- The breach handoff: the Squad Leader at the quarantine bulkhead, his poses on his own lines.
+    const ld = await g.ev(`(() => { campaignAt('station'); at(900, 528); const poses = []; let shown = false;
+      for (let i = 0; i < 60 * 24 && !(poses.includes('go') && !ambient.length); i++) { enemies = []; updateGame(STEP_MS); const st = ambient.find(a => a.id === 'breach-handoff'); const a = st && st.actors.leader;
+        if (a?.visible) { shown = true; const cap = story.caption?.line.id || ''; const tag = a.pose + (cap.startsWith('breach-') ? '@' + cap : ''); if (poses.at(-1) !== tag) poses.push(tag); } }
+      return { shown, poses, fired: story.fired.has('breach'), log: stageLog.filter(l => l.id === 'breach-handoff') }; })()`);
+    check('level art: the breach handoff stages the Squad Leader at the quarantine door, braced on "Breach!" and signalling on "Go", then he steps back out', ld.shown && ld.poses.includes('brace@breach-hold') && ld.poses.includes('go@breach-go') && ld.log.some(l => l.ended), JSON.stringify(ld));
+    check('level art: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing art: the new sheets blocked. Rooms draw with kit art, the breach lines stay radio, nothing throws.
+    {
+      const m = await page({ films: false, block: ['**/assets/environments/industrial/**', '**/assets/environments/cyberpunk-city/strips.webp', '**/assets/environments/desert-temple-ruins/strips.webp', '**/assets/sprites/squad-leader/**'] });
+      await m.ev(HELPERS); await m.ev(LA);
+      const out = await m.ev(`(() => { const r = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); warmStageArt(id); } return 1; })()`);
+      await wait(2500);
+      const miss = await m.ev(`(() => { const r = {}; for (const [id, x, y] of [['station', 3420, 388], ['jungle', 5380, 528], ['cyber', 2700, 388], ['desert', 2250, 388]]) { campaignAt(id); at(x, y); r[id] = pieces(); }
+        campaignAt('station'); at(900, 528); const seen = []; for (let i = 0; i < 60 * 14; i++) { enemies = []; updateGame(STEP_MS); const c = story.caption?.line.id; if (c && seen.at(-1) !== c) seen.push(c); }
+        return { r, sets: Object.keys(artSets), leader: Boolean(leaderArt), seen, log: stageLog.filter(l => l.id === 'breach-handoff'), kit: Boolean(envArt['jungle-planet']?.objects) }; })()`);
+      check('level art: with the new sheets missing, no new-set piece draws (kit pieces still can), the kit art stays, and the breach lines play as radio with no actor', miss.sets.length === 0 && !miss.leader && miss.r.station === 0 && miss.kit && miss.seen.includes('breach-hold') && miss.seen.includes('breach-go') && miss.log.some(l => l.fallback === 'actor art'), JSON.stringify(miss));
+      check('level art (missing sheets): no console errors', !m.errors.filter(e => !/Failed to load resource/.test(e)).length, m.errors.join(' | '));
+      await m.close();
+    }
+    // ---- Reduced motion: lights hold still, power runs show still taps, occluders cut.
+    {
+      const r = await page({ films: false, reducedMotion: 'reduce' });
+      await r.ev(HELPERS); await r.ev(LA);
+      await r.ev(`campaignAt('station'); warmStageArt('station'); 1`);
+      await r.page.waitForFunction(() => window.__ev('Boolean(artSets["industrial-props"])'), null, { timeout: 10000 });
+      const still = await r.ev(`(() => { at(5560, 108); const snap = () => { const calls = []; const f = ctx.drawImage; ctx.drawImage = function (...a) { if (a[0] && a[0].width === 64 && a[0].height === 64) calls.push([a[1], a[2], a[3], +ctx.globalAlpha.toFixed(3)].join()); return f.apply(this, a); }; const n = performance.now; const t = window.__t = (window.__t || 1000) + 777; performance.now = () => t; drawGame(); performance.now = n; ctx.drawImage = f; return calls.join('|'); };
+        const a = snap(), b = snap(); return { same: a === b, n: a.split('|').length }; })()`);
+      check('level art: under reduced motion, lights and power-run taps are identical frame to frame (no flicker, pulse or travel)', still.same && still.n > 3, JSON.stringify(still));
+      check('level art (reduced motion): no console errors', !r.errors.length, r.errors.join(' | '));
+      await r.close();
+    }
+  },
+
   // ------------------------------------------- double jump and encounter roles
   async airjump() {
     const AJ = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };

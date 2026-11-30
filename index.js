@@ -387,7 +387,8 @@
   // The manifests are small and read at once; each stage's images are
   // requested by warmStageArt(): when that stage is entered or picked on the
   // Star Map, and otherwise one stage at a time once play has started.
-  const envLevels = fetch(envManifestURL).then(r => r.ok ? r.json() : null).then(manifest => {
+  const envManifest = fetch(envManifestURL).then(r => r.ok ? r.json() : null).catch(() => null);
+  const envLevels = envManifest.then(manifest => {
     const levels = {};
     for (const [id, level] of Object.entries(manifest?.levels || {})) {
       if (!ENV_ART[id]) continue;
@@ -396,6 +397,68 @@
     }
     return levels;
   }).catch(() => ({}));
+
+  // Level-art sets (the manifest's `sets`): the industrial prop atlas and the
+  // CyberCity and Ruins parallax strips. Each is requested with the stage
+  // that uses it; room decor naming a set that hasn't loaded (or failed)
+  // is simply not drawn, so the kit art and flat fallbacks stay as they were.
+  // Decor names a sprite as `<set>:<name>`: props, city and ruins name these
+  // sets; kit names the stage's own objects atlas.
+  const SET_ALIAS = { props: 'industrial-props', city: 'cyberpunk-city-strips', ruins: 'desert-temple-ruins-strips' };
+  const STAGE_SETS = { station: ['industrial-props'], jungle: ['industrial-props'], cyber: ['industrial-props', 'cyberpunk-city-strips'], desert: ['desert-temple-ruins-strips'] };
+  const artSets = {};
+  const artSetRequested = {};
+  function warmArtSet(id) {
+    if (artSetRequested[id]) return artSetRequested[id];
+    return (artSetRequested[id] = envManifest.then(manifest => {
+      const set = manifest?.sets?.[id];
+      if (!set?.image || !set.sprites) return;
+      const asset = loadSpriteImage(new URL(set.image, envManifestURL));
+      return asset.ready.then(() => { artSets[id] = { image: asset.image, rects: set.sprites, tones: {} }; }, () => {});
+    }));
+  }
+  // Tones are made once per set on first use: an offscreen copy with a
+  // colour laid over its own pixels (source-atop), so dimming costs nothing
+  // per frame. 'lit' is the art as painted.
+  const DECOR_TONES = {
+    dim: ['#0a1019', 0.56],     // back-wall props: present, never louder than the lane
+    shade: ['#04060a', 0.8],    // near silhouettes and framing occluders
+    haze: [null, 0.5]           // far pieces: toward the stage's haze colour
+  };
+  const STAGE_HAZE = { station: '#121c2b', jungle: '#10241b', cyber: '#1a2240', desert: '#7a5a48' };
+  // Toned copies are cut per piece (only the pieces a room uses, at their own
+  // size), never whole sheets, so the extra texture memory stays small.
+  function toneImage(source, cache, tone, haze, rect) {
+    if (tone === 'lit' || !DECOR_TONES[tone]) return null;
+    const key = rect.join() + tone + (tone === 'haze' ? haze : '');
+    if (cache[key]) return cache[key];
+    const [color, alpha] = DECOR_TONES[tone];
+    const [sx, sy, sw, sh] = rect;
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = sh;
+    const x = c.getContext('2d');
+    x.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+    x.globalCompositeOperation = 'source-atop';
+    x.globalAlpha = alpha;
+    x.fillStyle = color || haze;
+    x.fillRect(0, 0, sw, sh);
+    return (cache[key] = c);
+  }
+
+  // The Squad Leader (assets/sprites/squad-leader): a presentation actor for
+  // stagings. Without the sheet his lines stay radio calls, as before.
+  let leaderArt = null;
+  let leaderRequested = null;
+  const leaderManifestURL = versioned('assets/sprites/squad-leader/manifest.json');
+  function warmLeaderArt() {
+    if (leaderRequested) return leaderRequested;
+    return (leaderRequested = fetch(leaderManifestURL).then(r => r.ok ? r.json() : null).then(entry => {
+      if (!entry?.sheet || !entry.clips?.idle) return;
+      const sheet = loadSpriteImage(new URL(entry.sheet, leaderManifestURL));
+      return sheet.ready.then(() => { leaderArt = { image: sheet.image, scale: entry.drawScale, clips: entry.clips }; });
+    }).catch(() => {}));
+  }
   function warmEnvArt(id) {
     return envLevels.then(levels => {
       const level = levels[id];
@@ -493,7 +556,8 @@
   function warmStageArt(stageId) {
     if (warmedStages[stageId]) return warmedStages[stageId];
     const stage = STAGES.find(s => s.id === stageId);
-    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId)]));
+    return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId),
+      ...(STAGE_SETS[stageId] || []).map(warmArtSet), stageId === 'station' ? warmLeaderArt() : null]));
   }
   // After the title screen is up, later stages warm one at a time in
   // route order, so they never compete with the first screen or each other.
@@ -2297,12 +2361,9 @@
         physicsWorld.width = worldWidth;
         obstacles = layout.solids;
         ladders = layout.ladders;
-        // Floor props stay outdoors and well clear of cover, so they never read as solids.
-        decorations = stage.env ? placeDecorations(stage.env).filter(d => {
-          if (!d.floor) return true;
-          const room = roomAt(d.x + d.w / 2, d.y + d.h);
-          return room?.style === 'open' && !layout.solids.some(o => (o.role === 'cover' || o.role === 'block') && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60);
-        }).map(d => ({ ...d, dim: true })) : [];
+        // Set dressing is the rooms' own `decor` (missions.js): placed by hand,
+        // the same on every retry. The seeded props stay with Quickplay and FIREFIGHT.
+        decorations = [];
         const plan = window.SpaceStation.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases: storyPhases(data) });
         const missing = Object.keys(data.anchors).filter(id => !data.anchors[id].optional && !plan.anchors[id]);
         if (missing.length) throw new Error(`required anchors not in the mission: ${missing.join(', ')}`);
@@ -3152,7 +3213,8 @@
       return { x, y };
     }
     // Art for an actor: the Commando's atlas, or a faction's expansion sheet.
-    const actorArt = sprite => sprite === 'player' ? Boolean(atlases.player && clipFrame('player', 'idle') && clipFrame('player', 'crouch')) : Boolean(expansionArt[sprite]);
+    const actorArt = sprite => sprite === 'player' ? Boolean(atlases.player && clipFrame('player', 'idle') && clipFrame('player', 'crouch'))
+      : sprite === 'squad-leader' ? Boolean(leaderArt) : Boolean(expansionArt[sprite]);
     // Nothing solid (a wall, a crate, a bulkhead) across a walk at body height.
     function stagePathClear(x0, x1, feet) {
       const lo = Math.min(x0, x1), hi = Math.max(x0, x1) + 32;
@@ -3229,7 +3291,7 @@
           actor.facing = beat.face === 'left' ? -1 : beat.face === 'right' ? 1 : (p && Math.sign(p.x - actor.x)) || actor.facing;
           return true;
         }
-        case 'pose': actor.pose = beat.pose; return !beat.hold || st.t >= beat.hold;
+        case 'pose': if (actor.pose !== beat.pose) { actor.pose = beat.pose; actor.poseAt = performance.now(); } return !beat.hold || st.t >= beat.hold;
         case 'hide': actor.visible = false; return true;
         case 'await': {
           const m = st.marks[beat.mark];
@@ -3244,6 +3306,9 @@
           return done;
         }
         case 'wait': return st.t >= beat.ms;
+        // Walk-and-talk: hold until that line is in the comms panel (or has
+        // played); after `ms` carry on regardless, so a staging never stalls.
+        case 'cue': return story?.caption?.line.id === beat.line || Boolean(story?.heard.has(beat.line)) || st.t >= (beat.ms ?? 8000);
         case 'say': {
           const index = st.i;
           if (st.shown !== index) {
@@ -3314,12 +3379,34 @@
         if (!drawSprite('player', frame, a.x + 16, a.y, a.facing, ACTOR_SCALE, 0)) { ctx.fillStyle = '#0077ff'; ctx.fillRect(a.x, a.y - 32, 32, 32); }
         return;
       }
+      if (a.sprite === 'squad-leader') { drawLeader(a, now); return; }
       const art = expansionArt[a.sprite];
       if (!art) return;
       const cycle = (frames, loop = true) => { const total = frames.reduce((n, f) => n + f.ms, 0); let t = loop ? now % total : now; for (const f of frames) { if (t < f.ms) return f; t -= f.ms; } return frames.at(-1); };
       const frame = a.pose === 'run' ? cycle(art.clips.walk) : a.pose === 'gesture' ? cycle(art.clips.special.slice(0, art.trigger)) : art.clips.idle[0];
       const body = EXPANSION[a.sprite]?.body || [32, 32];
       drawExpansionFrame(a.sprite, frame, a.x + body[0] / 2, a.y, a.facing);
+    }
+    // The Squad Leader: walk while moving; a pose names its clip (idle,
+    // alert, hold, go, radio, beckon, ready, crouch, brace, rise), and
+    // 'gesture' is his "go". Frames stand on the boot sole.
+    function drawLeader(a, now) {
+      const art = leaderArt;
+      if (!art) return;
+      const name = a.pose === 'run' ? 'walk' : a.pose === 'gesture' ? 'go' : art.clips[a.pose] ? a.pose : 'idle';
+      const frames = art.clips[name];
+      const total = frames.reduce((n, f) => n + f.ms, 0);
+      let t = (now - (a.poseAt || 0)) % total;
+      let frame = frames[0];
+      for (const f of frames) { if (t < f.ms) { frame = f; break; } t -= f.ms; }
+      const [sx, sy, w, h] = frame.rect;
+      const [ox, oy] = frame.origin;
+      ctx.save();
+      ctx.translate(a.x + 16, a.y);
+      ctx.scale(a.facing || 1, 1);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(art.image, sx, sy, w, h, -ox * art.scale, -oy * art.scale, w * art.scale, h * art.scale);
+      ctx.restore();
     }
     // A small chevron over a present speaker (the Commando here).
     function drawSpeakerChevron(x, y) {
@@ -3396,7 +3483,12 @@
       }
     }
     function drawAmbientActors() {
-      for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible) drawActor(a);
+      for (const st of ambient) for (const a of Object.values(st.actors)) {
+        if (!a.visible) continue;
+        drawActor(a);
+        // A named actor speaking in the comms panel gets the speaker chevron.
+        if (a.speaker && gameState === 'play' && story?.caption?.line.speaker === a.speaker && !captionBox.hidden) drawSpeakerChevron(a.x + 16, a.y - 60);
+      }
     }
 
     // Missing story art falls back to an existing environment image.
@@ -6857,34 +6949,262 @@
       }
     }
 
-    // Foreground struts and pipes in front of the actors. Where one covers
-    // the player it fades, so the player's silhouette always reads.
-    function drawForeground(view) {
-      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+    // ---- Room decor (missions.js `decor`): authored set dressing in depth
+    // layers, the same on every retry. Entries:
+    //   [layer, sprite, x, y, h, opts?]   a set piece; x is its left edge, y
+    //                                     its base (opts.hang: its top), h its height;
+    //                                     the width follows the art unless opts.w
+    //                                     (opts.tile repeats it along w)
+    //   ['glow', x, y, r, colour, opts?]  a soft light pool (opts.flicker, opts.pulse ms)
+    //   ['trace', [[x, y], ...], opts?]   a power run: a dark conduit with a slow
+    //                                     pulse travelling toward its last point
+    //   ['wet', x, y0, y1, w]             condensation sheen down a bulkhead
+    // Layers, back to front:
+    //   far, mid, near  parallax set pieces behind the room (rates 0.25,
+    //                   0.55, 0.8 unless opts.p), clipped to the room's span;
+    //                   far defaults to the 'haze' tone, near to 'shade'
+    //   back            on the back wall, 'dim' by default: never brighter than the lane
+    //   lit             a landmark at full brightness behind the actors (a console, a gate)
+    //   front           in front of the actors; fades while it covers the
+    //                   player or a live enemy
+    // opts: tone ('lit'|'dim'|'shade'|'haze'), alpha, flip, p.
+    const DECOR_RATE = { far: 0.25, mid: 0.55, near: 0.8 };
+    const DECOR_TONE = { far: 'haze', mid: 'dim', near: 'shade', back: 'dim', lit: 'lit', front: 'shade' };
+    function decorSource(name) {
+      const [setKey, sprite] = name.split(':');
+      if (setKey === 'kit') {
+        const env = STAGES[stageIndex].env;
+        const art = env && envArt[env];
+        const rect = art?.objects && art.rects[sprite];
+        return rect ? { image: art.objects, rect, cache: (art.tones ||= {}) } : null;
+      }
+      const set = artSets[SET_ALIAS[setKey]];
+      const rect = set?.rects[sprite];
+      return rect ? { image: set.image, rect, cache: set.tones } : null;
+    }
+    // The drawn box of a piece, with its parallax offset for this view.
+    function decorBox(d, view) {
+      const [layer, name, x, y, h, opts = {}] = d;
+      const src = decorSource(name);
+      if (!src) return null;
+      const w = opts.w ?? h * src.rect[2] / src.rect[3];
+      let dx = x, dy = opts.hang ? y : y - h;
+      const p = opts.p ?? DECOR_RATE[layer];
+      if (p !== undefined) {
+        // At p, a piece sits at its authored spot with the view centred on it.
+        const cx = view.x + viewWidth / 2, cy = view.y + viewHeight / 2;
+        dx += (cx - (x + w / 2)) * (1 - p);
+        dy += (cy - (y - h / 2)) * (1 - p) * 0.3;
+      }
+      return { src, x: dx, y: dy, w, h, opts, layer };
+    }
+    function drawDecorPiece(b, alpha = 1) {
+      const tone = b.opts.tone || DECOR_TONE[b.layer];
+      const toned = toneImage(b.src.image, b.src.cache, tone, STAGE_HAZE[STAGES[stageIndex].id], b.src.rect);
+      const image = toned || b.src.image;
+      const [sx, sy, sw, sh] = toned ? [0, 0, b.src.rect[2], b.src.rect[3]] : b.src.rect;
+      ctx.globalAlpha = alpha * (b.opts.alpha ?? 1);
+      const tileW = b.opts.tile ? b.h * sw / sh : b.w;
+      for (let tx = b.x, i = 0; tx < b.x + b.w - 0.5; tx += tileW, i++) {
+        const span = Math.min(tileW, b.x + b.w - tx);
+        const flip = Boolean(b.opts.flip) !== (b.opts.tile && i % 2 === 1);
+        ctx.save();
+        ctx.translate(flip ? tx + span : tx, b.y);
+        if (flip) ctx.scale(-1, 1);
+        ctx.drawImage(image, sx, sy, sw * span / tileW, sh, 0, 0, span + 0.5, b.h);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Parallax pieces, behind the rooms' back walls (they show in open rooms
+    // and through glass). Each stays inside its own room's span.
+    function drawDecorDepth(view) {
       for (const room of layout.rooms) {
-        for (const [fx, fy, fw, fh, sprite] of room.foreground || []) {
+        if (!room.decor) continue;
+        let clipped = false;
+        for (const d of room.decor) {
+          if (!(d[0] in DECOR_RATE)) continue;
+          const b = decorBox(d, view);
+          if (!b || !onScreen(view, b.x, b.y, b.w, b.h)) continue;
+          if (!clipped) {
+            ctx.save();
+            ctx.beginPath();
+            // Open rooms reach the sky; enclosed ones keep to their walls.
+            const top = room.style === 'open' ? view.y - WORLD_OVERSCAN : room.y0;
+            ctx.rect(room.x0, top, room.x1 - room.x0, room.floor - top + 2);
+            ctx.clip();
+            clipped = true;
+          }
+          drawDecorPiece(b);
+        }
+        if (clipped) ctx.restore();
+      }
+    }
+    // Glow sprites, one per colour (a radial falloff drawn once).
+    const glowCache = {};
+    function glowSprite(color) {
+      if (glowCache[color]) return glowCache[color];
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const x = c.getContext('2d');
+      const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, color);
+      g.addColorStop(0.35, color.replace(/[\d.]+\)$/, m => `${parseFloat(m) * 0.45})`));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = g;
+      x.fillRect(0, 0, 64, 64);
+      return (glowCache[color] = c);
+    }
+    function drawGlow(x, y, r, color, opts, now, still) {
+      let k = 1;
+      if (!still && opts.flicker) k = 0.82 + 0.18 * Math.sin(now / 97 + x) * Math.sin(now / 263 + y);
+      if (!still && opts.pulse) k *= 0.7 + 0.3 * Math.sin(now / opts.pulse * Math.PI * 2 + x * 0.01);
+      ctx.globalAlpha = k * (opts.alpha ?? 1);
+      ctx.drawImage(glowSprite(color), x - r, y - r, r * 2, r * 2);
+    }
+    const traceBoxes = new WeakMap();
+    function traceBox(points) {
+      if (!traceBoxes.has(points)) {
+        const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+        traceBoxes.set(points, { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+      }
+      return traceBoxes.get(points);
+    }
+    // A power run: a dark conduit along its points, a lighter seam, and one
+    // slow pulse heading for the end (still under reduced motion: evenly
+    // spaced lit taps instead).
+    function drawTrace(points, opts, now, still) {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = opts.color || '#1a2229';
+      ctx.lineWidth = opts.width || 4;
+      ctx.beginPath();
+      points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(150,180,170,0.22)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const lengths = points.slice(1).map(([x, y], i) => Math.hypot(x - points[i][0], y - points[i][1]));
+      const total = lengths.reduce((a, b) => a + b, 0);
+      const at = s => { for (let i = 0; i < lengths.length; i++) { if (s <= lengths[i]) { const f = s / lengths[i]; return [points[i][0] + (points[i + 1][0] - points[i][0]) * f, points[i][1] + (points[i + 1][1] - points[i][1]) * f]; } s -= lengths[i]; } return points.at(-1); };
+      const lamp = opts.lamp || 'rgba(140,240,190,0.9)';
+      ctx.globalCompositeOperation = 'lighter';
+      if (still) {
+        for (let s = 40; s < total; s += 120) { const [x, y] = at(s); drawGlow(x, y, 7, lamp, { alpha: 0.5 }, now, true); }
+      } else {
+        const speed = opts.speed || 0.06;
+        for (let s = (now * speed) % 260; s < total; s += 260) { const [x, y] = at(s); drawGlow(x, y, 10, lamp, { alpha: 0.85 }, now, true); }
+      }
+      ctx.restore();
+    }
+    // Back-wall pieces, landmarks, power runs, sheen and lights: after the
+    // back walls, before the floors, ledges and actors.
+    function drawDecorWall(view) {
+      const now = performance.now();
+      const still = effectsReduced();
+      for (const room of layout.rooms) {
+        if (!room.decor) continue;
+        for (const d of room.decor) {
+          const layer = d[0];
+          if (layer === 'back' || layer === 'lit') {
+            const b = decorBox(d, view);
+            if (b && onScreen(view, b.x, b.y, b.w, b.h)) drawDecorPiece(b);
+          } else if (layer === 'trace') {
+            const box = traceBox(d[1]);
+            if (onScreen(view, box.x, box.y, box.w, box.h, 12)) drawTrace(d[1], d[2] || {}, now, still);
+          } else if (layer === 'wet') {
+            const [, x, y0, y1, w] = d;
+            if (!onScreen(view, x, y0, w, y1 - y0)) continue;
+            const g = ctx.createLinearGradient(0, y0, 0, y1);
+            g.addColorStop(0, 'rgba(150,190,220,0)');
+            g.addColorStop(0.5, 'rgba(150,190,220,0.07)');
+            g.addColorStop(1, 'rgba(150,190,220,0.13)');
+            ctx.fillStyle = g;
+            for (let sx = x; sx < x + w; sx += 9) ctx.fillRect(sx + ((sx * 7) % 5), y0 + ((sx * 13) % 23), 1.4, y1 - y0 - ((sx * 13) % 23));
+          }
+        }
+      }
+      // Lights last, added over the wall art.
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const room of layout.rooms) {
+        for (const d of room.decor || []) {
+          if (d[0] !== 'glow') continue;
+          const [, x, y, r, color, opts = {}] = d;
+          if (onScreen(view, x - r, y - r, r * 2, r * 2)) drawGlow(x, y, r, color, opts, now, still);
+        }
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+
+    // Foreground occluders ease toward a see-through alpha while they cover
+    // the player or a live enemy, and back when clear; reduced motion cuts.
+    const occluderFade = new Map();
+    function occluderAlpha(key, covers, full) {
+      const now = performance.now();
+      const dt = Math.min(100, now - (occluderFade.get('__t') ?? now));
+      const target = covers ? 0.28 : full;
+      const prev = occluderFade.get(key) ?? target;
+      const next = effectsReduced() ? target : prev + (target - prev) * (1 - Math.exp(-dt / 90));
+      occluderFade.set(key, next);
+      return next;
+    }
+    function occluderCovers(box) {
+      const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
+      if (rectIntersect(body, box)) return true;
+      return enemies.some(e => e.health > 0 && rectIntersect({ x: e.x - 4, y: e.y - 4, width: e.width + 8, height: e.height + 8 }, box));
+    }
+
+    // Foreground struts and pipes in front of the actors. Where one covers
+    // the player or a live enemy it fades, so their silhouettes always read.
+    function drawForeground(view) {
+      for (const room of layout.rooms) {
+        for (const d of room.decor || []) {
+          if (d[0] !== 'front') continue;
+          const b = decorBox(d, view);
+          if (!b) {
+            // Art missing: a framing column keeps its place as a plain strut.
+            const [, , x, y, h, o = {}] = d;
+            if (o.strut && onScreen(view, x, o.hang ? y : y - h, o.strut, h)) {
+              const box = { x, y: o.hang ? y : y - h, width: o.strut, height: h };
+              drawStrut(room, box.x, box.y, box.width, box.height, occluderAlpha(d, occluderCovers(box), 0.92));
+            }
+            continue;
+          }
+          if (!onScreen(view, b.x, b.y, b.w, b.h)) continue;
+          const a = occluderAlpha(d, occluderCovers({ x: b.x, y: b.y, width: b.w, height: b.h }), 1);
+          drawDecorPiece(b, a);
+        }
+        for (const entry of room.foreground || []) {
+          const [fx, fy, fw, fh, sprite] = entry;
           if (!onScreen(view, fx, fy, fw, fh)) continue;
-          const covers = rectIntersect(body, { x: fx, y: fy, width: fw, height: fh });
+          const covers = occluderCovers({ x: fx, y: fy, width: fw, height: fh });
           // A named sprite from the stage's objects atlas (hanging vines,
           // cables); without it, a plain strut.
           const env = STAGES[stageIndex].env;
           const src = sprite && env && envArt[env]?.objects ? envSource(env, { sprite, box: [0, 0, envArt[env].rects[sprite]?.[2] || 1, envArt[env].rects[sprite]?.[3] || 1] }) : null;
           if (src) {
-            ctx.globalAlpha = covers ? 0.3 : 0.95;
+            ctx.globalAlpha = occluderAlpha(entry, covers, 0.95);
             drawEnvImage(src, fx, fy, fw, fh, false);
             ctx.globalAlpha = 1;
             continue;
           }
-          ctx.globalAlpha = covers ? 0.28 : 0.92;
-          ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
-          ctx.fillRect(fx, fy, fw, fh);
-          ctx.fillStyle = 'rgba(150,180,205,0.22)';
-          ctx.fillRect(fx, fy, 1.2, fh);
-          ctx.fillStyle = 'rgba(0,0,0,0.35)';
-          ctx.fillRect(fx + fw - 2, fy, 2, fh);
-          ctx.globalAlpha = 1;
+          drawStrut(room, fx, fy, fw, fh, occluderAlpha(entry, covers, 0.92));
         }
       }
+      occluderFade.set('__t', performance.now());
+    }
+    // A plain foreground strut (no art): the room's material, lit edge left.
+    function drawStrut(room, fx, fy, fw, fh, alpha) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = ROOM_FG[room.style] || '#16202c';
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.fillStyle = 'rgba(150,180,205,0.22)';
+      ctx.fillRect(fx, fy, 1.2, fh);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(fx + fw - 2, fy, 2, fh);
+      ctx.globalAlpha = 1;
     }
 
     // The stage exit: a lit gate at the right end of the final upper deck.
@@ -7129,7 +7449,7 @@
       // world. The HUD and overlays below are drawn after it is removed.
       ctx.save();
       ctx.setTransform(zoom, 0, 0, zoom, offset.x - view.x * zoom, offset.y - view.y * zoom);
-      if (layout.authored) drawInteriors(view);
+      if (layout.authored) { drawDecorDepth(view); drawInteriors(view); drawDecorWall(view); }
       drawTerrain(view);
       drawStory(view);
       // Draw pickups
