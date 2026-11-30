@@ -118,6 +118,8 @@ window.__bot = (opts) => {
   const kills0 = () => fallenSprites.length;
   const foeNear = () => enemies.some(e => Math.abs(e.x - player.x) < 260 && Math.abs(e.y - player.y) < 60);
   for (let t = 0; t < opts.maxTicks; t++) {
+    // A mid-stage film (the hauler reveal) is watched through to its still scene: the bot skips it, as a player might.
+    if (gameState === 'cinematic' && window.commandoFilm.open()) { log.scenes.push('film:' + window.commandoFilm.open().id); finishFilm('skip'); continue; }
     if (gameState === 'scene') { log.scenes.push(scene.id); closeScene(false); continue; }
     // First-clear: a death is retried from the checkpoint (or the stage start), as a player would.
     if (gameState === 'gameover' && endKind === 'dead' && fc && log.deaths < 15) {

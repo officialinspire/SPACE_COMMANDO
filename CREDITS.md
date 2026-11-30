@@ -73,4 +73,6 @@ These files ship with the game, but no record in the repository names their crea
   The READMEs under `assets/characters/` describe frame layouts but not creators or licences.
 - **Intro video:** `inspiresoftwareintro.mp4` has no creator or licence record.
 - **Stage approach films:** the four clips in `assets/cinematics/` that play on stage entry (station, jungle, CyberCity, desert) were supplied as Google Veo generations. There's no further creator or licence record.
+- **Hauler reveal film:** `assets/cinematics/jungle-hauler.mp4` (and its last frame, `assets/story/hauler.webp`) is `Giant_ship_emerging_from_clouds_e0bc7c5c.mp4`, uploaded to the repository root by the project owner, remuxed without re-encoding. There's no creator or licence record.
+- **War horn:** `assets/audio/field-sfx/war-horn.mp3` is trimmed to 5.2 s, faded and made mono from `War Horn Dark Cinematic Sound Effect.mp3`, uploaded to the repository root by the project owner. There's no creator or licence record; confirm before release.
 - **Project name:** the repository owner appears as "OFFICIAL INSPIRE" and "officialinspire". The credits use "teamInspire" as directed; confirm the preferred form.

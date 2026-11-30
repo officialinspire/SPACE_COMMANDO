@@ -32,7 +32,10 @@
     signal: { label: 'Unknown signal', faction: 'signal', channel: 'recording' },
     analyst: { label: 'Analyst · recovered log', portrait: 'analyst', faction: 'signal', channel: 'recording' },
     commander: { label: 'Fleet Commander', portrait: 'commander', radio: true, channel: 'radio', faction: 'fleet' },
-    priestess: { label: 'Dark Elf Priestess', portrait: 'elf-leader', faction: 'elf', channel: 'present' },
+    // Nobody on the human side names her people until the Fleet Commander
+    // does, during the Ruins uplink ('uplink-lying'); before that the label is
+    // only her title. (index.js speakerOf; the campaign's end keeps the name.)
+    priestess: { label: 'Priestess', namedLabel: 'Dark Elf Priestess', namedAfter: 'uplink-lying', portrait: 'elf-leader', faction: 'elf', channel: 'present' },
     'police-commander': { label: 'Police Commander', portrait: 'police-commander', radio: true, channel: 'radio', faction: 'police' },
     'thug-leader': { label: 'Thug Leader', portrait: 'thug-leader', faction: 'thug', channel: 'present' },
     recorder: { label: 'Colonial recorder', faction: 'archive', channel: 'recording' },
@@ -61,7 +64,8 @@
     'dock-ramp': { speaker: 'squad-leader', text: 'Easy on the ramp.' },
     'dock-door': { speaker: 'commando', text: 'Last time you said “easy,” we bought a door.' },
     'dock-squad': { speaker: 'squad', text: 'That door had it coming.' },
-    'dock-orders': { speaker: 'commander', text: 'Recover the analyst and her drive. If this channel drops, follow her beacon. Not the station’s.', priority: 'essential' },
+    'dock-orders': { speaker: 'commander', text: 'The station went dark six days ago. Our analyst kept transmitting. Recover her and her drive.', priority: 'essential' },
+    'dock-beacon': { speaker: 'commander', text: 'If this channel drops, follow her beacon. Not the station’s.', priority: 'essential' },
     'dock-seal': { speaker: 'squad-leader', text: 'Seal’s open. No pressure on the other side.' },
     'dock-hotel': { speaker: 'squad', text: 'No air, no lights, no welcome party. Five stars.' },
 
@@ -78,30 +82,45 @@
     'analyst-pocket': { speaker: 'commander', text: 'Check her left pocket.', priority: 'essential' },
     'analyst-how': { speaker: 'commando', text: 'Drive’s in her left pocket. How did you know that?' },
     'analyst-standard': { speaker: 'commander', text: 'Standard issue. Move.' },
+    'analyst-scuttle': { speaker: 'commander', text: 'Nothing else leaves that station. Arm the self-destruct on the upper deck, then get to the shuttle.', priority: 'essential' },
     'scuttle-arm': { speaker: 'commando', text: 'Self-destruct armed. Shuttle’s still green.' },
     'scuttle-time': { speaker: 'commander', text: 'Seventy-five seconds. You’ll make it.' },
+    'scuttle-route': { speaker: 'squad-leader', text: 'Service gate on the reactor floor just opened. Low road home. We’re holding the shuttle.', priority: 'essential' },
+    // The Squad Leader takes point at the collar door (staged: collar-point).
+    'collar-halt': { speaker: 'squad-leader', text: 'Hold up. Quarantine seal’s cracked. I’ll take the bulkhead.' },
 
     // Jungle Planet
+    // The crash, first: who is on the line and what the job is, before the first dinosaur.
+    'jungle-down': { speaker: 'commando', text: 'Shuttle’s scrap. Commander, you there?' },
+    'jungle-orders': { speaker: 'commander', text: 'I hear you. A colony research station stands east of the crash. Power its relay and send a distress call.', priority: 'essential' },
     'jungle-mast': { speaker: 'commando', text: 'Relay mast’s still blinking. Somebody paid the power bill.' },
     'jungle-switch': { speaker: 'commander', text: 'Use the main switch. Leave the backup alone.', priority: 'essential', untilStep: 'relay' },
     'jungle-why': { speaker: 'commando', text: 'What’s wrong with the backup?' },
     'jungle-nothing': { speaker: 'commander', text: 'Nothing you need today.' },
     'recorder-log': { speaker: 'recorder', text: 'Evacuation stands. The fence stops trucks. It does not stop whatever ate one.' },
     'recorder-still': { speaker: 'recorder', text: 'Specimen four stopped mid-charge. Stood perfectly still. Then it moved like something else took the controls.' },
+    // The first ranger: seen crossing the canopy, then gone (staged: canopy-watcher).
+    'canopy-move': { speaker: 'commando', text: 'Movement up in the canopy. Someone’s pacing me.' },
+    'canopy-dont': { speaker: 'commander', text: 'Don’t engage. Get to the relay.' },
     'elf-kneel': { speaker: 'priestess', text: 'Kneel, human. I like my blasphemers at eye level.' },
     'elf-you-first': { speaker: 'commando', text: 'Sure. You first.' },
-    'elf-mudborn': { speaker: 'priestess', text: 'Three centuries your fleets have bled on our moons, mudborn, and your people still tell bedtime stories about us.' },
-    'elf-ears': { speaker: 'commando', text: 'Funny. Ours say you’re a tree cult with good cheekbones.' },
-    'elf-drive': { speaker: 'priestess', text: 'Bring me the drive. I will make your ending a hymn.' },
+    'elf-drive': { speaker: 'priestess', text: 'Bring me the drive. I will make your ending a hymn.', priority: 'essential' },
+    'elf-mudborn': { speaker: 'priestess', text: 'Three centuries your fleets have bled on our moons, mudborn, and still your people pretend we are a story.' },
+    'elf-ears': { speaker: 'commando', text: 'Never heard of you. Should I have?' },
+    'elf-cmd': { speaker: 'commander', text: 'Don’t trade words with her. Power the relay.' },
     'relay-up': { speaker: 'commando', text: 'Relay live. Sending distress.' },
     'upload-hold': { speaker: 'commander', text: 'Hold the upload. Whatever she says about us, don’t answer.' },
-    'relay-heard': { speaker: 'commander', text: 'Distress received. So did CyberCity. Their survey hauler is already inbound.', priority: 'essential' },
+    'relay-answer': { speaker: 'commander', text: 'Distress is out. Something big just answered it. Keep holding.' },
+    // The hauler reveal (film, then its still), after the defense.
+    'relay-heard': { speaker: 'commander', text: 'That’s a CyberCity survey hauler. They heard your distress call too, and came to strip the relay.', priority: 'essential' },
     'relay-war': { speaker: 'commando', text: 'We’re at war with CyberCity.' },
-    'relay-cargo': { speaker: 'commander', text: 'Which is why you’ll be in their cargo bay, not their cockpit.', priority: 'essential' },
-    'relay-elves': { speaker: 'commando', text: 'Anything I should know about the elves?' },
+    'relay-cargo': { speaker: 'commander', text: 'Which is why you’re leaving in their cargo bay. It loads at the freight gantry. Get aboard before it lifts.', priority: 'essential' },
+    'relay-elves': { speaker: 'commando', text: 'Anything I should know about her and her pointy-eared friends?' },
     'relay-offline': { speaker: 'commander', text: 'Nothing for an open channel.' },
 
     // CyberCity
+    'cyber-brief': { speaker: 'commander', text: 'The hauler set you down in CyberCity’s freight district. Our courier sits in their impound, east of you.', priority: 'essential' },
+    'cyber-why': { speaker: 'commander', text: 'It’s your ride out, and the only transmitter that can send that drive home.', priority: 'essential' },
     'cyber-scan': { speaker: 'police-commander', text: 'Freight Nine, hold for identity scan. Compliance is appreciated. Noncompliance is processed.' },
     'cyber-smell': { speaker: 'commando', text: 'Charming city. Smells like wet batteries.' },
     'cyber-bypass': { speaker: 'commander', text: 'Stay off the concourse. The scanners there run on four-twelve. The freight bypass doesn’t.', priority: 'essential', untilStep: 'terminal' },
@@ -115,16 +134,19 @@
     'cyber-fine': { speaker: 'police-commander', text: 'Unauthorized gate movement noted. A fine has been issued.' },
     // CyberCity launch (scene)
     'escape-sent': { speaker: 'commando', text: 'Clear sky. Full packet sent. Tell me we’re going home.' },
-    'escape-stop': { speaker: 'commander', text: 'Not yet. Your analyst found an archive entrance on a desert world. Get there before anyone else.', priority: 'essential' },
+    'escape-stop': { speaker: 'commander', text: 'Not yet. The drive had coordinates. Your analyst found an archive entrance on a desert world.', priority: 'essential' },
+    'escape-go': { speaker: 'commander', text: 'Get there before anyone else.', priority: 'essential' },
     'escape-who': { speaker: 'commando', text: 'Anyone like who?' },
     'escape-anyone': { speaker: 'commander', text: 'Anyone.' },
 
     // Ancient Planet Ruins
-    'ruins-scorch': { speaker: 'commando', text: 'Laser scorch on the steps. The elves beat us here.' },
-    'ruins-faster': { speaker: 'commander', text: 'Then be faster inside.' },
+    'ruins-scorch': { speaker: 'commando', text: 'Violet scorch on the steps. Same burn as the jungle.' },
+    'ruins-faster': { speaker: 'commander', text: 'Lance burns. They’re ahead of you. Be faster inside.' },
     'ruins-elf': { speaker: 'priestess', text: 'This archive outlived three centuries of your wars, mudborn. It will outlive you.' },
     'ruins-door': { speaker: 'priestess', text: 'Kneel at the door, and I may let you watch me open it.' },
     'ruins-pass': { speaker: 'commando', text: 'Hard pass. I brought my own key.' },
+    // At the hub, where the routes split: why the terminals, and that either comes first.
+    'ruins-brief': { speaker: 'commander', text: 'The archive’s sealed and dead. Two terminals feed its threshold: one down the tunnel, one up in the gallery. Power both.', priority: 'essential' },
     'ruins-power': { speaker: 'commando', text: 'One terminal live. One to go.' },
     // Archive (scene)
     'archive-architect': { speaker: 'archive', text: 'Architect designation: FLYZRDS. Galactic construction complete.', hold: 4200 },
@@ -132,10 +154,11 @@
     'archive-driving': { speaker: 'commando', text: 'Something was driving that dinosaur.' },
     'archive-human': { speaker: 'commander', text: 'Pull the human record. Keep it off the open channel.' },
     'archive-program': { speaker: 'archive', text: 'Human record filed beside the elven record. One seeding program.', hold: 4200 },
-    'archive-hold': { speaker: 'commander', text: 'Hold the uplink until the record copies.', priority: 'essential' },
+    'archive-hold': { speaker: 'commander', text: 'Copy that record to the drive. Hold the uplink until it finishes. It leaves with you or with nobody.', priority: 'essential' },
     'uplink-cut': { speaker: 'priestess', text: 'Cut the transmission.' },
-    'uplink-lying': { speaker: 'commander', text: 'Keep it running. Whatever she tells you, she’s lying.' },
-    'uplink-everyone': { speaker: 'commando', text: 'Everyone keeps saying that about everyone.' },
+    'uplink-lying': { speaker: 'commander', text: 'Keep it running. Dark elves lie to buy time.' },
+    'uplink-named': { speaker: 'commando', text: 'Dark elves. You had a name for them all along.' },
+    'uplink-later': { speaker: 'commander', text: 'Hold the uplink.' },
     'uplink-done': { speaker: 'commando', text: 'Commander, I’m bringing you the drive. I’m also bringing you a lizard problem.', priority: 'essential' },
     'uplink-person': { speaker: 'commander', text: 'Bring the drive. We’ll discuss the lizard in person.' }
   };
@@ -152,21 +175,21 @@
     docking: {
       title: 'Docking',
       frames: [
-        { art: 'assets/story/docking.webp', fallback: 'assets/station/distant.webp', lines: ['dock-ramp', 'dock-door', 'dock-squad', 'dock-orders'] },
+        { art: 'assets/story/docking.webp', fallback: 'assets/station/distant.webp', lines: ['dock-ramp', 'dock-door', 'dock-squad', 'dock-orders', 'dock-beacon'] },
         { art: 'assets/station/distant.webp', fallback: 'assets/ui/orbital-breach.webp', lines: ['dock-seal', 'dock-hotel'] }
       ],
       music: 'dock',
-      essential: ['dock-orders']
+      essential: ['dock-orders', 'dock-beacon']
     },
     escape: {
       title: 'CyberCity launch',
       frames: [
         { art: 'assets/story/courier.webp', fallback: 'assets/environments/cyberpunk-city/background.webp', lines: ['escape-sent'],
           sfx: [['courier-ignition', 0], ['ship-fire', 1.0]] },
-        { art: 'assets/story/orbit.webp', fallback: 'assets/ui/star-map-wide.webp', lines: ['escape-stop', 'escape-who', 'escape-anyone'] }
+        { art: 'assets/story/orbit.webp', fallback: 'assets/ui/star-map-wide.webp', lines: ['escape-stop', 'escape-go', 'escape-who', 'escape-anyone'] }
       ],
       music: 'escape',
-      essential: ['escape-stop']
+      essential: ['escape-stop', 'escape-go']
     },
     // The FLYZRDS and the host transfer are in the art; the captions name them.
     archive: {
@@ -188,9 +211,19 @@
       staged: 'analyst-recovery',
       // Fallback stills, should the actor art or a mark be unavailable.
       frames: [
-        { art: 'assets/station/distant.webp', fallback: 'assets/ui/orbital-breach.webp', lines: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-how', 'analyst-standard'] }
+        { art: 'assets/station/distant.webp', fallback: 'assets/ui/orbital-breach.webp', lines: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-how', 'analyst-standard', 'analyst-scuttle'] }
       ],
-      essential: ['analyst-found', 'analyst-log', 'analyst-pocket']
+      essential: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-scuttle']
+    },
+    // Jungle: the hauler over the facility. The film's last frame holds as
+    // this still while the Commander explains it; if the film is skipped,
+    // blocked, stalled or missing, the still plays on its own.
+    'hauler-arrival': {
+      title: 'The survey hauler',
+      frames: [
+        { art: 'assets/story/hauler.webp', fallback: 'assets/environments/jungle-planet/background.webp', lines: ['relay-heard', 'relay-war', 'relay-cargo'] }
+      ],
+      essential: ['relay-heard', 'relay-cargo']
     },
     // Jungle: the Commando brings the relay up by hand before the upload defense.
     'relay-boot': {
@@ -239,6 +272,8 @@
   //   hide   { actor }                 the actor is gone (boarded, withdrawn)
   //   cue    { line, ms? }             walk-and-talk only: wait until that line is in the comms panel
   //                                    (or has played), at most `ms` (default 8 s)
+  //   speak  { lines }                 walk-and-talk only: say these lines now (the trigger's `stagedLines`)
+  //   sfx    { id, clear? }            a story sound; with `clear` (ms) only once no line is up or waiting
   //   await  { mark, ms }              walk-and-talk only: wait until the mark is in the camera's view
   //                                    (so the patrol is seen); after `ms` it quietly doesn't appear
   // `pose` also takes 'work' (hands busy at a console, the Commando only)
@@ -270,10 +305,17 @@
         { do: 'turn', actor: 'commando', face: 'remains' },
         { do: 'pose', actor: 'commando', pose: 'crouch', hold: 450 },
         { do: 'say', line: 'analyst-log', at: 'remains' },
+        // A beat with her before anyone speaks; the Commander's answer comes too fast.
+        { do: 'wait', ms: 900 },
         { do: 'say', line: 'analyst-pocket' },
+        { do: 'pose', actor: 'commando', pose: 'work', hold: 700 },
         { do: 'pose', actor: 'commando', pose: 'idle', hold: 300 },
         { do: 'say', line: 'analyst-how', by: 'commando' },
-        { do: 'say', line: 'analyst-standard' }
+        { do: 'say', line: 'analyst-standard' },
+        // Up and away from her, toward the door, on the order to scuttle.
+        { do: 'turn', actor: 'commando', face: 'entry' },
+        { do: 'move', actor: 'commando', to: 'approach' },
+        { do: 'say', line: 'analyst-scuttle' }
       ]
     },
     'relay-boot': {
@@ -332,6 +374,51 @@
         { do: 'move', actor: 'commando', to: 'back' },
         { do: 'turn', actor: 'commando', face: 'right' },
         { do: 'wait', ms: 700 }
+      ]
+    },
+    // Walk-and-talk: the Squad Leader takes point at the collar door, signals
+    // the halt on his line, then goes through ahead (he reappears holding the
+    // quarantine bulkhead, below).
+    'collar-point': {
+      ambient: true,
+      room: 'docking-collar',
+      // (He steps out past the cargo crate at the zone's edge, so his walk is clear of it.)
+      marks: { behind: { room: 'left', dx: 612 }, point: { room: 'right', dx: 60 }, door: { room: 'right', dx: 0 } },
+      actors: { leader: { sprite: 'squad-leader', speaker: 'squad-leader' } },
+      beats: [
+        { do: 'reveal', actor: 'leader', at: 'behind' },
+        { do: 'turn', actor: 'leader', face: 'right' },
+        { do: 'pose', actor: 'leader', pose: 'ready', hold: 500 },
+        { do: 'move', actor: 'leader', to: 'point' },
+        { do: 'turn', actor: 'leader', face: 'player' },
+        { do: 'cue', line: 'collar-halt', ms: 6000 },
+        { do: 'pose', actor: 'leader', pose: 'hold', hold: 2200 },
+        { do: 'turn', actor: 'leader', face: 'right' },
+        { do: 'exit', actor: 'leader', to: 'door' }
+      ]
+    },
+    // Walk-and-talk: the first ranger. It crosses the canopy toward the
+    // player, stops to look, and withdraws; a horn answers far off, with
+    // nobody speaking. No fight here: the patrol is met at the relay.
+    'canopy-watcher': {
+      ambient: true,
+      room: 'canopy',
+      // On the far catwalk by the annex roof hatch, across a gap from the
+      // player's walk, so it never stands in the line of fire.
+      marks: { far: { room: 'right', dx: 8, floor: 248 }, near: { room: 'right', dx: 150, floor: 248 } },
+      actors: { ranger: { sprite: 'jungle-dark-elf' } },
+      beats: [
+        { do: 'await', mark: 'near', ms: 30000 },
+        { do: 'reveal', actor: 'ranger', at: 'far' },
+        { do: 'turn', actor: 'ranger', face: 'left' },
+        { do: 'move', actor: 'ranger', to: 'near' },
+        { do: 'turn', actor: 'ranger', face: 'player' },
+        // Seen: the lines come now, while it stands there looking.
+        { do: 'speak', lines: ['canopy-move', 'canopy-dont'] },
+        { do: 'pose', actor: 'ranger', pose: 'idle', hold: 2200 },
+        { do: 'turn', actor: 'ranger', face: 'right' },
+        { do: 'exit', actor: 'ranger', to: 'far' },
+        { do: 'sfx', id: 'war-horn', clear: 7000 }
       ]
     },
     // Walk-and-talk: the breach handoff. The Squad Leader has the quarantine
@@ -398,7 +485,11 @@
     station: { src: 'assets/cinematics/station-hangar-approach.mp4', title: 'Approach: the derelict station', captions: [] },
     jungle: { src: 'assets/cinematics/jungle-flyover.mp4', title: 'Approach: the jungle world', captions: [] },
     cyber: { src: 'assets/cinematics/cyber-megacity.mp4', title: 'Approach: CyberCity', captions: [] },
-    desert: { src: 'assets/cinematics/desert-temple-approach.mp4', title: 'Approach: the desert temple', captions: [] }
+    desert: { src: 'assets/cinematics/desert-temple-approach.mp4', title: 'Approach: the desert temple', captions: [] },
+    // Mid-stage: the hauler reveal (Jungle, after the upload defense; see the
+    // `hauler` step's `reveal`). Its own sound is engines and wind; one line
+    // of dialogue over the end, the rest on the held still that follows.
+    'jungle-hauler': { src: 'assets/cinematics/jungle-hauler.mp4', title: 'The survey hauler', captions: [{ start: 1.8, end: 3.98, speaker: 'commander', text: 'There’s your ride.' }] }
   };
 
   // Story sound cues. `clip` is a cleared field recording (see
@@ -427,7 +518,10 @@
     'courier-ignition': { synth: 'ignition', gain: 0.32 },
     'ship-fire': { clip: 'laserFire', rate: 0.6, repeat: 3, gap: 0.14, lowpass: 2600, gain: 0.3 },
     'archive-wake': { synth: 'drone', gain: 0.2 },
-    'fly-buzz': { synth: 'buzz', gain: 0.045 }
+    'fly-buzz': { synth: 'buzz', gain: 0.045 },
+    // The ranger's patrol answering, far off (canopy-watcher). Low, dense and
+    // long, so it only plays where nobody is speaking.
+    'war-horn': { clip: 'warHorn', lowpass: 900, gain: 0.32 }
   };
   // Every door opens with the bulkhead servo, then the seal releases.
   const DOOR_SFX = [['bulkhead-servo', 0], ['seal-release', 0.32]];
@@ -456,14 +550,14 @@
         { id: 'recover', type: 'interact', anchors: ['analyst'], text: 'Find the analyst in the observation bay.',
           done: { scene: 'analyst-recovery', duck: true }, checkpoint: true },
         { id: 'scuttle', type: 'interact', anchors: ['scuttle'], text: 'Arm the self-destruct on the upper deck.',
-          done: { lines: ['scuttle-arm', 'scuttle-time'], duck: true, urgent: true, sfx: [['station-alarm', 0]] }, checkpoint: true },
+          done: { lines: ['scuttle-arm', 'scuttle-time', 'scuttle-route'], duck: true, urgent: true, sfx: [['station-alarm', 0]] }, checkpoint: true },
         { id: 'escape', type: 'reach', text: 'Reach the emergency shuttle.', timer: 75, meter: 'Self-destruct', spawnRate: 1.35,
           // The dock goes in stages behind the player.
           timerSfx: [{ left: 50, sfx: 'distant-blast' }, { left: 22, sfx: 'distant-blast' }],
           fail: 'The self-destruct went off before the shuttle cleared.' }
       ],
       triggers: [
-        { id: 'corridor', at: { chunk: 0, f: 0.15 }, until: { chunk: 0, f: 0.4 }, zone: 'corridor', untilZone: 'breach', lines: ['corridor-tomb'] },
+        { id: 'corridor', at: { chunk: 0, f: 0.15 }, until: { chunk: 0, f: 0.4 }, zone: 'corridor', untilZone: 'breach', lines: ['collar-halt', 'corridor-tomb'], stage: 'collar-point' },
         // Her ping comes through right after the Squad Leader names it, heard
         // before the player knows whose voice it is or that it's a recording.
         { id: 'breach', at: { chunk: 0, f: 0.4 }, zone: 'breach', lines: ['breach-hold', 'breach-go'], then: ['breach-static', 'packet-heard'], duck: true, urgent: true, stage: 'breach-handoff' },
@@ -479,6 +573,9 @@
       clearSfx: [['station-blast', 0.5]]
     },
     jungle: {
+      // The crash: a moment to land, then the objective (radio over play,
+      // after the approach film); the basin's first dinosaurs wait for it.
+      start: { lines: ['jungle-down', 'jungle-orders'] },
       anchors: {
         recorder: { kind: 'recorder', optional: true, chunks: [1], decks: [0], f: [0.3, 0.45, 0.6], prompt: 'Play the field recorder' },
         relay: { kind: 'switch', chunks: [4], decks: [2], f: [0.5, 0.35, 0.65, 0.25], prompt: 'Restore relay power', zone: 150 }
@@ -495,9 +592,13 @@
         { id: 'upload', type: 'hold', anchor: 'relay', seconds: 18, meter: 'Upload', text: 'Stay by the relay while the distress call uploads.',
           // The reply lands during the upload, so the hauler instruction is
           // read before the exit opens; the elf question follows the upload.
-          spawnRate: 1.25, cues: [{ at: 0.08, lines: ['upload-hold'], urgent: true }, { at: 0.3, lines: ['relay-heard', 'relay-war', 'relay-cargo'], duck: true }],
-          done: { lines: ['relay-elves', 'relay-offline'] }, checkpoint: true },
-        { id: 'hauler', type: 'reach', text: 'Board the CyberCity hauler before it lifts off.' }
+          spawnRate: 1.25, cues: [{ at: 0.08, lines: ['upload-hold'], urgent: true }, { at: 0.45, lines: ['relay-answer'] }],
+          checkpoint: true },
+        // The reveal waits for the defense to settle (no hostile in view, no
+        // hit for 1.5 s, at most 9 s), plays once (fired; saved with the
+        // checkpoint), and the gantry and the exit wait for it.
+        { id: 'hauler', type: 'reach', text: 'Board the hauler’s cargo bay at the freight gantry before it lifts off.',
+          reveal: { id: 'hauler-reveal', film: 'jungle-hauler', scene: 'hauler-arrival', after: ['relay-elves', 'relay-offline'] } }
       ],
       triggers: [
         { id: 'mast', at: { chunk: 0, f: 0.3 }, until: { chunk: 3, f: 0.2 }, zone: 'mast', untilZone: 'annex', lines: ['jungle-mast', 'jungle-switch', 'jungle-why', 'jungle-nothing'] },
@@ -505,8 +606,11 @@
         { id: 'ravine', authored: true, zone: 'ravine', lines: [], checkpoint: 'ravine-mouth' },
         // (annex)
         { id: 'annex', authored: true, zone: 'annex', lines: [], checkpoint: 'annex-door' },
+        // Authored only: past the ravine mouth, on either route, the first ranger is seen in the canopy.
+        // `stagedLines`: spoken by the staging when the ranger is seen (its `speak` beat), or at once if it can't play.
+        { id: 'watcher', authored: true, zone: 'ravine', lines: [], stagedLines: ['canopy-move', 'canopy-dont'], stage: 'canopy-watcher' },
         // `lines` cut in; `then` follows as banter that expires at `until`.
-        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true, stage: 'elf-patrol' }
+        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first', 'elf-drive'], then: ['elf-mudborn', 'elf-ears', 'elf-cmd'], duck: true, urgent: true, stage: 'elf-patrol' }
       ],
       interactions: { recorder: { lines: ['recorder-log', 'recorder-still'] } },
       exitLocked: 'No hauler yet. Send the distress call first.',
@@ -515,6 +619,8 @@
       clear: 'You ride out in the hauler’s cargo bay, under CyberCity’s scan line.'
     },
     cyber: {
+      // Off the hauler: where the Commando is, why the courier, and what it carries home.
+      start: { lines: ['cyber-brief', 'cyber-why'] },
       anchors: {
         // On the authored mission the terminal is locked out while impound security is still up.
         terminal: { kind: 'console', chunks: [4], decks: [2], f: [0.5, 0.35, 0.65, 0.25], prompt: 'Open the impound gate', clearOf: 'impound', clearHint: 'Terminal locked out. Take down impound security.' }
@@ -562,7 +668,7 @@
           // The drive goes in on screen (staged), then the reveal stills.
           done: { scene: 'archive-insert', lines: ['archive-hold'] }, checkpoint: true },
         { id: 'uplink', type: 'hold', anchor: 'archive', seconds: 22, meter: 'Copying record', text: 'Hold the archive uplink until the record copies.',
-          spawnRate: 1.3, cues: [{ at: 0.4, lines: ['uplink-cut'], duck: true, urgent: true }, { at: 0.6, lines: ['uplink-lying', 'uplink-everyone'] }, { at: 0.9, lines: ['uplink-done'], duck: true }],
+          spawnRate: 1.3, cues: [{ at: 0.4, lines: ['uplink-cut'], duck: true, urgent: true }, { at: 0.6, lines: ['uplink-lying', 'uplink-named', 'uplink-later'] }, { at: 0.9, lines: ['uplink-done'], duck: true }],
           done: { lines: ['uplink-person'] }, checkpoint: true },
         { id: 'extract', type: 'reach', text: 'Reach the courier for extraction.' }
       ],
@@ -570,7 +676,7 @@
         { id: 'arrival', at: { chunk: 0, f: 0.3 }, until: { chunk: 1, f: 0.3 }, zone: 'arrival', untilZone: 'terrace', lines: ['ruins-scorch', 'ruins-faster'] },
         { id: 'threshold-elf', at: { chunk: 1, f: 0.3 }, until: { chunk: 3, f: 0.5 }, zone: 'threshold-elf', untilZone: 'antechamber', lines: ['ruins-elf', 'ruins-door', 'ruins-pass'], duck: true },
         // Authored only: checkpoint marks at the hub of the twin power routes and inside the threshold.
-        { id: 'antechamber', authored: true, zone: 'antechamber', lines: [], checkpoint: 'antechamber' },
+        { id: 'antechamber', authored: true, zone: 'antechamber', lines: ['ruins-brief'], checkpoint: 'antechamber' },
         { id: 'sanctum', authored: true, zone: 'sanctum', lines: [], checkpoint: 'sanctum-door' }
       ],
       exitLocked: 'Extraction can wait. The archive record comes first.',

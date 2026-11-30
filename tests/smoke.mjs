@@ -80,7 +80,10 @@ const HELPERS = `
   window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
   window.drive = () => { const seen = { timers: [], scenes: [], steps: [] }; let guard = 0;
-    while (gameState === 'play' && guard++ < 40) {
+    // A mid-stage film (the hauler reveal) is skipped like a scene; its still scene follows.
+    const skipFilm = () => { if (window.commandoFilm.open()) { seen.scenes.push('film:' + window.commandoFilm.open().src.split('/').pop()); finishFilm('t'); } if (scene) { seen.scenes.push(scene.id); closeScene(true); } };
+    while ((gameState === 'play' || gameState === 'cinematic' || gameState === 'scene') && guard++ < 40) {
+      skipFilm(); if (gameState !== 'play') continue;
       calm(); const step = story.data.steps[story.step]; seen.steps.push(step.id);
       if (story.timer !== null) seen.timers.push(Math.round(story.timer));
       if (step.type === 'interact') for (const id of step.anchors) { if (!story.done.has(id)) use(id); if (scene) { seen.scenes.push(scene.id); closeScene(true); } }
@@ -294,10 +297,16 @@ const GROUPS = {
       await g.ev(`drain(); use('recorder'); drain(); feet(4200, 528); tick(3); drain(); quiet(); use('relay'); 1`);
       s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), fence: blocks('relay-fence') })`);
       check(`jungle ${label}: restoring the relay opens the facility fence (the freight shortcut)`, s.step === 'upload' && !s.shut.includes('relay-fence') && !s.fence, JSON.stringify(s));
-      // The upload: the reply is heard during the hold, before the hauler step.
-      s = await g.ev(`(() => { tp('relay'); let replyAt = null; for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'upload'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); if (replyAt === null && story.heard.has('relay-heard')) replyAt = story.hold / (story.data.steps[story.step].seconds * 1000); } drain(); return { step: story.data.steps[story.step].id, replyAt, heard: [...story.heard] }; })()`);
+      // The upload: something answers during the hold; once the defense settles, the hauler reveal
+      // (films off here: its still scene) explains it and gives the boarding order, once.
+      s = await g.ev(`(() => { tp('relay'); let replyAt = null; for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'upload'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); if (replyAt === null && story.heard.has('relay-answer')) replyAt = story.hold / (story.data.steps[story.step].seconds * 1000); }
+        let n = 0; while (gameState === 'play' && n++ < 60 * 12) { enemies = []; player.health = 100; updateGame(STEP_MS); }
+        const reveal = { gs: gameState, scene: scene && scene.id, gantry: Boolean(encounterState['freight-gantry#0']) }; const shown = [];
+        for (let i = 0; i < 10 && scene; i++) { shown.push(sceneCaption.querySelector('.caption-text').textContent.slice(0, 60)); advanceScene(); }
+        drain(); return { step: story.data.steps[story.step].id, replyAt, reveal, shown, fired: story.fired.has('hauler-reveal'), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.fired.includes('hauler-reveal'), heard: [...story.heard] }; })()`);
       const at = id => s.heard.indexOf(id);
-      check(`jungle ${label}: order — mast, recorder, the elves, relay power, the reply during the upload, then the hauler`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-heard') && at('relay-heard') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler', JSON.stringify({ replyAt: s.replyAt, step: s.step, heard: s.heard }));
+      check(`jungle ${label}: order — mast, recorder, the elves, relay power, an answer during the upload, then the hauler reveal (who, why, the cargo bay) and the elf question after it`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-answer') && at('relay-answer') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler'
+        && s.reveal.gs === 'scene' && s.reveal.scene === 'hauler-arrival' && !s.reveal.gantry && s.shown.length === 3 && /CyberCity survey hauler/.test(s.shown[0]) && /cargo bay/.test(s.shown[2]) && s.fired && s.cp, JSON.stringify({ replyAt: s.replyAt, step: s.step, reveal: s.reveal, shown: s.shown, fired: s.fired, cp: s.cp, heard: s.heard }));
       // The hauler holds its ramp while the gantry's wave is under way.
       s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: statusLog.some(n => n.key === 'exit' && n.critical && /ramp/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
       check(`jungle ${label}: the hauler won't take the player while the gantry is under fire (and says why)`, s.gs === 'play' && s.x < 6440 && s.hint, JSON.stringify(s));
@@ -441,7 +450,7 @@ const GROUPS = {
       await g2.ev(HELPERS); await g2.ev(MH);
       await g2.ev(`warmExpansionArt('${stage}'); 1`);
       await g2.page.waitForFunction(([m, o]) => window.__ev(`!!expansionFailed['${m}'] && !!expansionArt['${o}']`), [missing, other], { timeout: 15000 }).catch(() => {});
-      const r = await g2.ev(`(() => { campaignAt('${stage}'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(${onlyAt[0]}, ${onlyAt[1]});
+      const r = await g2.ev(`(() => { campaignAt('${stage}'); story.heard.add('jungle-orders'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; feet(${onlyAt[0]}, ${onlyAt[1]});
         for (let i = 0; i < 60 * 8; i++) { player.health = 100; updateGame(STEP_MS); }
         const only = { types: enemies.map(e => e.type), state: encounterState['${onlyRoom}#0'], lock: (encounterState['lock:${onlyRoom}:' + story.data.steps[story.step].id] || {}).state || 'none', locks: story.locks.length };
         enemies = []; story.step = ${mixedStep}; ${mixedStep ? "story.timer = null; story.hold = 0;" : ''} feet(${mixedAt[0]}, ${mixedAt[1]}); const seen = new Set();
@@ -732,6 +741,9 @@ const GROUPS = {
             const at = storyPlan.anchors[cp.at] || layout.anchors[cp.at];
             const held = Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.state === 'held').map(([k]) => k);
             const f = footing();
+            // Saved before a step's reveal played: the reveal (film, then its still) is what resumes, once.
+            const rv = story.data.steps[cp.step]?.reveal; const due = rv && !cp.fired.includes(rv.id);
+            if (due) { out.push({ id, at: cp.at, step: cp.step, reveal: true, ok: (Boolean(window.commandoFilm.open()) || scene?.id === rv.scene) && story.fired.has(rv.id) && f.ground && !f.hurt, f }); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); continue; }
             out.push({ id, at: cp.at, step: cp.step, ok: gameState === 'play' && !scene && !window.commandoFilm.open() && story.step === cp.step && f.ground && !f.inside && !f.hurt && Boolean(f.objective) && Math.abs(player.x - at.x) < 200 && !held.length, f, held });
           }
         }
@@ -958,6 +970,123 @@ const GROUPS = {
     check('stall hint: a gate stalled 8 s with its cap of hostiles out of sight adds "3 hostiles held up: lower deck, …" and the chevron', s.n === 3 && /3 hostiles held up: lower deck, ladder to your left/.test(s.text || '') && s.chevron === 'down', JSON.stringify(s));
     check('feedback group: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
+  },
+
+  // ------------------------------------- the narrative and cinematic pass
+  // The Jungle hauler reveal (film, then its still; skipped, missing,
+  // stalled; once; checkpoint), the openings, the stagings (Squad Leader at
+  // point, the canopy ranger and the horn), missing NPC art, the elf naming,
+  // and the reveal's captions on phones.
+  async narrative() {
+    const NV = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      // Straight to the moment the upload completes (the checkpoint saved there, as in play).
+      window.toHauler = () => { campaignAt('jungle'); story.heard.add('jungle-orders'); story.done.add('relay'); story.step = story.data.steps.findIndex(st => st.id === 'hauler'); beginStep(); syncDoors(); saveCheckpoint('relay'); feet(5480, 528); enemies = []; story.queue = []; story.caption = null; return 1; };
+      window.playFor = n => { for (let i = 0; i < n && gameState === 'play'; i++) { enemyBullets = []; player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); } return gameState; };
+      window.__sayN = {}; { const sv = say; say = (ids, ...a) => { for (const id of ids) __sayN[id] = (__sayN[id] || 0) + 1; return sv(ids, ...a); }; }
+      window.__sfxAt = []; { const sv = storySfx; storySfx = list => { for (const it of list || []) __sfxAt.push({ id: Array.isArray(it) ? it[0] : it, caption: Boolean(story && story.caption), queued: story ? story.queue.length : 0 }); return sv(list); }; }
+      1`;
+    // ---- The reveal with the film: held while a hostile is in view, then film, Skip spam, the still, once.
+    {
+      const g = await page({ films: true });
+      await g.ev(NV);
+      await g.ev(`warmStageArt('jungle'); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dinosaur']`), null, { timeout: 15000 }).catch(() => {});
+      // Under fire (a hit every moment): no film for the first seconds, the exit shut and no gantry fight; at 9 s it plays
+      // anyway (paused, never cut); once the fire stops it plays as soon as things settle.
+      let s = await g.ev(`(() => { toHauler(); const hitAt = () => { lastHit = { label: 'test', at: elapsedTime, side: 0 }; };
+        for (let i = 0; i < 60 * 5 && gameState === 'play'; i++) { hitAt(); player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); }
+        const held = { gs: gameState, exit: storyExitOpen(), gantry: Boolean(encounterState['freight-gantry#0']) };
+        let at = null; for (let i = 0; i < 60 * 6 && gameState === 'play'; i++) { hitAt(); player.health = 100; updateGame(STEP_MS); } at = Math.round(story.revealWait);
+        return { held, at, gs: gameState, film: window.commandoFilm.open(), reveals: revealLog.length }; })()`);
+      check('hauler reveal: held while the player is under fire (no film, the exit shut, no gantry fight); at the 9 s cap it plays once regardless', s.held.gs === 'play' && !s.held.exit && !s.held.gantry && s.at >= 8900 && s.at < 9300 && (s.gs === 'cinematic' || s.gs === 'scene') && s.reveals === 1, JSON.stringify(s));
+      const filmSrc = s.film?.src || null;
+      // Skip pressed three times fast: the film skips, the still scene opens and survives the spam.
+      await g.page.keyboard.press('Escape'); await g.page.keyboard.press('Escape'); await g.page.keyboard.press('Escape'); await wait(200);
+      s = await g.ev(`({ gs: gameState, scene: scene && scene.id, index: scene && scene.index, art: sceneArt.dataset.frame, films: window.commandoFilm.log.filter(f => f.id === 'jungle-hauler').map(f => f.reason) })`);
+      check('hauler reveal: the jungle-hauler film plays through the stage-film runner; Skip spam skips it and leaves the still scene open on its first line', (filmSrc === null || /jungle-hauler\.mp4$/.test(filmSrc)) && s.gs === 'scene' && s.scene === 'hauler-arrival' && s.index === 0 && /hauler\.webp$/.test(s.art) && s.films.length === 1, JSON.stringify({ filmSrc, ...s }));
+      await wait(500);
+      s = await g.ev(`(() => { const shown = []; for (let i = 0; i < 8 && scene; i++) { shown.push(sceneCaption.querySelector('.caption-speaker').textContent + ': ' + sceneCaption.querySelector('.caption-text').textContent); advanceScene(); }
+        const after = { gs: gameState, queue: story.queue.map(l => l.id), fired: story.fired.has('hauler-reveal'), cp: sessionEntry.checkpoint.fired.includes('hauler-reveal'), exit: storyExitOpen(), keys: keyboardKeys.size + touchKeys.size + pressedKeys.size, cam: Math.abs(camera.x - cameraTargetX()) < 2 };
+        const x0 = player.x; keyboardKeys.set('ArrowRight', 1); for (let i = 0; i < 20; i++) updateGame(STEP_MS); keyboardKeys.clear(); after.moved = Math.round(player.x - x0);
+        playFor(60 * 14); return { shown, after, reveals: revealLog.length, cargo: __sayN['relay-cargo'] || 0, gantry: Boolean(encounterState['freight-gantry#0']) || null }; })()`);
+      check('hauler reveal: the still carries who sent the ship and why (Fleet Commander), the Commando\'s reaction, then the boarding order (cargo bay, freight gantry)', s.shown.length === 3 && /^Fleet Commander: .*CyberCity survey hauler/.test(s.shown[0]) && /^Commando: /.test(s.shown[1]) && /cargo bay.*freight gantry/.test(s.shown[2]), JSON.stringify(s.shown));
+      check('hauler reveal: back in play with input clear and the camera on the player; the elf question follows on the radio; the exit opens; the checkpoint is saved past the reveal; it played once', s.after.gs === 'play' && s.after.keys === 0 && s.after.cam && s.after.moved > 10 && s.after.queue[0] === 'relay-elves' && s.after.fired && s.after.cp && s.after.exit && s.reveals === 1, JSON.stringify(s));
+      // Checkpoint retry after the reveal: it never replays; the boarding order stands in the objective.
+      s = await g.ev(`(() => { player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); playerDownAt = -Infinity; endSelection = 0; handleMenuInput({ key: 'Enter' }); playFor(60 * 3); syncStoryHud();
+        return { gs: gameState, film: !!window.commandoFilm.open(), scene: scene && scene.id, reveals: revealLog.length, objective: objectiveText.textContent }; })()`);
+      check('hauler reveal: a checkpoint retry after it resumes in play with no film or scene, and the objective names the cargo bay at the freight gantry', s.gs === 'play' && !s.film && !s.scene && s.reveals === 1 && /cargo bay at the freight gantry/.test(s.objective), JSON.stringify(s));
+      check('hauler reveal (film): no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing and stalled footage: the shipped still plays instead; a skipped still replays its essential lines once.
+    for (const [label, opts, prep] of [['missing', { block: ['**/jungle-hauler.mp4'] }, null], ['stalled', {}, async p => p.route(globPath('**/jungle-hauler.mp4'), () => {})]]) {
+      const g = await page({ films: true, ...opts });
+      if (prep) await prep(g.page);
+      await g.ev(NV);
+      await g.ev(`toHauler(); playFor(60 * 2); 1`);
+      await g.page.waitForFunction(() => window.__ev(`gameState === 'scene'`), null, { timeout: 15000 }).catch(() => {});
+      let s = await g.ev(`({ gs: gameState, scene: scene && scene.id, reason: window.commandoFilm.log.filter(f => f.id === 'jungle-hauler').map(f => f.reason).join() })`);
+      await wait(500);
+      const r = await g.ev(`(() => { closeScene(true); const q = story.queue.map(l => l.id); playFor(60 * 30); return { q, cargo: __sayN['relay-cargo'] || 0, heard: story.heard.has('relay-cargo'), reveals: revealLog.length, gs: gameState, gantry: Boolean(encounterState['freight-gantry#0']) || 'idle' }; })()`);
+      check(`hauler reveal ${label} film: the still scene plays in its place, once; skipped, its essential lines (who sent it, the boarding order) replay on the radio before the elf question, the order exactly once`, s.gs === 'scene' && s.scene === 'hauler-arrival' && /error|timeout|stall/.test(s.reason) && r.q.slice(0, 3).join() === 'relay-heard,relay-cargo,relay-elves' && r.cargo === 1 && r.heard && r.reveals === 1 && r.gs === 'play', JSON.stringify({ s, r }));
+      check(`hauler reveal ${label} film: no script errors`, !g.errors.filter(e => !/Failed to load|ERR_FAILED|404|media/i.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Openings, stagings and the naming, desktop.
+    {
+      const g = await page({ films: false });
+      await g.ev(NV);
+      await g.ev(`warmStageArt('station'); warmStageArt('jungle'); warmLeaderArt(); 1`); await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf'] && !!expansionArt['jungle-dinosaur'] && !!leaderArt`), null, { timeout: 15000 }).catch(() => {});
+      // Jungle: the crash lands before the first pounce.
+      let s = await g.ev(`(() => { campaignAt('jungle'); const q = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); feet(600, 528); spawnCooldown = 1e9; let firstSpawn = null, ordersAt = null;
+        for (let i = 0; i < 60 * 40 && firstSpawn === null; i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 600; updateGame(STEP_MS); if (ordersAt === null && story.caption?.line.id === 'jungle-orders') ordersAt = elapsedTime; if (enemies.length) firstSpawn = elapsedTime; }
+        return { q, ordersAt: Math.round(ordersAt), firstSpawn: Math.round(firstSpawn), gate: encounterState['crash-basin#0'] && encounterState['crash-basin#0'].spawned }; })()`);
+      check('jungle opening: the crash, then the Commander\'s orders (power the relay, send the distress call) are on screen before the first dinosaur, which still comes within the basin crossing (6 s)', s.q.includes('jungle-down') && s.q.includes('jungle-orders') && s.ordersAt > 0 && s.firstSpawn > s.ordersAt && s.firstSpawn >= 6000 && s.firstSpawn < 8000, JSON.stringify(s));
+      s = await g.ev(`(() => { campaignAt('cyber'); return story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); })()`);
+      check('cyber opening: where the Commando is, the impounded courier, and why it matters (the transmitter for the drive)', s.includes('cyber-brief') && s.includes('cyber-why'), JSON.stringify(s));
+      // Station: the Squad Leader takes point at the collar door, signals the halt, then goes through; movement stays responsive.
+      s = await g.ev(`(() => { campaignAt('station'); story.queue = []; story.caption = null; feet(570, 528); updateGame(STEP_MS); const started = ambient.map(a => a.id); const st = ambient.find(a => a.id === 'collar-point'); const poses = new Set(); let passed = false, shown = false;
+        const x0 = player.x; keyboardKeys.set('ArrowLeft', 1); for (let i = 0; i < 10; i++) updateGame(STEP_MS); keyboardKeys.clear(); const moved = Math.round(player.x - x0);
+        for (let i = 0; i < 60 * 14 && ambient.includes(st); i++) { player.x = 560; player.vx = 0; updateGame(STEP_MS); if (story.caption?.line.id === 'collar-halt') shown = true; if (st) { const a = st.actors.leader; if (a.visible) { poses.add(a.pose); if (a.x > 560) passed = true; } } }
+        return { started, poses: [...poses], passed, ended: !ambient.includes(st), moved, asEnemy: enemies.some(e => e.presentation), heard: shown || story.heard.has('collar-halt') }; })()`);
+      check('station staging: the Squad Leader takes point past the Commando at the collar, signals the halt (hold) on his line, and goes through the door; input stays live; never an enemy', s.started.includes('collar-point') && s.passed && s.poses.includes('hold') && s.ended && s.moved < 0 && !s.asEnemy && s.heard, JSON.stringify(s));
+      // Jungle: the first ranger crosses the canopy, looks, withdraws; the horn sounds once, only with no line up.
+      s = await g.ev(`(() => { campaignAt('jungle'); story.heard.add('jungle-orders'); story.queue = []; story.caption = null; __sfxAt.length = 0; feet(1420, 528); updateGame(STEP_MS); const started = ambient.map(a => a.id);
+        const early = (__sayN['canopy-move'] || 0); feet(2560, 248); const st = ambient.find(a => a.id === 'canopy-watcher'); const seen = { visible: false, faced: false, gap: Infinity, linesWhenSeen: false };
+        for (let i = 0; i < 60 * 40 && ambient.includes(st); i++) { player.health = 100; player.invulnTimer = 1e9; player.x = 2560; player.vx = 0; updateGame(STEP_MS); const a = st?.actors.ranger;
+          if (a?.visible) { seen.visible = true; seen.gap = Math.min(seen.gap, Math.round(a.x - player.x)); if (a.facing === -1 && a.pose === 'idle') { seen.faced = true; if (__sayN['canopy-move']) seen.linesWhenSeen = true; } } }
+        const horn = __sfxAt.filter(e => e.id === 'war-horn'); return { started, early, ...seen, ended: !ambient.includes(st), horn, log: stageLog.filter(l => l.id === 'canopy-watcher'), enemies: enemies.map(e => e.type) }; })()`);
+      check('jungle staging: the first ranger crosses the far canopy catwalk (across a gap, out of the line of fire), stops facing the Commando, and the lines come as it is seen; it withdraws before any fight; the horn answers once, with no line up or waiting', s.started.includes('canopy-watcher') && !s.early && s.visible && s.faced && s.linesWhenSeen && s.gap > 200 && s.ended && !s.log.some(l => l.unseen) && s.horn.length === 1 && !s.horn[0].caption && !s.horn[0].queued && !s.enemies.length, JSON.stringify(s));
+      // The naming: a title and a ranger until the Commander says it; the name after.
+      s = await g.ev(`(() => { campaignAt('jungle'); fillCaption(captionBox, lineFor('elf-kneel')); const before = { label: captionBox.querySelector('.caption-speaker').textContent, attack: attackSource('jungle-dark-elf', 'special').label };
+        campaignAt('desert'); story.heard.add('uplink-lying'); fillCaption(captionBox, lineFor('uplink-cut')); const after = { label: captionBox.querySelector('.caption-speaker').textContent, attack: attackSource('jungle-dark-elf', 'special').label }; return { before, after }; })()`);
+      check('naming: the Priestess and the rangers are unnamed ("Priestess", "Ranger violet lance") until the Commander says "dark elves" during the uplink; named after', s.before.label === 'Priestess' && s.before.attack === 'Ranger violet lance' && s.after.label === 'Dark Elf Priestess' && s.after.attack === 'Dark elf violet lance', JSON.stringify(s));
+      check('narrative (desktop): no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing NPC art: the stagings don't appear, their lines stay radio calls.
+    {
+      const g = await page({ films: false, block: ['**/sprites/squad-leader/**', '**/expansion-enemies/jungle-dark-elf.webp'] });
+      await g.ev(NV);
+      const s = await g.ev(`(() => { campaignAt('station'); story.queue = []; story.caption = null; feet(570, 528); updateGame(STEP_MS); const a = ambient.map(x => x.id); const q1 = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        campaignAt('jungle'); story.heard.add('jungle-orders'); story.queue = []; story.caption = null; feet(1420, 528); updateGame(STEP_MS); const b = ambient.map(x => x.id); const q2 = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        return { a, b, q1, q2, falls: stageLog.filter(l => l.fallback).map(l => l.id + ':' + l.fallback) }; })()`);
+      check('missing NPC art: no Squad Leader or ranger appears; the halt and the canopy lines still play as radio; nothing else changes', !s.a.length && !s.b.length && s.q1.includes('collar-halt') && s.q2.includes('canopy-move') && s.falls.some(f => /collar-point:actor art/.test(f)) && s.falls.some(f => /canopy-watcher:actor art/.test(f)), JSON.stringify(s));
+      check('missing NPC art: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- The reveal's still and captions within the viewport on phones (no scroll).
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['short landscape 568×320', { width: 568, height: 320 }]]) {
+      const g = await page({ films: false, device: 'Pixel 5', viewport });
+      await g.ev(NV);
+      await g.ev(`toHauler(); playFor(60 * 2); 1`); await wait(400);
+      const s = await g.page.evaluate(() => { const box = el => { const r = document.querySelector(el)?.getBoundingClientRect(); return r && { t: Math.round(r.top), b: Math.round(r.bottom), l: Math.round(r.left), r: Math.round(r.right) }; };
+        return { gs: window.__ev('gameState + ":" + (scene && scene.id)'), caption: box('.scene-caption:not(.film-caption)'), skip: box('#scene-skip'), next: box('#scene-next'), w: innerWidth, h: innerHeight, scroll: document.scrollingElement.scrollHeight > innerHeight + 1 || document.scrollingElement.scrollWidth > innerWidth + 1 }; });
+      const inside = b => b && b.t >= 0 && b.l >= 0 && b.b <= s.h && b.r <= s.w;
+      check(`hauler reveal ${label}: the still scene's caption and its Next and Skip sit within the viewport, nothing scrolls`, s.gs === 'scene:hauler-arrival' && inside(s.caption) && inside(s.skip) && inside(s.next) && !s.scroll, JSON.stringify(s));
+      await g.close();
+    }
   },
 
   // ------------------------------------------------------ desktop keyboard
@@ -1767,14 +1896,14 @@ const GROUPS = {
         if (st.marker) log.marker[st.marker.actor || st.marker.mark] = st.marker.recording ? 'REC' : 'chevron';
         if (c.visible && (c.x < camera.x || c.x + 32 > camera.x + viewWidth)) log.inView = false;
         if (remains.x >= camera.x && remains.x + 32 <= camera.x + viewWidth && Math.abs(camera.x - clamp(kneel.x + 16 - viewWidth / 2, 0, worldWidth - viewWidth)) < 4) log.framed = true; });
-      return { open, firstCaption, kneel, poses: [...log.poses], lines: log.lines, marker: log.marker, mode: log.mode, inView: log.inView, framed: log.framed, out: outcome(), frozen: JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])) === enemiesBefore && elapsedTime === t0, actorsAsEnemies: enemies.some(e => e.presentation) }; })()`);
+      return { open, firstCaption, kneel, approach: st.marks.approach, poses: [...log.poses], lines: log.lines, marker: log.marker, mode: log.mode, inView: log.inView, framed: log.framed, out: outcome(), frozen: JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])) === enemiesBefore && elapsedTime === t0, actorsAsEnemies: enemies.some(e => e.presentation) }; })()`);
     check('staged pilot: interacting with the remains opens the in-engine recovery scene (not a still) with the simulation paused', a.open.gs === 'scene' && a.open.id === 'analyst-recovery' && a.open.staged && a.frozen && !a.actorsAsEnemies, JSON.stringify(a.open));
     check('staged pilot: the Commando walks up, crouches at the remains and stands again; the camera frames the bay with actor and remains in view throughout', a.poses.includes('run') && a.poses.includes('crouch') && a.poses.includes('idle') && a.inView && a.framed, JSON.stringify({ poses: a.poses, inView: a.inView, framed: a.framed }));
-    check('staged pilot: all five lines in order; the analyst is a recording (Playback, PKT-06 signature, a REC marker over the remains); the Commando\'s lines get a chevron', a.firstCaption && a.lines.length === 5 && /Found her/.test(a.lines[0]) && /Packet six/.test(a.lines[1]) && /left pocket/.test(a.lines[2]) && a.mode['Analyst · recovered log'] === 'Playback' && a.marker.remains === 'REC' && a.marker.commando === 'chevron', JSON.stringify({ lines: a.lines, mode: a.mode, marker: a.marker }));
-    check('staged pilot: completion hands back in play at the kneel mark, camera on the player, focus out of the scene, inputs clear; scuttle is next, the checkpoint saved once, the bay lock open, the pocket line heard', a.out.gs === 'play' && !a.out.scene && a.out.step === 'scuttle' && a.out.saves === 1 && a.out.cp === 'analyst' && a.out.heardPocket && a.out.bayOpen && a.out.px === a.kneel.x && a.out.camOk && !a.out.focusInScene && a.out.keys === 0 && !a.out.staged, JSON.stringify(a.out));
+    check('staged pilot: all six lines in order, ending on the order to scuttle; the analyst is a recording (Playback, PKT-06 signature, a REC marker over the remains); the Commando\'s lines get a chevron', a.firstCaption && a.lines.length === 6 && /Found her/.test(a.lines[0]) && /Packet six/.test(a.lines[1]) && /left pocket/.test(a.lines[2]) && /self-destruct/.test(a.lines[5]) && a.mode['Analyst · recovered log'] === 'Playback' && a.marker.remains === 'REC' && a.marker.commando === 'chevron', JSON.stringify({ lines: a.lines, mode: a.mode, marker: a.marker }));
+    check('staged pilot: completion hands back in play where the Commando stepped back toward the door, camera on the player, focus out of the scene, inputs clear; scuttle is next, the checkpoint saved once, the bay lock open, the pocket line heard', a.out.gs === 'play' && !a.out.scene && a.out.step === 'scuttle' && a.out.saves === 1 && a.out.cp === 'analyst' && a.out.heardPocket && a.out.bayOpen && a.out.px === a.approach.x && a.out.camOk && !a.out.focusInScene && a.out.keys === 0 && !a.out.staged, JSON.stringify(a.out));
     // ---- Next spam: every line still shown once, same outcome.
     const n = await g.ev(`(() => { toAnalyst(); const lines = []; for (let i = 0; i < 30 && scene; i++) { advanceScene(); if (scene) lines.push(sceneCaption.querySelector('.caption-text').textContent); } return { distinct: new Set(lines).size, out: outcome() }; })()`);
-    check('staged Next: pressing Next through the scene shows each line, then the same outcome (scuttle, one checkpoint, pocket heard)', n.distinct === 5 && n.out.step === 'scuttle' && n.out.saves === 1 && n.out.heardPocket && n.out.gs === 'play', JSON.stringify(n));
+    check('staged Next: pressing Next through the scene shows each line, then the same outcome (scuttle, one checkpoint, pocket heard)', n.distinct === 6 && n.out.step === 'scuttle' && n.out.saves === 1 && n.out.heardPocket && n.out.gs === 'play', JSON.stringify(n));
     // ---- Rapid Skip: real presses, Escape spam; the same outcome exactly once and the essential lines replayed once.
     await g.ev(`toAnalyst(); 1`);
     await g.page.click('#scene-skip').catch(() => {});
@@ -2064,7 +2193,7 @@ const GROUPS = {
       Q.enter('cyber', 'impound'); Q.pump(5); out.terminal = { gate: Q.g().id, locked: anchorSecured('terminal'), near: activeAnchors().includes('terminal') };
       while (Q.g().state === 'active') if (!Q.killOne()) break; out.terminal.after = anchorSecured('terminal'); out.terminal.state = Q.g().state;
       // Jungle: the hauler exit waits on the freight gantry gate during the hauler step.
-      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); story.fired.add('hauler-reveal'); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
       Q.pump(5); out.exit = { gate: Q.g() && Q.g().id, open: storyExitOpen() }; let k = 0; while (Q.g().state === 'active' && k++ < 60) Q.killOne(); out.exit.after = storyExitOpen(); out.exit.state = Q.g().state;
       // Station: the timed escape step has no quota anywhere, and its encounters never hold the shuttle.
       campaignAt('station'); story.step = story.data.steps.findIndex(s => s.timer); beginStep(); out.escape = layout.rooms.filter(r => gateProgress(r.id)).length;
@@ -2362,7 +2491,7 @@ const GROUPS = {
         await g.close();
       }
       const { loaded: a, missing: m } = sizes;
-      check('missing portrait: speaker identity survives (name, Voice, initials "DE" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'DE' && m.speaker === 'Dark Elf Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Dark Elf Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
+      check('missing portrait: speaker identity survives (her title, Priestess, Voice, initial "P" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'P' && m.speaker === 'Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
     }
     // Channels and the narrator: words, not only colour.
     {

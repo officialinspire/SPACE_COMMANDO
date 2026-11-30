@@ -1,6 +1,6 @@
 # SPACE COMMANDO combat sound sources
 
-These MP3s are trimmed, faded and gain-adjusted mono game cues. Every source in the table is labeled [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) by its uploader or pack. The YouTube links show where three clips were discovered. The file inputs came from the linked Freesound high-quality previews and the Kenney and Ogrebane source packs.
+These MP3s are trimmed, faded and gain-adjusted mono game cues. Every source in the table except the war horn is labeled [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) by its uploader or pack; the horn came from the project owner with no licence record (see its row). The YouTube links show where three clips were discovered. The file inputs came from the linked Freesound high-quality previews and the Kenney and Ogrebane source packs.
 
 | File | Suggested event | Source and creator | YouTube preview |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ These MP3s are trimmed, faded and gain-adjusted mono game cues. Every source in 
 | [robot-damaged.mp3](robot-damaged.mp3) | Sentry Unit hurt | [videogame sci-fi metalish damage efect by saangosu](https://freesound.org/people/saangosu/sounds/781093/) |  |
 | [robot-move.mp3](robot-move.mp3) | One Sentry Unit locomotion cue | [MnG - Mech Step.wav by SergeyIonov](https://freesound.org/people/SergeyIonov/sounds/467401/) |  |
 | [zombie-hurt.mp3](zombie-hurt.mp3) | Breach Infantry hurt | [Ogrebane, Monster Sound Effects Pack, monster-3.wav](https://opengameart.org/content/monster-sound-effects-pack) |  |
+| [war-horn.mp3](war-horn.mp3) | The ranger patrol's horn, far off, in the Jungle canopy (story cue `war-horn`, low-passed, played only with no line on screen) | `War Horn Dark Cinematic Sound Effect.mp3`, uploaded by the project owner; no creator or licence record (not CC0-confirmed) |  |
 
 Use the gun sounds once per confirmed round. Apply a short per-enemy cooldown to hurt cues. Trigger robot locomotion on steps or movement transitions so it stays sparse. The current weapon list has no grenade event. Use the detonation clip once that event exists.
 

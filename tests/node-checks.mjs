@@ -112,6 +112,44 @@ vm.runInContext(fs.readFileSync(file('station-layout.js'), 'utf8'), sandbox, { f
 vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filename: 'missions.js' });
 vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
 const STORY = sandbox.SpaceStory;
+
+// ------------------------------------------------------- who knows the elves
+// Before the reveal, only the Fleet Commander knows who they are, and says
+// nothing; the Commando and squad describe what they see. So no human-side
+// line, label, objective, hint or attack name says elf, elves or elven until
+// the archive's record ('archive-program') and the Commander's naming
+// ('uplink-lying', the Priestess's `namedAfter`). Her own lines may.
+{
+  const NAME = /\b(dark[- ]?)?(elf|elves|elven)\b/i;
+  const allowed = new Set(['archive-program', 'uplink-lying', 'uplink-named']);
+  const early = Object.entries(STORY.LINES).filter(([id, l]) => l.speaker !== 'priestess' && !allowed.has(id) && NAME.test(l.text)).map(([id]) => id);
+  const labels = Object.entries(STORY.SPEAKERS).filter(([, sp]) => NAME.test(sp.label || '')).map(([id]) => id);
+  const texts = Object.values(STORY.STAGES).flatMap(st => [...st.steps.map(x => x.text), ...Object.values(st.anchors).map(a => a.clearHint || ''), st.exitLocked || '', st.clear || '']).filter(t => NAME.test(t));
+  const indexSrc = fs.readFileSync(file('index.js'), 'utf8');
+  const attack = indexSrc.match(/const ATTACK_NAME = \{([\s\S]*?)\n    \};/)[1];
+  const rosters = Object.values(sandbox.SpaceMissions).flatMap(m => Object.values(m.roster).map(r => r.label)).filter(l => NAME.test(l));
+  check('story: nobody human names the elves before the reveal (lines, speaker labels, objectives, hints, attack and roster names)', !early.length && !labels.length && !texts.length && !NAME.test(attack.replace(/\/\/.*$/gm, '').replace(/'jungle-dark-elf'/g, '')) && !rosters.length, JSON.stringify({ early, labels, texts, rosters }));
+  const pr = STORY.SPEAKERS.priestess;
+  check('story: the Priestess is her title until the Commander names her people; the name comes with the archive reveal', pr.label === 'Priestess' && /Dark Elf/.test(pr.namedLabel) && pr.namedAfter === 'uplink-lying' && STORY.STAGES.desert.steps.some(st => (st.cues || []).some(c => c.lines.includes('uplink-lying'))), JSON.stringify(pr));
+  // The reveal order holds: FLYZRDS, the host, then the human record beside the elven one.
+  const arch = STORY.SCENES.archive.frames.flatMap(f => f.lines);
+  check('story: the archive reveals in order (architect, host, human record)', arch.indexOf('archive-architect') < arch.indexOf('archive-operator') && arch.indexOf('archive-operator') < arch.indexOf('archive-program'), arch.join());
+  // Every step's reveal names a real film and scene; its scene holds the boarding order as an essential line.
+  const reveals = Object.values(STORY.STAGES).flatMap(st => st.steps.filter(x => x.reveal).map(x => x.reveal));
+  check('story: each step reveal names a real film (its file shipped) and a still scene whose essential lines carry the instruction', reveals.length === 1 && reveals.every(r => STORY.FILMS[r.film] && fs.existsSync(file(STORY.FILMS[r.film].src)) && STORY.SCENES[r.scene] && STORY.SCENES[r.scene].frames.every(f => fs.existsSync(file(f.art))) && STORY.SCENES[r.scene].essential.length >= 2), JSON.stringify(reveals));
+  // Every line any stage, scene or staging names exists, and every line is used somewhere.
+  const used = new Set();
+  for (const st of Object.values(STORY.STAGES)) {
+    (st.start?.lines || []).forEach(id => used.add(id));
+    for (const x of st.steps) { [...(x.done?.lines || []), ...(x.progress?.lines || []), ...(x.cues || []).flatMap(c => c.lines), ...(x.reveal?.after || [])].forEach(id => used.add(id)); }
+    for (const t of st.triggers) [...t.lines, ...(t.then || []), ...(t.stagedLines || [])].forEach(id => used.add(id));
+    for (const i of Object.values(st.interactions || {})) i.lines.forEach(id => used.add(id));
+  }
+  for (const sc of Object.values(STORY.SCENES)) sc.frames.flatMap(f => f.lines).forEach(id => used.add(id));
+  for (const sg of Object.values(STORY.STAGED)) sg.beats.forEach(b => { if (b.line) used.add(b.line); (b.lines || []).forEach(id => used.add(id)); });
+  const missing = [...used].filter(id => !STORY.LINES[id]), unused = Object.keys(STORY.LINES).filter(id => !used.has(id));
+  check('story: every line named exists, and every line is used', !missing.length && !unused.length, JSON.stringify({ missing, unused }));
+}
 const LAYOUT = sandbox.SpaceStation;
 
 // ------------------------------------------------------------------ audio data
@@ -356,7 +394,9 @@ const quotaIds = new Set();
       if (room.enemies && !room.enemies.every(id => mission.roster[id])) badSets.push(`${room.id}: enemies`);
       for (const [i, set] of (room.encounters || []).entries()) {
         if (!Object.keys(set.roster).every(id => mission.roster[id] && (!room.enemies || room.enemies.includes(id)))) badSets.push(`${room.id}#${i}: roster`);
-        if (set.after && !data.triggers.some(t => t.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        // `after`: a trigger or a step's reveal (both one-shots in story.fired); `firstDelay` at most 6 s.
+        if (set.after && !data.triggers.some(t => t.id === set.after) && !data.steps.some(st => st.reveal?.id === set.after)) badSets.push(`${room.id}#${i}: after`);
+        if (set.firstDelay != null && !(set.firstDelay >= 0 && set.firstDelay <= 6000)) badSets.push(`${room.id}#${i}: firstDelay`);
         if (!set.steps.every(id => data.steps.some(st => st.id === id))) badSets.push(`${room.id}#${i}: steps`);
       }
     }

@@ -49,7 +49,9 @@
     alienHurt: ['alien-hurt.mp3', 2.33],
     robotMove: ['robot-move.mp3', 1.9],
     // Muffled and reused as the station scuttle's distant blasts (story cues).
-    grenadeExplosion: ['grenade-explosion.mp3', 1.4]
+    grenadeExplosion: ['grenade-explosion.mp3', 1.4],
+    // The ranger patrol's horn, far off (story cue war-horn).
+    warHorn: ['war-horn.mp3', 1]
   };
   // Grenade blasts get their own small cap so a chain never floods the mix.
   // Attack tells have their own group, so attacks and defeats filling the

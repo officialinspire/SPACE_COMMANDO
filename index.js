@@ -244,7 +244,8 @@
     // Every anchor of the finished steps must be done.
     const needed = data.steps.slice(0, step).flatMap(s => s.anchors || []);
     if (!needed.every(id => done.includes(id))) return null;
-    const fired = list(raw.fired, data.triggers.map(t => t.id));
+    // Fired one-shots: the triggers, and the steps' reveals (played once).
+    const fired = list(raw.fired, [...data.triggers.map(t => t.id), ...data.steps.filter(st => st.reveal).map(st => st.reveal.id)]);
     if (mark && !fired.includes(mark.id)) return null;
     const elapsed = Number.isFinite(raw.elapsed) && raw.elapsed >= 0 ? Math.min(raw.elapsed, 3.6e7) : 0;
     // An authored checkpoint names its layout (mission@version); older
@@ -2741,8 +2742,17 @@
     // A portrait's frame keeps its size whether the art loads or not; a
     // missing or failed portrait shows the speaker's initials instead.
     const monogram = label => label.split('·')[0].split(/\s+/).filter(w => /^[A-Za-z]/.test(w)).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+    // A speaker as shown right now: a name withheld until its line has been
+    // heard (`namedAfter`; the Priestess's people), or once the campaign is through.
+    function namedNow(lineId) {
+      return Boolean(story?.heard.has(lineId) || (story?.caption?.line.id === lineId) || campaign.cleared.includes('desert'));
+    }
+    function speakerOf(id) {
+      const sp = STORY.SPEAKERS[id];
+      return sp?.namedLabel && namedNow(sp.namedAfter) ? { ...sp, label: sp.namedLabel } : sp;
+    }
     function fillCaption(box, line) {
-      const speaker = STORY.SPEAKERS[line.speaker] || { label: '' };
+      const speaker = speakerOf(line.speaker) || { label: '' };
       const portrait = box.querySelector('.caption-portrait');
       const frame = box.querySelector('.comms-frame');
       const channel = lineChannel(line);
@@ -2914,7 +2924,7 @@
       void captionBox.offsetWidth;
       captionBox.classList.add('enter');
       captionBox.hidden = false;
-      const label = STORY.SPEAKERS[line.speaker]?.label;
+      const label = speakerOf(line.speaker)?.label;
       announce(label ? `${label}: ${line.text}` : line.text);
     }
 
@@ -2961,6 +2971,8 @@
     // as radio over play, the same as a skipped scene.
     function openStageOpening(seen = false) {
       const start = story?.data.start;
+      // A spoken opening (radio over play, no scene) plays on every entry: it is the objective.
+      if (start?.lines) say(start.lines, true);
       if (!start?.scene) return;
       if (!seen) { openScene(start.scene); return; }
       say(STORY.SCENES[start.scene]?.essential || [], true);
@@ -2970,6 +2982,7 @@
     // a checkpoint retry.
     function beginStep() {
       const step = story.data.steps[story.step];
+      story.revealWait = 0;
       story.timer = step?.timer ? step.timer * 1000 : null;
       story.hold = 0;
       story.cues = new Set();
@@ -3022,7 +3035,8 @@
     }
 
     function storyExitOpen() {
-      return !story || (story.data.steps[story.step]?.type === 'reach' && !roomSecured(layout.exit?.clearOf));
+      const step = story?.data.steps[story.step];
+      return !story || (step?.type === 'reach' && !roomSecured(layout.exit?.clearOf) && !(step.reveal && !story.fired.has(step.reveal.id)));
     }
 
     function anchorInRange(a) {
@@ -3098,7 +3112,8 @@
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
           // A walk-and-talk staging tied to this beat (once: the trigger is spent).
-          if (trigger.stage) startAmbient(trigger.stage);
+          // Its `stagedLines` wait for the staging's `speak` beat; with no staging, they play now.
+          if (trigger.stage && !startAmbient(trigger.stage) && trigger.stagedLines) say(trigger.stagedLines);
           // A checkpoint mark: saved at a mission anchor on the way between
           // objectives, unless a later checkpoint already stands.
           if (trigger.checkpoint && layout.anchors?.[trigger.checkpoint] && !(sessionEntry?.checkpoint?.step > story.step)) saveCheckpoint(trigger.checkpoint);
@@ -3154,7 +3169,36 @@
           return;
         }
       }
+      // A step's reveal (a film, then its still scene): once, when the fight
+      // around the player has settled (no hostile in view, no hit for 1.5 s),
+      // or after `maxWaitMs` regardless. The film never cuts into combat or a timer.
+      if (step?.reveal && !story.fired.has(step.reveal.id) && gameState === 'play' && story.timer === null) {
+        story.revealWait = (story.revealWait || 0) + dt;
+        const calm = !enemies.some(e => e.health > 0 && !e.defeated && inCameraView(e, 0)) && elapsedTime - (lastHit?.at ?? -Infinity) > 1500;
+        if ((calm && story.revealWait > 400) || story.revealWait >= (step.reveal.maxWaitMs ?? 9000)) { playReveal(step.reveal); return; }
+      }
       if (gameState === 'play') updateCaptions(dt);
+    }
+
+    // The reveal: its film through the stage-film runner (fades, Skip, the
+    // stall and block fallbacks), then its still scene, which holds the
+    // film's last frame and carries the lines. A film that is skipped,
+    // blocked, stalls or is missing leads to the same scene; a skipped scene
+    // replays its essential lines as radio. Either way `after` plays once
+    // and the checkpoint is saved past it, so a retry never replays it.
+    const revealLog = [];
+    function playReveal(r) {
+      story.fired.add(r.id);
+      revealLog.push({ id: r.id, t: Math.round(elapsedTime) });
+      const after = () => {
+        if (!story) return;
+        say(r.after || []);
+        const cp = sessionEntry?.checkpoint;
+        if (cp && cp.step === story.step) saveCheckpoint(cp.at);
+      };
+      const toScene = () => { if (story && STORY.SCENES[r.scene]) openScene(r.scene, after); else after(); };
+      if (r.film && STORY.FILMS?.[r.film]?.src) openFilm(r.film, toScene);
+      else toScene();
     }
 
     function interact(id) {
@@ -3447,7 +3491,7 @@
           return false;
         }
         case 'turn': {
-          const p = st.marks[beat.face];
+          const p = beat.face === 'player' ? { x: player.x } : st.marks[beat.face];
           actor.facing = beat.face === 'left' ? -1 : beat.face === 'right' ? 1 : (p && Math.sign(p.x - actor.x)) || actor.facing;
           return true;
         }
@@ -3466,6 +3510,16 @@
           return done;
         }
         case 'wait': return st.t >= beat.ms;
+        // A story sound, once. With `clear`, it waits (at most that many ms)
+        // until no line is on screen or waiting, so it never covers dialogue;
+        // still busy then, it stays silent.
+        case 'speak': say(beat.lines || []); return true;
+        case 'sfx': {
+          const busy = Boolean(story?.caption || story?.queue.length);
+          if (beat.clear && busy && st.t < beat.clear) return false;
+          if (!busy || !beat.clear) storySfx([beat.id]);
+          return true;
+        }
         // Walk-and-talk: hold until that line is in the comms panel (or has
         // played); after `ms` carry on regardless, so a staging never stalls.
         case 'cue': return story?.caption?.line.id === beat.line || Boolean(story?.heard.has(beat.line)) || st.t >= (beat.ms ?? 8000);
@@ -4290,6 +4344,8 @@
 
     // Clear everything a stage attempt touches; startStage applies the loadout.
     function resetRunState() {
+      // A film still up (a mid-stage reveal) never outlives its attempt.
+      if (film) { film = null; filmVideo.pause(); filmVideo.removeAttribute('src'); filmVideo.load(); filmLayer.hidden = true; filmCaption.hidden = true; }
       elapsedTime = 0;
       fallenSprites = [];
       lastLanding = -Infinity;
@@ -4756,7 +4812,8 @@
         // appearance waits for their confrontation).
         if (set.after && !story.fired.has(set.after)) return;
         const key = `${room.id}#${i}`;
-        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0 };
+        // `firstDelay`: ms before the first arrival (default 900), so an opening line lands before the fight.
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: set.firstDelay ?? 900, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0 };
         // A quota gate that has opened (met or released) sends nobody more.
         if (set.quota && gateProgress(room.id, stepId)?.open) return;
         st.next -= dt * rate;
@@ -5650,12 +5707,14 @@
       'cybercity-police': { special: 'CyberCity police breach pulse' },
       'cybercity-thug': { special: 'CyberCity thug shock dash' },
       'jungle-dinosaur': { special: 'Jungle dinosaur pounce' },
-      'jungle-dark-elf': { special: 'Dark elf violet lance' }
+      // A ranger, until the Fleet Commander names her people (see SPEAKERS.priestess).
+      'jungle-dark-elf': { special: 'Ranger violet lance' }
     };
+    const NAMED_ATTACK = { 'jungle-dark-elf': { special: 'Dark elf violet lance' } };
     // A damage source: its name and the world x it came from (null: unknown,
     // and the indicator shows the neutral cue).
     function attackSource(type, kind, x = null) {
-      const names = ATTACK_NAME[type] || {};
+      const names = (NAMED_ATTACK[type] && namedNow(STORY.SPEAKERS.priestess?.namedAfter) ? NAMED_ATTACK[type] : ATTACK_NAME[type]) || {};
       return { label: names[kind] || Object.values(names)[0] || 'an unknown attack', type, kind, x };
     }
     // The last hit taken and the one that ended the run (cleared on stage entry and retry).

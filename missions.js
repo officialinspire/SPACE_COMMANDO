@@ -243,7 +243,7 @@
     world: { width: 6600 },
     roster: {
       dinosaur: { base: 'jungle-dinosaur', label: 'Dinosaurs' },
-      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' }
+      ranger: { base: 'jungle-dark-elf', label: 'Rangers' }
     },
     start: { x: 150, y: L0 },
     // The hauler's ramp holds until the gantry's last wave is down (with the room locks' safety timeout).
@@ -267,7 +267,9 @@
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
-          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+          // `firstDelay`: the first dinosaur waits 6 s, so the crash and the Commander's orders land first
+          // (the fight still starts before anyone can cross the basin, so its gate holds).
+          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], firstDelay: 6000, budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
         ]
       },
       {
@@ -346,7 +348,8 @@
         ladders: [[6040, L1, L0], [6300, L2, L1]],
         supplies: [['health', 6100, L0, 15]],
         encounters: [
-          { quota: { id: 'jungle/freight-gantry', kills: 13 }, steps: ['hauler'], budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
+          // Not before the hauler is seen and the boarding order given.
+          { quota: { id: 'jungle/freight-gantry', kills: 13 }, steps: ['hauler'], after: 'hauler-reveal', budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
         ]
       }
     ],
@@ -402,7 +405,7 @@
         zones: { scan: [280, 0, 620, L0] },
         foreground: [[560, 300, 70, 34, 'neon-fixture']],
         encounters: [
-          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], firstDelay: 4000, budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
         ]
       },
       {
@@ -508,7 +511,7 @@
     version: 1,
     world: { width: 7000 },
     roster: {
-      ranger: { base: 'jungle-dark-elf', label: 'Dark Elf rangers' },
+      ranger: { base: 'jungle-dark-elf', label: 'Rangers' },
       guardian: { base: 'robot', label: 'Archive Sentries' }
     },
     start: { x: 150, y: L0 },

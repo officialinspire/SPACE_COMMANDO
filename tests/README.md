@@ -616,6 +616,66 @@ No emergency lock releases occurred after the change.
 - It fails a run whose title, Star Map or results screen scrolls or leaves the viewport.
 - New flags: `--short` (568×320) and `--sound=off` (Music and Sound effects Off).
 
+## Story: the hauler reveal, mission handoffs and the naming
+
+**New footage and sound**
+
+- **The hauler reveal:**
+  - **Source:** `Giant_ship_emerging_from_clouds_e0bc7c5c.mp4`, remuxed as `assets/cinematics/jungle-hauler.mp4` (4 s, 720p, engine rumble and no speech). It plays through the stage-film runner: same fades, Skip, caption layout and the stall and block fallbacks.
+  - **When:** in the Jungle, after the upload defense. It is the `hauler` step's `reveal`, and plays once the fight settles: no hostile in view and no hit for 1.5 s, or at 9 s regardless. It never cuts into combat or a timer.
+  - **The still:** the clip's last frame (`assets/story/hauler.webp`) holds as the still scene `hauler-arrival`. The Fleet Commander says who sent the ship (CyberCity, answering the distress call to strip the relay) and gives the way off (the cargo bay at the freight gantry).
+  - **If the film doesn't play:** if it's skipped, blocked, stalls or is missing, the still plays on its own. If the still is skipped, its essential lines replay on the radio.
+  - **Exactly once:** the gantry fight and the exit wait for the reveal. It's marked fired and the checkpoint is saved past it, so a retry never replays it.
+- **The war horn:** trimmed to 5 s, faded and mono as `assets/audio/field-sfx/war-horn.mp3`. It's low, dense and masks speech, so it plays only in the `canopy-watcher` staging, as the ranger withdraws, and only once no line is on screen or waiting.
+
+**What each mission now establishes**
+
+| Mission | At the handoffs |
+| --- | --- |
+| Station | Docking: the station went dark six days ago, and the analyst kept transmitting; recover her and her drive. The Squad Leader takes point at the collar door, signals the halt, then holds the bulkhead. Packet Six and the recording are as before. At the remains: a pause, the pocket, "Standard issue", then the order to scuttle the station ("nothing else leaves") and get to the shuttle. After arming, the Squad Leader names the way home (the service gate). |
+| Jungle | The crash, then the Commander's orders (power the colony relay, send the distress call); the first dinosaur waits 6 s. A ranger is seen on the far canopy catwalk; it looks and withdraws, then the horn. At the relay perimeter the Priestess demands the drive as her rangers attack (that fight starts as before: a 3 s hold there let rangers trap the player mid-room on Hard). During the upload, something answers; then the hauler reveal. |
+| CyberCity | Off the hauler: the freight district, the courier in the impound, and why it matters (the ride out, and the only transmitter for the drive). At launch: the drive's coordinates point to an archive on a desert world. |
+| Ruins | Lance scorch on the steps ("Same burn as the jungle"), which the Commander recognises. At the hub: why the two terminals (they feed the threshold), and that either can come first. The reveal order is unchanged: architect, host, human record. Then copy the record to the drive and extract with it. |
+
+**The naming**
+
+- **Before the archive:** nobody on the human side says elf, elves or elven. The Commando describes what they see ("pointy-eared friends") and asks. The Priestess's label is only her title ("Priestess"), and her rangers' attack is "Ranger violet lance".
+- **The archive's record** first files the human record "beside the elven record".
+- **During the uplink**, the Fleet Commander says "Dark elves lie to buy time". The Commando catches it ("You had a name for them all along"), and the Commander only says "Hold the uplink". From then on, the label is "Dark Elf Priestess" and the attack is "Dark elf violet lance". It's also named after the campaign is through.
+- **Node check:** no early line, label, objective, hint, attack or roster name uses the names. Every line named exists and every line is used.
+
+**Staged NPCs (presentation only: no AI, collision, drops or credit)**
+
+- **Squad Leader:**
+  - `collar-point`: steps out past the cargo crate, takes point, signals the halt on his line, goes through;
+  - `breach-handoff`, as before: braced, waves the Commando on, holds the bulkhead.
+- **A generic ranger:**
+  - `canopy-watcher`: across the gap, never in the line of fire. The Commando's line plays as it's seen (a new `speak` beat), then it withdraws.
+  - `elf-patrol` on the perimeter, as before.
+- **The Priestess** has no full-body sprite, so she stays in portrait dialogue.
+- **Missing sheets:** the staging doesn't appear and its lines stay radio calls (`stagedLines`).
+
+**Smoke group `narrative`**
+
+- **The reveal:**
+  - held under fire, then played at the 9 s cap;
+  - Skip pressed three times;
+  - the still's three lines (who, the reaction, the boarding order);
+  - back in play with input live and the camera on the player;
+  - the elf question follows on the radio;
+  - the exit opens and the checkpoint is saved past it;
+  - a retry doesn't replay it.
+- **Missing and stalled footage:** the still plays in its place, and when skipped, the boarding order comes exactly once.
+- **The openings:** the Jungle orders come before the first dinosaur, and the CyberCity brief plays.
+- **The stagings:** the Squad Leader at point and the canopy ranger with the horn, both with input live.
+- **Missing NPC art.**
+- **The naming,** before and after.
+- **The reveal's still** within the viewport at 390×844 and 568×320.
+
+**Not verified here**
+
+- Headless Chromium in this environment has no H.264 decoder, so the footage itself fails to decode in tests. Every film path runs, but the playing frames were checked by hand from the source (frame sheet and spectrogram), not in a browser.
+
 ## Audio auditions
 
 - **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.
