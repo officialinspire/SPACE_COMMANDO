@@ -2562,7 +2562,7 @@
       const data = STORY.SCENES[id];
       if (!data) return [];
       const staged = data.staged ? (STORY.STAGED?.[data.staged]?.beats || []).filter(b => b.do === 'say').map(b => b.line) : [];
-      return [...new Set([...data.frames.flatMap(f => f.lines), ...staged])];
+      return [...new Set([...data.frames.flatMap(f => f.lines), ...staged, ...(data.next ? sceneLines(data.next) : [])])];
     }
 
     function lineFor(id) {
@@ -2728,6 +2728,7 @@
       const data = playMode === 'campaign' && storyPlan ? STORY.STAGES[STAGES[stageIndex].id] : null;
       closeCaption();
       clearStatus();
+      ambient = [];
       hudCache.clear();
       if (!data) {
         story = null;
@@ -2877,6 +2878,8 @@
           story.fired.add(trigger.id);
           say(trigger.lines, Boolean(trigger.duck), Boolean(trigger.urgent), staleX);
           if (trigger.then) say(trigger.then, Boolean(trigger.duck), false, staleX);
+          // A walk-and-talk staging tied to this beat (once: the trigger is spent).
+          if (trigger.stage) startAmbient(trigger.stage);
           // A checkpoint mark: saved at a mission anchor on the way between
           // objectives, unless a later checkpoint already stands.
           if (trigger.checkpoint && layout.anchors?.[trigger.checkpoint] && !(sessionEntry?.checkpoint?.step > story.step)) saveCheckpoint(trigger.checkpoint);
@@ -3075,16 +3078,20 @@
 
     // Still-image scenes pause the simulation. Next advances, Skip (or
     // Escape) closes and replays the scene's essential lines as captions.
-    function openScene(id, onDone = null) {
+    function openScene(id, onDone = null, returnFocus = document.activeElement, from = null) {
       const data = STORY.SCENES[id];
-      musicEntry.scene++;
+      // A staged lead-in with no stills and no staging available goes
+      // straight to the scene it leads into.
+      if (data.staged && !data.frames.length && data.next && !stageReady(data.staged)) { stageLog.push({ id, fallback: 'skipped to ' + data.next }); return openScene(data.next, onDone, returnFocus, from); }
+      // A chained scene with the same cue keeps the music running.
+      if (!from || STORY.SCENES[from]?.music !== data.music) musicEntry.scene++;
       resetGameplayInput();
       const beats = data.frames.flatMap((frame, f) => frame.lines.map(line => ({ frame: f, line })));
       const fromPlay = gameState === 'play';
       // A staged scene plays in the engine when its art and every mark are
       // there; otherwise its still frames play, as for any scene.
       const stage = data.staged ? stagePlan(data.staged) : null;
-      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement, stage, fallback: Boolean(data.staged && !stage) };
+      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus, stage, fallback: Boolean(data.staged && !stage) };
       gameState = 'scene';
       sceneTitle.textContent = data.title;
       reclaim(sceneLayer);
@@ -3126,18 +3133,32 @@
         if (!a) return null;
         x = a.x + (spec.dx || 0); y = a.y;
       } else if (spec.room) {
-        x = spec.room === 'right' ? room.x1 - 32 - (spec.dx || 0) : room.x0 + (spec.dx || 0); y = room.floor;
+        x = spec.room === 'right' ? room.x1 - 32 - (spec.dx || 0) : room.x0 + (spec.dx || 0); y = spec.floor ?? room.floor;
       } else return null;
       // Room-local and standable: inside the room, on a walkable floor there.
       if (roomAt(x + 16, y)?.id !== room.id) return null;
       if (!layout.regions.some(r => Math.abs(r.y - y) < 1 && x >= r.x0 - 0.5 && x + 32 <= r.x1 + 0.5)) return null;
       return { x, y };
     }
+    // Art for an actor: the Commando's atlas, or a faction's expansion sheet.
+    const actorArt = sprite => sprite === 'player' ? Boolean(atlases.player && clipFrame('player', 'idle') && clipFrame('player', 'crouch')) : Boolean(expansionArt[sprite]);
+    // Nothing solid (a wall, a crate, a bulkhead) across a walk at body height.
+    function stagePathClear(x0, x1, feet) {
+      const lo = Math.min(x0, x1), hi = Math.max(x0, x1) + 32;
+      return !obstacles.some(ob => ob.x < hi && ob.x + ob.width > lo && ob.y < feet - 2 && ob.y + ob.height > feet - 40);
+    }
+    // Would this staging play right now? (Planned without side effects.)
+    function stageReady(id) {
+      const before = stageLog.length;
+      const plan = stagePlan(id);
+      stageLog.length = before;
+      return Boolean(plan);
+    }
     function stagePlan(id) {
       const def = STORY.STAGED?.[id];
       const fail = why => { stageLog.push({ id, fallback: why }); return null; };
       if (!def) return fail('no staging');
-      if (!atlases.player || !clipFrame('player', 'idle') || !clipFrame('player', 'crouch')) return fail('actor art');
+      for (const a of Object.values(def.actors)) if (!actorArt(a.sprite)) return fail('actor art');
       const marks = {};
       for (const [name, spec] of Object.entries(def.marks)) {
         marks[name] = stageMark(def, spec);
@@ -3148,8 +3169,19 @@
       const inRoom = roomAt(here.x + 16, here.y)?.id === def.room && layout.regions.some(r => Math.abs(r.y - here.y) < 1 && here.x >= r.x0 - 0.5 && here.x + 32 <= r.x1 + 0.5);
       marks.player = inRoom ? here : null;
       const actors = Object.fromEntries(Object.entries(def.actors).map(([name, a]) => [name, { ...a, x: 0, y: 0, facing: player.facing || 1, pose: 'idle', visible: false, t: 0 }]));
+      // Every walk is checked before anything plays: on one floor, and
+      // clear of walls (so no actor walks into one).
+      const at = {};
+      for (const b of def.beats) {
+        if (b.do === 'reveal') at[b.actor] = marks[b.at] || marks[b.or];
+        if ((b.do === 'move' || b.do === 'exit') && at[b.actor]) {
+          const to = marks[b.to];
+          if (Math.abs(to.y - at[b.actor].y) > 1 || !stagePathClear(at[b.actor].x, to.x, to.y)) return fail('path ' + b.actor + ' to ' + b.to);
+          at[b.actor] = to;
+        }
+      }
       stageLog.push({ id, staged: true });
-      return { id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set(), marker: null, cam: null };
+      return { id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set(), marker: null, cam: null, openRoom: roomAt(player.x + 16, player.y + player.height)?.id || null };
     }
     const stagePoint = (st, ref) => st.actors[ref] ? { x: st.actors[ref].x, y: st.actors[ref].y } : st.marks[ref];
     // One beat. Returns true once it is finished.
@@ -3162,7 +3194,15 @@
           Object.assign(actor, { x: at.x, y: at.y, visible: true, pose: 'idle' });
           return true;
         }
-        case 'frame': { const p = stagePoint(st, beat.on); st.cam = { x: p.x + 16, y: p.y }; return true; }
+        case 'frame': {
+          const p = stagePoint(st, beat.on);
+          st.cam = { x: p.x + 16, y: p.y };
+          // Where the camera can't lift a floor clear of the caption (the
+          // world's lowest deck), the caption moves to the top instead.
+          const ty = clamp(p.y - viewHeight * 0.6, 0, maxViewY);
+          sceneLayer.classList.toggle('caption-top', (p.y - ty) / viewHeight > 0.68);
+          return true;
+        }
         case 'move': {
           const to = st.marks[beat.to];
           const dx = to.x - actor.x;
@@ -3179,6 +3219,19 @@
           return true;
         }
         case 'pose': actor.pose = beat.pose; return !beat.hold || st.t >= beat.hold;
+        case 'hide': actor.visible = false; return true;
+        case 'await': {
+          const m = st.marks[beat.mark];
+          if (m.x + 32 > camera.x + 16 && m.x < camera.x + viewWidth - 16) return true;
+          if (st.t >= beat.ms) { st.abort = true; return true; }
+          return false;
+        }
+        case 'exit': {
+          st.t -= ms;
+          const done = stageBeat(st, { ...beat, do: 'move' }, ms);
+          if (done) actor.visible = false;
+          return done;
+        }
         case 'wait': return st.t >= beat.ms;
         case 'say': {
           const index = st.i;
@@ -3237,19 +3290,38 @@
       camera.x += (tx - camera.x) * k;
       camera.y += (ty - camera.y) * k;
     }
+    // One presentation actor: the Commando with the player's clips (idle,
+    // walk, crouch, hands at work), a faction actor with its sheet (idle,
+    // walk, its windup as a gesture).
+    function drawActor(a) {
+      const now = performance.now();
+      if (a.sprite === 'player') {
+        const key = player.weapon;
+        const get = (name, loop) => clipFrame('player', name, now, loop);
+        const frame = a.pose === 'crouch' ? get('crouch', true) : a.pose === 'run' ? ((key === 'rifle' && get('rifleRun', true)) || get('run', true))
+          : a.pose === 'work' ? (get(key + 'Reload', true) || get('idle', true)) : (get(key + 'Fire') || get('idle', true));
+        if (!drawSprite('player', frame, a.x + 16, a.y, a.facing, ACTOR_SCALE, 0)) { ctx.fillStyle = '#0077ff'; ctx.fillRect(a.x, a.y - 32, 32, 32); }
+        return;
+      }
+      const art = expansionArt[a.sprite];
+      if (!art) return;
+      const cycle = (frames, loop = true) => { const total = frames.reduce((n, f) => n + f.ms, 0); let t = loop ? now % total : now; for (const f of frames) { if (t < f.ms) return f; t -= f.ms; } return frames.at(-1); };
+      const frame = a.pose === 'run' ? cycle(art.clips.walk) : a.pose === 'gesture' ? cycle(art.clips.special.slice(0, art.trigger)) : art.clips.idle[0];
+      const body = EXPANSION[a.sprite]?.body || [32, 32];
+      drawExpansionFrame(a.sprite, frame, a.x + body[0] / 2, a.y, a.facing);
+    }
+    // A small chevron over a present speaker (the Commando here).
+    function drawSpeakerChevron(x, y) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#f4c37b';
+      ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 4, y - 5); ctx.lineTo(x, y); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
     function drawStageActors() {
       const st = scene?.stage;
       if (!st) return;
-      const key = player.weapon;
-      for (const a of Object.values(st.actors)) {
-        if (!a.visible) continue;
-        const get = (name, loop) => clipFrame('player', name, performance.now(), loop);
-        const frame = a.pose === 'crouch' ? get('crouch', true) : a.pose === 'run' ? ((key === 'rifle' && get('rifleRun', true)) || get('run', true)) : (get(key + 'Fire') || get('idle', true));
-        if (!drawSprite('player', frame, a.x + 16, a.y, a.facing, ACTOR_SCALE, 0)) {
-          ctx.fillStyle = '#0077ff';
-          ctx.fillRect(a.x, a.y - 32, 32, 32);
-        }
-      }
+      for (const a of Object.values(st.actors)) if (a.visible) drawActor(a);
       // A restrained speaker marker: a small chevron over the speaking actor,
       // or a REC tag over the source of a recording.
       const m = st.marker;
@@ -3257,6 +3329,7 @@
       const p = m.actor ? st.actors[m.actor] : st.marks[m.mark];
       if (!p || (m.actor && !p.visible)) return;
       const x = p.x + 16, y = p.y - (m.actor ? 58 : 30);
+      if (!m.recording) { drawSpeakerChevron(x, y); return; }
       ctx.save();
       ctx.globalAlpha = 0.9;
       if (m.recording) {
@@ -3268,11 +3341,51 @@
         ctx.fillStyle = '#7fe0c5';
         ctx.beginPath(); ctx.arc(x - w / 2 + 5, y - 3, 2, 0, Math.PI * 2); ctx.fill();
         ctx.fillText('REC', x + 3, y);
-      } else {
-        ctx.fillStyle = '#f4c37b';
-        ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 4, y - 5); ctx.lineTo(x, y); ctx.closePath(); ctx.fill();
       }
       ctx.restore();
+    }
+
+    // ---- Walk-and-talk stagings (STAGED entries with `ambient`): started
+    // by a story trigger's `stage`, once (fired triggers are saved with a
+    // checkpoint, so a reload never replays one). They run in simulation
+    // time alongside play: no camera, no pause, no input change; the lines
+    // are the trigger's own, in the comms panel as ever. Their actors are
+    // drawn only: no AI, collision, drops or credit.
+    let ambient = [];
+    function startAmbient(id) {
+      const def = STORY.STAGED?.[id];
+      if (!def?.ambient || !story) return false;
+      const marks = {};
+      for (const [name, spec] of Object.entries(def.marks)) { marks[name] = stageMark(def, spec); if (!marks[name]) { stageLog.push({ id, fallback: 'mark ' + name }); return false; } }
+      for (const a of Object.values(def.actors)) if (!actorArt(a.sprite)) { stageLog.push({ id, fallback: 'actor art' }); return false; }
+      const at = {};
+      for (const b of def.beats) {
+        if (b.do === 'reveal') at[b.actor] = marks[b.at];
+        if ((b.do === 'move' || b.do === 'exit') && at[b.actor]) {
+          if (Math.abs(marks[b.to].y - at[b.actor].y) > 1 || !stagePathClear(at[b.actor].x, marks[b.to].x, marks[b.to].y)) { stageLog.push({ id, fallback: 'path ' + b.actor }); return false; }
+          at[b.actor] = marks[b.to];
+        }
+      }
+      const actors = Object.fromEntries(Object.entries(def.actors).map(([name, a]) => [name, { ...a, x: 0, y: 0, facing: -1, pose: 'idle', visible: false }]));
+      ambient.push({ id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set() });
+      stageLog.push({ id, ambient: true });
+      return true;
+    }
+    function updateAmbient(dt) {
+      for (const st of [...ambient]) {
+        let budget = dt;
+        for (let guard = 0; guard < 32; guard++) {
+          const b = st.def.beats[st.i];
+          if (!b) { ambient.splice(ambient.indexOf(st), 1); stageLog.push({ id: st.id, ended: true }); break; }
+          if (b.do === 'say' || b.do === 'frame') { st.i++; continue; }
+          if (!stageBeat(st, b, budget)) break;
+          if (st.abort) { ambient.splice(ambient.indexOf(st), 1); stageLog.push({ id: st.id, ended: true, unseen: true }); break; }
+          st.i++; st.t = 0; budget = 0;
+        }
+      }
+    }
+    function drawAmbientActors() {
+      for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible) drawActor(a);
     }
 
     // Missing story art falls back to an existing environment image.
@@ -3316,7 +3429,7 @@
       scene = null;
       // Back to play: the scene fades fast over the live game.
       if (instant) { reclaim(sceneLayer, false); sceneLayer.hidden = true; } else fadeAway(sceneLayer, VEIL_MS.fast);
-      if (closed?.stage) sceneLayer.classList.remove('staged');
+      if (closed?.stage) sceneLayer.classList.remove('staged', 'caption-top');
       gameContainer.inert = false;
       menuLayer.inert = false;
       return closed;
@@ -3332,7 +3445,8 @@
       // A staged scene hands back where its actor stands (a checked,
       // room-local floor spot), with the camera back on the player.
       if (closed.stage) {
-        const a = Object.values(closed.stage.actors).find(x => x.visible);
+        // (Only within the room the player was already in: never across a gate.)
+        const a = Object.values(closed.stage.actors).find(x => x.sprite === 'player' && x.visible && roomAt(x.x + 16, x.y)?.id === closed.stage.openRoom);
         if (a) { player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.facing = a.facing; player.isDucking = false; }
         snapCamera();
         camera.y = cameraTargetY();
@@ -3349,6 +3463,9 @@
         say((closed.data.essential || []).filter(id => !closed.stage?.said.has(id)), true);
         story.queue.push(...queued);
       }
+      // A scene with `next` hands over to that scene (the reveal or launch
+      // stills after a staged lead-in); the last one runs the callback.
+      if (closed.data.next && STORY.SCENES[closed.data.next]) { openScene(closed.data.next, closed.onDone, closed.returnFocus, closed.id); return; }
       const back = closed.returnFocus;
       if (back?.isConnected && back !== document.body && !sceneLayer.contains(back)) back.focus({ preventScroll: true });
       else if (sceneLayer.contains(document.activeElement)) document.activeElement.blur();
@@ -5745,6 +5862,7 @@
         }
       }
       updateStatus(dt);
+      if (ambient.length) updateAmbient(dt);
       if (story) {
         updateStory(dt, interactTap);
         if (gameState !== 'play') return;
@@ -7032,6 +7150,7 @@
       // Draw player (a staged scene's actor stands in for it).
       const ppx = player.x;
       const { frame, kick } = playerSprite();
+      if (ambient.length) drawAmbientActors();
       if (scene?.stage) drawStageActors();
       else if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {
         const frames = !player.onGround ? LEGACY.playerJump
@@ -7042,6 +7161,9 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
+      // In play, a line the Commando speaks is marked over the player (a
+      // present speaker); remote speakers stay in the comms panel only.
+      if (gameState === 'play' && story?.caption && story.caption.line.speaker === 'commando' && !captionBox.hidden) drawSpeakerChevron(ppx + player.width / 2, player.y - 6);
       if (layout.authored) drawForeground(view);
       ctx.restore();
 

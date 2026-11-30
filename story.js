@@ -181,6 +181,31 @@
         { art: 'assets/station/distant.webp', fallback: 'assets/ui/orbital-breach.webp', lines: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-how', 'analyst-standard'] }
       ],
       essential: ['analyst-found', 'analyst-log', 'analyst-pocket']
+    },
+    // Jungle: the Commando brings the relay up by hand before the upload defense.
+    'relay-boot': {
+      title: 'Relay chamber',
+      staged: 'relay-boot',
+      frames: [{ art: 'assets/environments/jungle-planet/background.webp', fallback: 'assets/station/distant.webp', lines: ['relay-up'] }],
+      essential: ['relay-up']
+    },
+    // CyberCity: boarding the courier at the berth, then the launch stills.
+    // With no staging available it goes straight to the launch (`next`).
+    'courier-board': {
+      title: 'Courier berth',
+      staged: 'courier-board',
+      frames: [],
+      next: 'escape'
+    },
+    // Ruins: the drive goes into the archive; the reveal stills follow,
+    // because the room's sprites can't show the FLYZRDS or the host.
+    'archive-insert': {
+      title: 'The archive',
+      staged: 'archive-insert',
+      frames: [],
+      next: 'archive',
+      // The reveal cue starts as the drive goes in and carries on into the stills.
+      music: 'reveal'
     }
   };
 
@@ -200,6 +225,16 @@
   //   wait   { ms }
   // The scene ends after its last beat, handing control back with the
   // player where the actor stands.
+  //   exit   { actor, to }             walk to a mark, then leave the scene there
+  //   hide   { actor }                 the actor is gone (boarded, withdrawn)
+  //   await  { mark, ms }              walk-and-talk only: wait until the mark is in the camera's view
+  //                                    (so the patrol is seen); after `ms` it quietly doesn't appear
+  // `pose` also takes 'work' (hands busy at a console, the Commando only)
+  // and 'gesture' (a faction actor's windup, a raised weapon). A walk-and-
+  // talk staging (`ambient: true`) runs during play from a story trigger's
+  // `stage`, once, with no camera, pause or input change; its actors are
+  // unnamed faction patrols drawn from the shipped enemy sheets, and if a
+  // sheet or a mark is missing it simply doesn't appear.
   const STAGED = {
     'analyst-recovery': {
       room: 'observation-bay',
@@ -223,6 +258,94 @@
         { do: 'pose', actor: 'commando', pose: 'idle', hold: 300 },
         { do: 'say', line: 'analyst-how', by: 'commando' },
         { do: 'say', line: 'analyst-standard' }
+      ]
+    },
+    'relay-boot': {
+      room: 'relay-chamber',
+      marks: {
+        entry: { anchor: 'relay', dx: -70 },
+        console: { anchor: 'relay', dx: -6 },
+        back: { anchor: 'relay', dx: -46 }
+      },
+      actors: { commando: { sprite: 'player' } },
+      beats: [
+        { do: 'reveal', actor: 'commando', at: 'player', or: 'entry' },
+        { do: 'frame', on: 'console' },
+        { do: 'move', actor: 'commando', to: 'console' },
+        { do: 'turn', actor: 'commando', face: 'right' },
+        { do: 'pose', actor: 'commando', pose: 'work', hold: 1100 },
+        { do: 'say', line: 'relay-up', by: 'commando' },
+        { do: 'pose', actor: 'commando', pose: 'idle' },
+        { do: 'move', actor: 'commando', to: 'back' },
+        { do: 'turn', actor: 'commando', face: 'left' },
+        { do: 'wait', ms: 300 }
+      ]
+    },
+    'courier-board': {
+      room: 'courier-berth',
+      marks: {
+        entry: { room: 'right', dx: 180 },
+        hatch: { room: 'right', dx: 70 }
+      },
+      actors: { commando: { sprite: 'player' } },
+      beats: [
+        { do: 'reveal', actor: 'commando', at: 'player', or: 'entry' },
+        { do: 'frame', on: 'hatch' },
+        { do: 'move', actor: 'commando', to: 'hatch' },
+        { do: 'turn', actor: 'commando', face: 'right' },
+        { do: 'pose', actor: 'commando', pose: 'work', hold: 900 },
+        { do: 'hide', actor: 'commando' },
+        { do: 'wait', ms: 500 }
+      ]
+    },
+    'archive-insert': {
+      room: 'archive',
+      marks: {
+        entry: { anchor: 'archive', dx: -80 },
+        slot: { anchor: 'archive', dx: -4 },
+        back: { anchor: 'archive', dx: -64 }
+      },
+      actors: { commando: { sprite: 'player' } },
+      beats: [
+        { do: 'reveal', actor: 'commando', at: 'player', or: 'entry' },
+        { do: 'frame', on: 'slot' },
+        { do: 'move', actor: 'commando', to: 'slot' },
+        { do: 'turn', actor: 'commando', face: 'right' },
+        { do: 'pose', actor: 'commando', pose: 'work', hold: 1000 },
+        { do: 'pose', actor: 'commando', pose: 'idle' },
+        { do: 'move', actor: 'commando', to: 'back' },
+        { do: 'turn', actor: 'commando', face: 'right' },
+        { do: 'wait', ms: 700 }
+      ]
+    },
+    // Walk-and-talk: a ranger patrol on the perimeter catwalk as the
+    // Priestess calls out, then it falls back before the fight.
+    'elf-patrol': {
+      ambient: true,
+      room: 'relay-perimeter',
+      marks: { post: { room: 'right', dx: 368, floor: 388 }, edge: { room: 'right', dx: 478, floor: 388 } },
+      actors: { ranger: { sprite: 'jungle-dark-elf' } },
+      beats: [
+        { do: 'await', mark: 'edge', ms: 9000 },
+        { do: 'reveal', actor: 'ranger', at: 'post' },
+        { do: 'turn', actor: 'ranger', face: 'left' },
+        { do: 'move', actor: 'ranger', to: 'edge' },
+        { do: 'pose', actor: 'ranger', pose: 'gesture', hold: 1400 },
+        { do: 'exit', actor: 'ranger', to: 'post' }
+      ]
+    },
+    // Walk-and-talk: a police patrol crosses the impound's mid deck with the lockdown call.
+    'impound-patrol': {
+      ambient: true,
+      room: 'impound',
+      marks: { start: { room: 'left', dx: 640, floor: 388 }, mid: { room: 'left', dx: 330, floor: 388 } },
+      actors: { officer: { sprite: 'cybercity-police' } },
+      beats: [
+        { do: 'await', mark: 'mid', ms: 9000 },
+        { do: 'reveal', actor: 'officer', at: 'start' },
+        { do: 'move', actor: 'officer', to: 'mid' },
+        { do: 'pose', actor: 'officer', pose: 'gesture', hold: 1000 },
+        { do: 'exit', actor: 'officer', to: 'start' }
       ]
     }
   };
@@ -322,7 +445,8 @@
       ],
       steps: [
         { id: 'relay', type: 'interact', anchors: ['relay'], text: 'Reach the research facility and restore the relay’s power.',
-          done: { lines: ['relay-up'], urgent: true, sfx: [['relay-startup', 0]] }, checkpoint: true },
+          // The relay comes up in a staged scene; it speaks 'relay-up'.
+          done: { scene: 'relay-boot', sfx: [['relay-startup', 0]] }, checkpoint: true },
         { id: 'upload', type: 'hold', anchor: 'relay', seconds: 18, meter: 'Upload', text: 'Stay by the relay while the distress call uploads.',
           // The reply lands during the upload, so the hauler instruction is
           // read before the exit opens; the elf question follows the upload.
@@ -337,7 +461,7 @@
         // (annex)
         { id: 'annex', authored: true, zone: 'annex', lines: [], checkpoint: 'annex-door' },
         // `lines` cut in; `then` follows as banter that expires at `until`.
-        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true }
+        { id: 'elves', at: { chunk: 3, f: 0.2 }, until: { chunk: 4, f: 0.5 }, zone: 'elves', untilZone: 'relay-gate', lines: ['elf-kneel', 'elf-you-first'], then: ['elf-mudborn', 'elf-ears', 'elf-drive'], duck: true, urgent: true, stage: 'elf-patrol' }
       ],
       interactions: { recorder: { lines: ['recorder-log', 'recorder-still'] } },
       exitLocked: 'No hauler yet. Send the distress call first.',
@@ -358,7 +482,7 @@
       steps: [
         { id: 'terminal', type: 'interact', anchors: ['terminal'], text: 'Climb to the impound control terminal.',
           done: { lines: ['cyber-gate', 'cyber-fine'] }, checkpoint: true },
-        { id: 'courier', type: 'reach', text: 'Reach the impounded courier and launch.', exitScene: 'escape' }
+        { id: 'courier', type: 'reach', text: 'Reach the impounded courier and launch.', exitScene: 'courier-board' }
       ],
       triggers: [
         { id: 'scan', at: { chunk: 0, f: 0.15 }, until: { chunk: 1, f: 0.15 }, zone: 'scan', untilZone: 'toll', lines: ['cyber-scan', 'cyber-smell'] },
@@ -366,7 +490,7 @@
         { id: 'toll', at: { chunk: 1, f: 0.15 }, until: { chunk: 2, f: 0 }, zone: 'toll', untilZone: 'bypass', lines: ['cyber-toll'], then: ['cyber-rate', 'cyber-apology', 'cyber-long-way', 'cyber-teeth'], urgent: true },
         // Past the toll: the route instruction, where it's needed (the fork, a checkpoint mark on the authored mission).
         { id: 'bypass', at: { chunk: 2, f: 0.05 }, zone: 'bypass', lines: ['cyber-bypass'], checkpoint: 'fork' },
-        { id: 'lockdown', at: { chunk: 3, f: 0.1 }, zone: 'lockdown', lines: ['cyber-lockdown'], duck: true, urgent: true, checkpoint: 'impound-door' }
+        { id: 'lockdown', at: { chunk: 3, f: 0.1 }, zone: 'lockdown', lines: ['cyber-lockdown'], duck: true, urgent: true, checkpoint: 'impound-door', stage: 'impound-patrol' }
       ],
       exitLocked: 'The launch gate is sealed. Open the impound from the control terminal.',
       mission: 'cyber',
@@ -390,7 +514,8 @@
         { id: 'power', type: 'interact', anchors: ['terminal-a', 'terminal-b'], text: 'Restore power at both archive terminals.',
           progress: { lines: ['ruins-power'], sfx: [['relay-startup', 0]] }, done: { sfx: [['relay-startup', 0]] }, checkpoint: true },
         { id: 'activate', type: 'interact', anchors: ['archive'], text: 'Open the archive with the drive.',
-          done: { scene: 'archive', lines: ['archive-hold'] }, checkpoint: true },
+          // The drive goes in on screen (staged), then the reveal stills.
+          done: { scene: 'archive-insert', lines: ['archive-hold'] }, checkpoint: true },
         { id: 'uplink', type: 'hold', anchor: 'archive', seconds: 22, meter: 'Copying record', text: 'Hold the archive uplink until the record copies.',
           spawnRate: 1.3, cues: [{ at: 0.4, lines: ['uplink-cut'], duck: true, urgent: true }, { at: 0.6, lines: ['uplink-lying', 'uplink-everyone'] }, { at: 0.9, lines: ['uplink-done'], duck: true }],
           done: { lines: ['uplink-person'] }, checkpoint: true },

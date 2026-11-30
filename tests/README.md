@@ -298,6 +298,27 @@ A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then p
 - **Ending:** the scene hands back with the player where the actor stands and the camera snapped to it. Focus returns as for still scenes.
 - **Heard lines:** a full play marks every line heard. A skip replays only the essential lines it hadn't finished. Checkpoint resumes count a finished step's scene lines as heard, so gated anchors (the scuttle console's `after: 'analyst-pocket'`) still open, including for older saves.
 
+**Jungle, CyberCity and Ruins.** Two treatments, both in `STAGED`.
+
+- **Scripted scenes** are compact blocking for moments the room has to show:
+  - Jungle `relay-boot`: in the relay chamber the Commando walks to the console, works it ("Relay live"), steps back, and the upload defense begins with the player in the hold zone.
+  - CyberCity `courier-board`: at the berth the Commando walks to the hatch, keys it and boards (the actor leaves). The launch stills (`escape`) follow, because the room can't show the lift-off or the orbit.
+  - Ruins `archive-insert`: the Commando inserts the drive and steps back, then the reveal stills (`archive`), which show what the room's sprites can't: the FLYZRDS and the host. Control returns for the uplink.
+
+  A lead-in names its stills with `next`. With no staging available it goes straight to them. A chained scene keeps a shared music cue running.
+- **Walk-and-talk** (`ambient: true`) is started by a story trigger's `stage`, once, and plays during play. It has no camera, pause or input change, and its lines stay the trigger's own, in the comms panel:
+  - Jungle `elf-patrol`: an unnamed Dark Elf ranger on the perimeter catwalk during the Priestess's confrontation.
+  - CyberCity `impound-patrol`: an unnamed police officer crossing the impound's mid deck with the lockdown call.
+
+  An `await` beat holds a patrol until its mark is in the camera's view, so it's seen. If it never comes into view, it quietly doesn't appear.
+- **Who is shown:** patrols use the shipped faction sheets and are never named. The Priestess and the Thug Leader have no full-body art, so they stay portrait dialogue in the comms panel. When the Commando speaks in play, a small chevron marks the player in the world. When the framed floor is the world's lowest deck, a staged scene's caption moves to the top.
+- **Safety:**
+  - Every walk is checked before a staging plays: one floor, nothing solid across it. A wall in the way makes the scene fall back instead of walking through it.
+  - Marks are room-local, and handback happens only inside the room the player was already in.
+  - A missing sheet or mark means the patrol doesn't appear, the scene plays its stills, or it goes straight to its `next`.
+  - Fired triggers are saved with checkpoints, so a reload never replays a walk-and-talk.
+  - Quickplay and FIREFIGHT have no story, so they run no staging.
+
 **Station pilot (`analyst-recovery`):** the recover step's `done` now opens this scene instead of speaking its five lines in play.
 
 - **Staging:** the Commando walks up to the remains in the observation bay, crouches for the drive and stands as the Fleet Commander answers. The analyst's line is captioned *Playback · Analyst · recovered log* with its PKT-06 signature, and a small REC tag sits over the remains.
@@ -435,6 +456,15 @@ A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then p
   - **Checkpoints:** a retry and an untagged old save count the scene's lines as heard.
   - **Fallbacks:** a mark outside the room, or a missing Commando atlas, plays the still fallback with the same outcome.
   - **Touch:** a move stick held into the scene, on a phone, is cleared and doesn't move the player after Skip.
+- **Staged story beats (`--only=storystage`), desktop, landscape 844×390 and portrait 390×844:**
+  - **Jungle relay:** played through (work pose, in view, clear of the caption, handback in the relay chamber's hold zone, upload next, one checkpoint) and skipped twice (same outcome, "Relay live" replayed once).
+  - **Ruins archive:** played through (insert, then reveal, then uplink with the hold line, one checkpoint) and skipped.
+  - **CyberCity:** the lockdown patrol (seen in view, gestures, exits, once, player keeps moving, never an enemy) and the boarding (walk, key the hatch, board, then the launch stills, then the clear).
+  - **Jungle elves:** a two-tick crossing still fires the patrol once and queues all five Priestess lines.
+  - **Checkpoints:** an old-style checkpoint past the relay neither replays the walk-and-talk nor loses "Relay live".
+  - **Safety:** a wall across a walk forces the fallback, and every mark resolves in its room.
+  - **Isolation:** Quickplay and FIREFIGHT run no stagings.
+  - **Missing art:** patrols are skipped but their lines still play, the relay plays as stills, and the archive goes straight to its reveal.
 - **Check for update (`--only=updater`), on both mounts:**
   - **Up to date:** against the served marker, with the marker below the page's path, a cache-busting query, and every script and stylesheet loaded with `?v=<build>`.
   - **Could not check:** a missing marker (404), offline, a malformed marker, and a marker that never answers (8 s timeout).

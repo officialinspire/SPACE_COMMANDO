@@ -306,8 +306,9 @@ const GROUPS = {
       s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), gate: storyPlan.doors.find(d => d.id === 'impound').solid, heard: [...story.heard] })`);
       const ca = id => s.heard.indexOf(id);
       check(`cyber ${label}: order — scan, toll, bypass tip, lockdown, then the gate opens`, ca('cyber-scan') >= 0 && ca('cyber-scan') < ca('cyber-toll') && ca('cyber-toll') < ca('cyber-bypass') && ca('cyber-bypass') < ca('cyber-lockdown') && ca('cyber-lockdown') < ca('cyber-gate') && s.step === 'courier' && !s.shut.includes('impound') && !s.shut.includes('security-chute'), JSON.stringify(s.heard));
-      s = await g.ev(`(() => { quiet(); toExit(); tick(30); const sc = scene && scene.id; if (scene) closeScene(true); tick(5); return { sc, gs: gameState, end: endKind, desert: /desert/i.test(STORY.STAGES.cyber.clear) }; })()`);
-      check(`cyber ${label}: the courier launch plays its scene, clears the stage and diverts to the desert`, s.sc === 'escape' && s.gs === 'gameover' && s.end === 'cleared' && s.desert, JSON.stringify(s));
+      // The boarding lead-in (staged), then the launch stills: skipping each in turn still clears the stage.
+      s = await g.ev(`(() => { quiet(); toExit(); tick(30); const chain = []; while (scene && chain.length < 4) { chain.push(scene.id); closeScene(true); } tick(5); return { sc: chain.join('>'), gs: gameState, end: endKind, desert: /desert/i.test(STORY.STAGES.cyber.clear) }; })()`);
+      check(`cyber ${label}: the courier launch plays its scene, clears the stage and diverts to the desert`, s.sc === 'courier-board>escape' && s.gs === 'gameover' && s.end === 'cleared' && s.desert, JSON.stringify(s));
       // The fork's lower side (the tunnel doorway): checkpoint, death, retry there.
       await g.ev(`campaignAt('cyber'); feet(2330, 528); tick(3); 1`);
       await g.ev(`__die()`); await wait(700);
@@ -324,9 +325,9 @@ const GROUPS = {
       s = await g.ev(`(() => { quiet(); use('terminal-b'); drain(); const one = { step: story.step, shut: shut() }; quiet(); use('terminal-a'); drain(); return { one, step: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
       check(`ruins ${label}: gallery then tunnel — one terminal keeps the threshold shut, both open it (checkpoint at the last terminal)`, s.one.step === 0 && s.one.shut.includes('threshold') && s.step === 'activate' && !s.shut.includes('threshold') && s.shut.includes('extraction-seal') && s.cp === 'terminal-a', JSON.stringify(s));
       // The archive: locked out while rangers hold it; then the drive, the reveal scene, the uplink.
-      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); return { locked, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
-      check(`ruins ${label}: the archive is locked out while rangers hold it; the drive opens the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
-      s = await g.ev(`(() => { closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
+      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const lead = scene && scene.id; let k = 0; while (scene && scene.stage && k++ < 20) advanceScene(); return { locked, lead, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
+      check(`ruins ${label}: the archive is locked out while rangers hold it; the drive goes in on screen (staged), then the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.lead === 'archive-insert' && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
+      s = await g.ev(`(() => { while (scene) closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
         for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'uplink'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); for (const id of ['uplink-cut', 'uplink-lying', 'uplink-done']) if (at[id] == null && (story.heard.has(id) || story.queue.some(l => l.id === id) || story.caption?.line.id === id)) at[id] = +(story.hold / (step.seconds * 1000)).toFixed(2); }
         return { stepWas: step.id, seconds: step.seconds, at, now: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
       check(`ruins ${label}: the uplink keeps its 22 s and its cue timing (cut ≈0.4, lying ≈0.6, done ≈0.9), then opens the extraction passage`, s.stepWas === 'uplink' && s.seconds === 22 && Math.abs(s.at['uplink-cut'] - 0.4) < 0.03 && Math.abs(s.at['uplink-lying'] - 0.6) < 0.03 && Math.abs(s.at['uplink-done'] - 0.9) < 0.03 && s.now === 'extract' && !s.shut.includes('extraction-seal') && s.cp === 'archive', JSON.stringify(s));
@@ -725,6 +726,104 @@ const GROUPS = {
       await g.ev(`handleMenuInput({ key: 'Escape' }); leaveStage(); 1`); await wait(150);
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- staged story beats: Jungle, CyberCity, Ruins
+  async storystage() {
+    const SS = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      { const sv = saveCheckpoint; saveCheckpoint = at => { window.__saves = (window.__saves || 0) + 1; return sv(at); }; }
+      window.toStep = (stage, stepId) => { campaignAt(stage); quiet(); const i = story.data.steps.findIndex(s => s.id === stepId); while (story.step < i) { story.step++; } beginStep(); syncDoors(true); window.__saves = 0; };
+      // Screen box of a staged actor vs the scene caption (both in CSS px).
+      window.actorBox = a => { const cb = canvas.getBoundingClientRect(), sx = cb.width / width, z = CAMERA.zoom; return { l: cb.left + (a.x - camera.x) * z * sx, r: cb.left + (a.x + 32 - camera.x) * z * sx, t: cb.top + (a.y - 50 - camera.y) * z * sx, b: cb.top + (a.y - camera.y) * z * sx }; };
+      // Play a staged scene through on its own clock, recording poses, view and caption clearance.
+      window.playStage = () => { const st = scene.stage; const out = { poses: new Set(), inView: true, clear: true, said: [] };
+        for (let t = 0; t < 60000 && scene && scene.stage === st; t += 100) { stageAdvance(100); stageCamera(100); if (!scene || scene.stage !== st) break;
+          for (const a of Object.values(st.actors)) { if (!a.visible) continue; out.poses.add(a.pose); const b = actorBox(a), vb = canvas.getBoundingClientRect();
+            if (b.l < vb.left - 1 || b.r > vb.right + 1) out.inView = false; if (!sceneCaption.hidden) { const c = sceneCaption.getBoundingClientRect(); if (b.l < c.right && c.left < b.r && b.t < c.bottom - 2 && c.top + 2 < b.b) out.clear = false; } } }
+        return { poses: [...out.poses], inView: out.inView, clear: out.clear, said: [...st.said] }; };
+      1`;
+    for (const [label, opts] of [['desktop', {}], ['landscape 844×390', { device: 'Pixel 5', viewport: { width: 844, height: 390 } }], ['portrait 390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('cyber'); warmStageArt('jungle'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'jungle-dark-elf'].every(t => expansionArt[t])`), null, { timeout: 20000 }).catch(() => {});
+      // ---- Jungle relay: the Commando works the console, then the upload defense.
+      const jr = await g.ev(`(() => { toStep('jungle', 'relay'); const room = layout.rooms.find(r => r.id === 'relay-chamber'); use('relay', true); const open = { id: scene && scene.id, staged: !!(scene && scene.stage) };
+        const play = playStage(); return { open, play, step: story.data.steps[story.step].id, saves: __saves, room: roomAt(player.x + 16, player.y + player.height)?.id, gs: gameState, heard: story.heard.has('relay-up'), inHold: inHoldZone('relay') }; })()`);
+      check(`story staging ${label} · Jungle relay: a staged console scene (walk, hands at work, "Relay live"), framed in view and clear of the caption; hands back in the relay chamber inside the upload zone, upload next, one checkpoint`, jr.open.id === 'relay-boot' && jr.open.staged && jr.play.poses.includes('work') && jr.play.inView && jr.play.clear && jr.play.said.includes('relay-up') && jr.step === 'upload' && jr.saves === 1 && jr.room === 'relay-chamber' && jr.gs === 'play' && jr.heard && jr.inHold, JSON.stringify(jr));
+      const js = await g.ev(`(() => { toStep('jungle', 'relay'); use('relay', true); closeScene(true); closeScene(true); const q = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); return { gs: gameState, step: story.data.steps[story.step].id, saves: __saves, relayUp: q.filter(id => id === 'relay-up').length }; })()`);
+      check(`story staging ${label} · Jungle relay skipped (twice): the same outcome once (upload, one checkpoint) and "Relay live" replays once`, js.gs === 'play' && js.step === 'upload' && js.saves === 1 && js.relayUp === 1, JSON.stringify(js));
+      // ---- Ruins archive: the drive goes in (staged), the reveal stills follow, then the uplink.
+      const da = await g.ev(`(() => { toStep('desert', 'activate'); use('archive', true); const lead = scene && scene.id; const play = playStage(); const reveal = scene && scene.id; const handRoom = roomAt(player.x + 16, player.y + player.height)?.id; while (scene) advanceScene();
+        return { lead, play, reveal, handRoom, step: story.data.steps[story.step].id, saves: __saves, hold: inHoldZone('archive'), queued: story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []) }; })()`);
+      check(`story staging ${label} · Ruins archive: the drive goes in on screen (hands at work), then the reveal stills, then the uplink with the hold line queued; the player is handed back in the archive's hold zone, one checkpoint`, da.lead === 'archive-insert' && da.play.poses.includes('work') && da.play.inView && da.reveal === 'archive' && da.handRoom === 'archive' && da.step === 'uplink' && da.saves === 1 && da.hold && da.queued.includes('archive-hold'), JSON.stringify(da));
+      const dk = await g.ev(`(() => { toStep('desert', 'activate'); use('archive', true); const chain = []; while (scene && chain.length < 4) { chain.push(scene.id); closeScene(true); } return { chain: chain.join('>'), step: story.data.steps[story.step].id, saves: __saves, gs: gameState }; })()`);
+      check(`story staging ${label} · Ruins archive skipped: insert > reveal, then the uplink, one checkpoint`, dk.chain === 'archive-insert>archive' && dk.step === 'uplink' && dk.saves === 1 && dk.gs === 'play', JSON.stringify(dk));
+      // ---- CyberCity: the lockdown patrol (walk-and-talk), then boarding at the berth and the launch stills.
+      const cp = await g.ev(`(() => { toStep('cyber', 'terminal'); const z = layout.zones.lockdown; const n0 = stageLog.length; feet(z.x0 + 40, 528); const x0 = player.x;
+        let seen = false, gesture = false, kb = 0, inView = 0; for (let i = 0; i < 60 * 10; i++) { if (player.x < 3990) keyboardKeys.set('ArrowRight', 1); else keyboardKeys.delete('ArrowRight'); updateGame(STEP_MS); for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible && a.x + 32 > camera.x && a.x < camera.x + viewWidth) inView++; if (i === 30) kb = player.x - x0; for (const st of ambient) for (const a of Object.values(st.actors)) { if (a.visible) seen = true; if (a.pose === 'gesture') gesture = true; } } keyboardKeys.clear();
+        const started = stageLog.slice(n0).filter(e => e.id === 'impound-patrol' && e.ambient).length, ended = stageLog.slice(n0).some(e => e.id === 'impound-patrol' && e.ended);
+        feet(z.x0 + 40, 528); for (let i = 0; i < 60; i++) updateGame(STEP_MS);
+        return { started, inView, again: stageLog.slice(n0).filter(e => e.id === 'impound-patrol' && e.ambient).length, ended, seen, gesture, moved: Math.round(kb), lockdown: story.heard.has('cyber-lockdown') || story.queue.some(l => l.id === 'cyber-lockdown') || story.caption?.line.id === 'cyber-lockdown', asEnemy: enemies.some(e => e.type === 'cybercity-police' && e.encounter == null && e.firefight == null) }; })()`);
+      check(`story staging ${label} · CyberCity lockdown: a police patrol crosses the gantry (walks, gestures, exits) once, with the lockdown call on the radio; the player keeps moving (keyboard) and the patrol is never an enemy`, cp.started === 1 && cp.again === 1 && cp.ended && cp.seen && cp.inView > 60 && cp.gesture && cp.moved > 20 && cp.lockdown && !cp.asEnemy, JSON.stringify(cp));
+      const cb = await g.ev(`(() => { toStep('cyber', 'courier'); quiet(); toExit(); tick(30); const lead = scene && scene.id; const st = scene && scene.stage; const play = st ? playStage() : null; const hidden = st ? !st.actors.commando.visible : null; const next = scene && scene.id; while (scene) advanceScene(); tick(5);
+        return { lead, play, hidden, next, gs: gameState, end: endKind }; })()`);
+      check(`story staging ${label} · CyberCity boarding: at the berth the Commando walks to the hatch, keys it and boards (gone), then the launch stills, then the clear`, cb.lead === 'courier-board' && cb.play && cb.play.poses.includes('work') && cb.play.inView && cb.hidden && cb.next === 'escape' && cb.gs === 'gameover' && cb.end === 'cleared', JSON.stringify(cb));
+      check(`story staging ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Jungle walk-and-talk: the elf patrol on the confrontation, once; essential lines survive a fast crossing; checkpoints never replay it.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('jungle'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`!!expansionArt['jungle-dark-elf']`), null, { timeout: 20000 }).catch(() => {});
+      const ep = await g.ev(`(() => { toStep('jungle', 'relay'); const z = layout.zones.elves, gate = layout.zones['relay-gate']; const n0 = stageLog.length;
+        // A fast crossing: through the confrontation zone and past its end in two ticks.
+        feet(z.x0 + 30, 528); updateGame(STEP_MS); feet(gate.x1 + 20, 528); updateGame(STEP_MS);
+        const queued = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []);
+        // Back in the perimeter, walking on: the patrol enters once its post is in view.
+        feet(z.x1 + 20, 528); let visibleOnCatwalk = false; for (let i = 0; i < 60 * 10; i++) { player.health = 100; player.invulnTimer = 1e9; enemies = []; if (player.x < 4420) keyboardKeys.set('ArrowRight', 1); else keyboardKeys.delete('ArrowRight'); updateGame(STEP_MS); for (const st of ambient) for (const a of Object.values(st.actors)) if (a.visible && Math.abs(a.y - 388) < 1 && roomAt(a.x + 16, a.y)?.id === 'relay-perimeter' && a.x + 32 > camera.x && a.x < camera.x + viewWidth) visibleOnCatwalk = true; }
+        return { started: stageLog.slice(n0).filter(e => e.id === 'elf-patrol' && e.ambient).length, ended: stageLog.slice(n0).some(e => e.id === 'elf-patrol' && e.ended), visibleOnCatwalk, queued, fired: story.fired.has('elves') }; })()`);
+      check('story staging Jungle elves: crossing the confrontation in two ticks still fires it once — the ranger patrol enters on the perimeter catwalk once it is in view, then withdraws; the Priestess lines are all queued in the comms panel (none dropped as stale)', ep.started === 1 && ep.ended && ep.visibleOnCatwalk && ep.fired && ['elf-kneel', 'elf-you-first', 'elf-mudborn', 'elf-ears', 'elf-drive'].every(id => ep.queued.includes(id)), JSON.stringify(ep));
+      // Checkpoint reload past the confrontation and the relay: no patrol replay, the scene's line counted as heard.
+      const cr = await g.ev(`(() => { campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'jungle', seed: 2024, loadout: defaultLoadout(), elapsed: 0, checkpoint: { step: 1, at: 'relay', done: ['relay'], fired: ['mast', 'ravine', 'annex', 'elves'], loadout: defaultLoadout(), elapsed: 0 } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); const n0 = stageLog.length; for (let i = 0; i < 120; i++) updateGame(STEP_MS);
+        return { step: story.data.steps[story.step].id, relayUp: story.heard.has('relay-up'), patrol: ambient.length + stageLog.slice(n0).filter(e => e.ambient).length }; })()`);
+      check('story staging checkpoint: an old-style save past the relay resumes on the upload with "Relay live" counted as heard and no walk-and-talk replay', cr.step === 'upload' && cr.relayUp && cr.patrol === 0, JSON.stringify(cr));
+      // A wall across a staged walk: the scene falls back (stills) rather than walking into it.
+      const wl = await g.ev(`(() => { toStep('jungle', 'relay'); const a = storyPlan.anchors.relay; feet(a.x, a.y); const wall = { x: a.x - 30, y: a.y - 60, width: 10, height: 60, role: 'wall' }; obstacles.push(wall);
+        const ok = stageReady('relay-boot'); obstacles = obstacles.filter(o => o !== wall); return { ok, plain: stageReady('relay-boot') }; })()`);
+      check('story staging paths: a wall across a staged walk makes the scene fall back instead of walking through it', wl.ok === false && wl.plain === true, JSON.stringify(wl));
+      // Every staging resolves room-local marks on its room's floor, in all four missions' layouts.
+      const all = await g.ev(`(() => { const out = {}; for (const [stage, ids] of [['jungle', ['relay-boot', 'elf-patrol']], ['cyber', ['courier-board', 'impound-patrol']], ['desert', ['archive-insert']], ['station', ['analyst-recovery']]]) { campaignAt(stage);
+        for (const id of ids) { const def = STORY.STAGED[id]; out[id] = Object.entries(def.marks).map(([k, m]) => [k, !!stageMark(def, m)]).filter(([, ok]) => !ok).map(([k]) => k); } } return out; })()`);
+      check('story staging marks: every mark of every staging lands in its own room on a walkable floor', Object.values(all).every(v => !v.length), JSON.stringify(all));
+      // Quickplay and FIREFIGHT carry no campaign staging.
+      const iso = await g.ev(`(() => { const n0 = stageLog.length; campaign.unlocked = STAGES.map(s => s.id); campaign.cleared = STAGES.map(s => s.id); startQuickplay('jungle'); for (let i = 0; i < 600; i++) { player.x += 8; enemies = []; updateGame(STEP_MS); }
+        const quick = { story: !!story, ambient: ambient.length }; startFirefight('cyber', 4); for (let i = 0; i < 300; i++) { enemies = []; updateGame(STEP_MS); } return { quick, ff: { story: !!story, ambient: ambient.length }, logged: stageLog.length - n0 }; })()`);
+      check('story staging isolation: Quickplay and FIREFIGHT run no stagings or walk-and-talk', !iso.quick.story && !iso.quick.ambient && !iso.ff.story && !iso.ff.ambient && iso.logged === 0, JSON.stringify(iso));
+      check('story staging walk-and-talk: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing art: patrols simply don't appear (lines still play); a staged lead-in without the Commando atlas falls back or goes straight to its stills.
+    {
+      const g = await page({ films: false, block: ['**/assets/sprites/player*.webp', '**/expansion-enemies/*.webp'] });
+      await g.ev(HELPERS); await g.ev(SS);
+      await g.ev(`warmStageArt('cyber'); 1`);
+      await g.page.waitForFunction(() => window.__ev(`!!expansionFailed['cybercity-police']`), null, { timeout: 15000 }).catch(() => {});
+      const r = await g.ev(`(() => { toStep('cyber', 'terminal'); const n0 = stageLog.length; feet(layout.zones.lockdown.x0 + 40, 528); for (let i = 0; i < 30; i++) updateGame(STEP_MS);
+        const patrol = stageLog.slice(n0).find(e => e.id === 'impound-patrol'); const radio = story.queue.some(l => l.id === 'cyber-lockdown') || story.caption?.line.id === 'cyber-lockdown' || story.heard.has('cyber-lockdown');
+        toStep('jungle', 'relay'); use('relay', true); const relay = { id: scene && scene.id, staged: !!(scene && scene.stage), art: !sceneArt.hidden }; while (scene) advanceScene();
+        toStep('desert', 'activate'); use('archive', true); const archive = scene && scene.id; while (scene) advanceScene();
+        return { patrol, radio, relay, relayStep: 'n/a', archive, step: story.data.steps[story.step].id }; })()`);
+      check('story staging missing art: without the faction sheets the patrol is skipped (its radio line still plays); without the Commando atlas the relay plays as stills and the archive goes straight to its reveal', r.patrol && r.patrol.fallback === 'actor art' && r.radio && r.relay.id === 'relay-boot' && !r.relay.staged && r.relay.art && r.archive === 'archive' && r.step === 'uplink', JSON.stringify(r));
+      const errs = g.errors.filter(e => !/Failed to load resource/.test(e));
+      check('story staging missing art: no script errors (only the blocked downloads)', !errs.length, errs.join(' | '));
       await g.close();
     }
   },
