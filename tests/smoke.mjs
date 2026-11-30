@@ -15,6 +15,8 @@ import { createRequire } from 'node:module';
 import { start } from './serve.mjs';
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
+// Route patterns match the URL's path, whatever its query (the release's ?v=<build>).
+const globPath = glob => { const re = new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$'); return url => re.test(url.origin + url.pathname); };
 
 const args = process.argv.slice(2);
 const only = (args.find(a => a.startsWith('--only=')) || '').slice(7).split(',').filter(Boolean);
@@ -47,12 +49,12 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
   p.on('request', r => requests.push(r.url()));
   p.on('requestfailed', r => failed.push(`${r.url()} ${r.failure()?.errorText}`));
   p.on('response', r => { if (r.status() >= 400) failed.push(`${r.url()} ${r.status()}`); });
-  await p.route(`**${base}index.js`, async route => {
+  await p.route(globPath(`**${base}index.js`), async route => {
     const resp = await route.fetch();
     const body = (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1');
     route.fulfill({ response: resp, body, headers: { ...resp.headers(), 'content-type': 'text/javascript' } });
   });
-  for (const pattern of block) await p.route(pattern, r => r.abort());
+  for (const pattern of block) await p.route(globPath(pattern), r => r.abort());
   await p.goto(ORIGIN + base);
   const ev = s => p.evaluate(x => window.__ev(x), s);
   const g = { context, page: p, ev, errors, requests, failed, close: () => context.close() };
@@ -232,7 +234,7 @@ const GROUPS = {
     const resume = cp => g.ev(`(() => { const lo = { ...defaultLoadout(), gold: 777 };
       campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'station', seed: 2024, loadout: lo, elapsed: 0, checkpoint: ${cp} } }; saveCampaign(campaign);
       continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
-      return { step: story.step, gold: player.gold, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, saved: loadCampaign().entry.checkpoint, cleared: loadCampaign().cleared, note: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /layout changed/.test(l.text)) }; })()`);
+      return { step: story.step, gold: player.gold, x: Math.round(player.x), cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, saved: loadCampaign().entry.checkpoint, cleared: loadCampaign().cleared, note: statusLog.some(n => n.key === 'resume' && /changed/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /changed/.test(l.text)) }; })()`);
     const lo = `{ ...defaultLoadout(), gold: 555 }`;
     let s = await resume(`{ step: 1, at: 'analyst', done: ['analyst'], fired: ['corridor', 'breach', 'packet'], loadout: ${lo}, elapsed: 0, layout: 'station@1' }`);
     check('station checkpoint: a current-version checkpoint resumes at the analyst', s.step === 1 && s.cp === 'analyst' && s.gold === 555 && !s.note, JSON.stringify(s));
@@ -275,7 +277,7 @@ const GROUPS = {
       const at = id => s.heard.indexOf(id);
       check(`jungle ${label}: order — mast, recorder, the elves, relay power, the reply during the upload, then the hauler`, at('jungle-mast') >= 0 && at('jungle-mast') < at('recorder-log') && at('recorder-log') < at('elf-kneel') && at('elf-kneel') < at('relay-up') && at('relay-up') < at('relay-heard') && at('relay-heard') < at('relay-elves') && s.replyAt > 0 && s.replyAt < 1 && s.step === 'hauler', JSON.stringify({ replyAt: s.replyAt, step: s.step, heard: s.heard }));
       // The hauler holds its ramp while the gantry's wave is under way.
-      s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
+      s = await g.ev(`(() => { quiet(); encounterState['freight-gantry#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 }; const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(20); return { gs: gameState, x: Math.round(player.x), hint: statusLog.some(n => n.key === 'exit' && n.critical && /ramp/.test(n.text)) && !story.queue.concat(story.caption ? [story.caption.line] : []).some(l => /ramp/.test(l.text)) }; })()`);
       check(`jungle ${label}: the hauler won't take the player while the gantry is under fire (and says why)`, s.gs === 'play' && s.x < 6440 && s.hint, JSON.stringify(s));
       s = await g.ev(`(() => { quiet(); toExit(); tick(30); return { gs: gameState, end: endKind }; })()`);
       check(`jungle ${label}: boarding the hauler clears the stage`, s.gs === 'gameover' && s.end === 'cleared', JSON.stringify(s));
@@ -725,6 +727,598 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- splash: check for update
+  async updater() {
+    const fs = await import('node:fs');
+    const BUILD = JSON.parse(fs.readFileSync(new URL('../version.json', import.meta.url), 'utf8')).build;
+    const NEWER = BUILD.split('.').map((n, i, a) => i === a.length - 1 ? Number(n) + 1 : n).join('.');
+    // A splash page with version.json answered by `marker` (an object, a status number, 'abort', or 'hang').
+    const open = async ({ base = BASE, query = '', marker = null, device, viewport, delay = 0, doc = null } = {}) => {
+      const context = await browser.newContext(device ? { ...devices[device], ...(viewport ? { viewport } : {}) } : { viewport: viewport || { width: 1280, height: 720 } });
+      const p = await context.newPage();
+      const errors = [], navs = [], markers = [], requests = [], loads = [];
+      p.on('load', () => loads.push(p.url()));
+      p.on('pageerror', e => errors.push(String(e)));
+      p.on('framenavigated', f => { if (f === p.mainFrame()) navs.push(f.url()); });
+      p.on('request', r => requests.push(r.url()));
+      await p.route(globPath('**/version.json'), async route => {
+        markers.push(route.request().url());
+        const m = typeof marker === 'function' ? marker() : marker;
+        if (delay) await new Promise(r => setTimeout(r, delay));
+        if (m === 'abort') return route.abort('internetdisconnected');
+        if (m === 'hang') return;   // never answers
+        if (typeof m === 'number') return route.fulfill({ status: m, body: 'Not found' });
+        if (m) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(m) });
+        return route.continue();
+      });
+      // The destination of an update: `doc(url)` may rewrite the served HTML (a fresh or a stale deployment).
+      if (doc) await p.route(url => url.pathname === base && url.searchParams.has('cu'), async route => {
+        const resp = await route.fetch(); const body = doc(await resp.text(), new URL(route.request().url()));
+        if (body === null) return;   // held: an in-flight navigation
+        route.fulfill({ response: resp, body, headers: { ...resp.headers(), 'content-type': 'text/html' } });
+      });
+      await p.goto(ORIGIN + base + query);
+      await p.evaluate(() => { localStorage.setItem('updater-probe', 'kept'); });
+      const state = () => p.evaluate(() => ({ state: document.getElementById('update-status').dataset.state, text: document.getElementById('update-status').textContent, button: document.getElementById('update-check').textContent, disabled: document.getElementById('update-check').getAttribute('aria-disabled') === 'true', focus: document.activeElement && document.activeElement.id, boot: document.body.dataset.boot, url: location.href }));
+      const waitState = (...states) => p.waitForFunction(s => s.includes(document.getElementById('update-status').dataset.state), states, { timeout: 12000 }).catch(() => {});
+      return { context, p, errors, navs, markers, requests, loads, state, waitState, close: () => context.close() };
+    };
+    for (const base of ['/SPACE_COMMANDO/', '/']) {
+      // Up to date: the live marker matches the page; the marker is fetched below the page's own path, bypassing caches.
+      const a = await open({ base });
+      await a.p.click('#update-check'); await a.waitState('current', 'error');
+      const s = await a.state();
+      const req = a.markers[0] && new URL(a.markers[0]);
+      const busted = a.requests.filter(u => /\.(js|css)(\?|$)/.test(new URL(u).pathname + '?') && new URL(u).origin === ORIGIN && !/version\.json/.test(u)).filter(u => /(index|story|missions|firefight|station-layout|combat-audio)\.js|styles\.css/.test(u));
+      check(`updater ${base}: "Up to date · build ${BUILD}" against the live marker, fetched at ${base}version.json with a cache-busting query; the stylesheet and scripts load with ?v=${BUILD}`, s.state === 'current' && s.text === `Up to date · build ${BUILD}` && req && req.pathname === base + 'version.json' && req.searchParams.has('t') && s.boot === 'start' && busted.length >= 7 && busted.every(u => new URL(u).searchParams.get('v') === BUILD), JSON.stringify({ s, marker: a.markers[0], busted: busted.length }));
+      check(`updater ${base}: no console errors`, !a.errors.length, a.errors.join(' | '));
+      await a.close();
+    }
+    // Missing marker, offline, a hung server, a malformed marker: "Could not check"; Tap to start still works after.
+    for (const [label, marker] of [['missing marker (404)', 404], ['offline', 'abort'], ['malformed marker', { build: 'latest' }]]) {
+      const b = await open({ marker });
+      await b.p.click('#update-check'); await b.waitState('error', 'current', 'available');
+      const s = await b.state();
+      await b.p.click('#launch-game');
+      check(`updater ${label}: "Could not check for updates · try again"; the button stays usable and Tap to start still starts`, s.state === 'error' && /Could not check/.test(s.text) && !s.disabled && (await b.state()).boot === 'intro', JSON.stringify(s));
+      await b.close();
+    }
+    {
+      const b = await open({ marker: 'hang' });
+      await b.p.click('#update-check'); const mid = await b.state(); await wait(8600); const s = await b.state();
+      check('updater timeout: a marker that never answers shows "Checking" (button disabled), then gives up after 8 s with "Could not check"', mid.state === 'checking' && mid.disabled && s.state === 'error', JSON.stringify({ mid, s }));
+      await b.close();
+    }
+    // Tap to start during a check: the game starts; the late answer changes nothing.
+    {
+      const b = await open({ marker: { build: NEWER }, delay: 1500 });
+      await b.p.click('#update-check'); const mid = await b.state(); await b.p.click('#launch-game'); await wait(2200);
+      const s = await b.state();
+      check('updater concurrency: Tap to start works while checking; the answer arriving after the game started leaves the splash state alone (no stale "Update available")', mid.state === 'checking' && s.boot === 'intro' && s.state === 'checking', JSON.stringify({ mid, s }));
+      await b.close();
+    }
+    // The update control never starts the game itself, by click, Enter or Space.
+    {
+      const b = await open({ marker: 404 });
+      await b.p.click('#update-check'); await b.waitState('error'); await b.p.focus('#update-check'); await b.p.keyboard.press('Enter'); await b.p.keyboard.press('Space'); await b.waitState('error'); await b.p.keyboard.press('Space'); await b.waitState('error');
+      const s = await b.state();
+      check('updater input: clicking, Enter and Space on Check for update (also while it is busy) never start the game, and keyboard focus stays on it', s.boot === 'start' && s.focus === 'update-check', JSON.stringify(s));
+      await b.close();
+    }
+    // Update available → Update now: a cache-busted navigation that keeps the URL's own parameters and hash.
+    // Fresh deployment: the destination is the new build → "Updated to build N". Stale HTML (CDN still old) → "still reaching this server", no further reload.
+    for (const [label, fresh] of [['fresh deployment', true], ['stale HTML after the update', false]]) {
+      const b = await open({ query: '?lang=en&debug=0#title', marker: { build: NEWER }, doc: html => fresh ? html.replace(/<meta name="commando-build" content="[^"]*">/, `<meta name="commando-build" content="${NEWER}">`) : html });
+      await b.p.click('#update-check'); await b.waitState('available');
+      const av = await b.state();
+      await Promise.all([b.p.waitForNavigation({ timeout: 10000 }).catch(() => {}), b.p.click('#update-check')]);
+      await b.p.waitForFunction(() => ['updated', 'propagating'].includes(document.getElementById('update-status').dataset.state), null, { timeout: 10000 }).catch(() => {});
+      await wait(1200);
+      const s = await b.state();
+      const dest = b.navs.find(u => /[?&]cu=/.test(u)) || '';
+      const kept = await b.p.evaluate(() => localStorage.getItem('updater-probe'));
+      const u = new URL(s.url);
+      check(`updater ${label}: "Update available · build ${NEWER}" → Update now navigates with cu/cb added and lang, debug and #title kept; ${fresh ? `"Updated to build ${NEWER}"` : '"still reaching this server · try again"'}; the URL is tidied, localStorage kept, exactly one navigation (no reload loop)`,
+        av.state === 'available' && av.button === 'Update now' && /[?&]cu=/.test(dest) && /[?&]cb=/.test(dest) && /lang=en/.test(dest) && /debug=0/.test(dest) &&
+        s.state === (fresh ? 'updated' : 'propagating') && (fresh ? s.text === `Updated to build ${NEWER}` : /still reaching this server/.test(s.text)) &&
+        !u.searchParams.has('cu') && !u.searchParams.has('cb') && u.searchParams.get('lang') === 'en' && u.searchParams.get('debug') === '0' && u.hash === '#title' && kept === 'kept' && b.loads.length === 2 && s.boot === 'start',
+        JSON.stringify({ av, s, navs: b.navs, loads: b.loads, kept }));
+      await b.close();
+    }
+    // In-flight navigation: Tap to start while the update is still loading keeps this build and drops the navigation.
+    // (Playwright can't evaluate while a navigation is pending, so the page reports its states on the console.)
+    {
+      const b = await open({ marker: { build: NEWER } });
+      const seen = [];
+      b.p.on('console', m => { if (m.text().startsWith('UPD ')) seen.push(m.text().slice(4)); });
+      await b.p.route(url => url.pathname === BASE && url.searchParams.has('cu'), async route => { await wait(1500); route.abort(); });
+      await b.p.click('#update-check'); await b.waitState('available');
+      await b.p.evaluate(() => {
+        new MutationObserver(() => console.log('UPD ' + document.getElementById('update-status').dataset.state + '|' + document.body.dataset.boot)).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-state', 'data-boot'] });
+        setTimeout(() => document.getElementById('update-check').click(), 0);
+        setTimeout(() => document.getElementById('launch-game').click(), 400);
+      });
+      await wait(2600);
+      const s = await b.state();
+      check('updater in-flight: Tap to start during "Updating…" plays the current build (the pending navigation is dropped, no false success)', seen.some(x => x.startsWith('applying|start')) && s.boot !== 'start' && !/[?&]cu=/.test(s.url) && s.state !== 'updated' && b.loads.length === 1, JSON.stringify({ seen, s, loads: b.loads }));
+      await b.close();
+    }
+    // Saves survive an update; mobile readability of the splash with the control.
+    {
+      const b = await open({ marker: { build: NEWER }, doc: html => html.replace(/<meta name="commando-build" content="[^"]*">/, `<meta name="commando-build" content="${NEWER}">`) });
+      await b.p.evaluate(() => { localStorage.setItem('spaceCommandoCampaign', JSON.stringify({ probe: 1 })); });
+      const before = await b.p.evaluate(() => JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)]))));
+      await b.p.click('#update-check'); await b.waitState('available');
+      await Promise.all([b.p.waitForNavigation({ timeout: 10000 }).catch(() => {}), b.p.click('#update-check')]); await wait(800);
+      const after = await b.p.evaluate(() => JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)]))));
+      check('updater storage: every localStorage key (campaign, settings, FIREFIGHT records, the probe) is identical after an update', before === after && /updater-probe/.test(after), JSON.stringify({ before: before.slice(0, 200), after: after.slice(0, 200) }));
+      await b.close();
+    }
+    for (const [label, device, viewport] of [['320×568', 'iPhone SE', { width: 320, height: 568 }], ['568×320', 'iPhone SE', { width: 568, height: 320 }], ['390×844', 'Pixel 5', { width: 390, height: 844 }]]) {
+      const b = await open({ device, viewport, marker: { build: NEWER } });
+      await b.p.tap('#update-check'); await b.waitState('available');
+      const r = await b.p.evaluate(() => { const box = id => document.getElementById(id).getBoundingClientRect(); const els = ['launch-game', 'update-check', 'update-status', 'boot-status'].map(id => [id, box(id)]);
+        const vw = innerWidth, vh = innerHeight; const off = els.filter(([, b]) => b.left < 0 || b.right > vw || b.top < 0 || b.bottom > vh).map(([id]) => id);
+        const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; const over = [];
+        for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) if (hit(els[i][1], els[j][1])) over.push(els[i][0] + '/' + els[j][0]);
+        return { off, over, button: Math.round(box('update-check').height), font: parseFloat(getComputedStyle(document.getElementById('update-status')).fontSize) }; });
+      const s = await b.state();
+      check(`updater ${label}: Tap to start, the boot status, Check for update and its status all on screen without overlap; the button ≥ 40 px tall; tapping it shows "Update available" and leaves the splash up`, !r.off.length && !r.over.length && r.button >= 40 && r.font >= 12 && s.state === 'available' && s.boot === 'start', JSON.stringify({ r, s }));
+      await b.close();
+    }
+  },
+
+  // ------------------------------------------- kill quotas on authored gates
+  async quota() {
+    const QH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Into a gate room (x on its floor), the supplemental spawner off, the player unhurt and armed.
+      window.Q = {
+        enter(stage, roomId, x) { campaignAt(stage); spawnCooldown = 1e9; player.invulnTimer = 1e9; player.reserveAmmo.pistol = 999; const r = layout.rooms.find(o => o.id === roomId); window.__room = r; Q.place(x); return r; },
+        // On the room's floor; with no x given, the spot farthest from the set's entries (spawns keep their distance).
+        place(x) { const r = __room; const set = (r.encounters || []).find(s => s.quota && s.steps.includes(story.data.steps[story.step].id));
+          if (x == null) { let best = -1; for (let px = r.x0 + 40; px < r.x1 - 72; px += 20) { const reg = layout.regions.find(g => Math.abs(g.y - r.floor) < 1 && g.x0 <= px && g.x1 >= px + 32); if (!reg) continue; const d = Math.min(...set.entries.map(([ex, ey]) => Math.hypot(ex - px, ey - r.floor))); if (d > best) { best = d; x = px; } } }
+          feet(x, r.floor); window.__x = x; },
+        // Past the 2.5 s "sealed" alert, so the lane shows the gate's own line.
+        settle() { Q.pump(160); },
+        g: () => gateProgress(__room.id),
+        key: () => quotaSet(__room.id, story.data.steps[story.step].id).key,
+        st: () => encounterState[Q.key()],
+        // Run the room, spawning without the cadence's waits.
+        pump(n = 1, hold = true) { for (let i = 0; i < n; i++) { const st = encounterState[Q.key()]; if (st && st.next > 0) st.next = 0; player.health = 100; if (hold) { player.x = __x; player.vx = 0; } updateGame(STEP_MS); } },
+        alive: () => enemies.filter(e => e.encounter === Q.key()),
+        // One credited kill through the shared defeat path.
+        killOne() { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; if (!e) return false; damageEnemy(e, 999, 'rifle', 1); Q.pump(); return true; },
+        view: () => ({ g: Q.g(), locks: story.locks.map(l => l.id), secured: roomSecured(__room.id), status: statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent })
+      };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(QH);
+    // The CyberCity and Jungle families' sheets, loaded before their rooms are run.
+    await g.ev(`warmStageArt('cyber'); warmStageArt('jungle'); 1`);
+    await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'cybercity-thug', 'jungle-dark-elf', 'jungle-dinosaur'].every(t => expansionArt[t])`), null, { timeout: 20000 }).catch(() => {});
+    // ---- Exact threshold, with the doors, the clear rule and the status lane agreeing at every step.
+    const ex = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); const T = Q.g().target; const seen = [];
+      while (Q.g().kills < T - 1 && seen.length < 60) { if (!Q.killOne()) break; const v = Q.view(); seen.push([v.g.kills, v.g.state, v.locks.length, v.secured, v.status]); }
+      const before = Q.view(); Q.killOne(); const after = Q.view(); Q.pump(3); const later = Q.view();
+      return { T, id: before.g.id, before, after, later, agree: seen.every(([k, st, locks, sec, status]) => st === 'active' && locks > 0 && sec && status === 'ELIMINATE HOSTILES · ' + k + ' / ' + T), n: seen.length, spawnsAfter: (Q.pump(200), Q.st().spawned) - Q.st().spawned }; })()`);
+    check('quota exact threshold: Station quarantine (stable id station/quarantine-deck, 18 on Normal) holds its locks, its clear rule and an ELIMINATE HOSTILES · k / 18 counter at every kill up to 17; the 18th opens all three at once and confirms', ex.id === 'station/quarantine-deck' && ex.T === 18 && ex.agree && ex.n === 17 && ex.before.g.state === 'active' && ex.before.locks.length > 0 && ex.after.g.state === 'met' && ex.after.locks.length === 0 && !ex.after.secured && /clear · 18 \/ 18/.test(ex.after.status), JSON.stringify({ ...ex, before: ex.before.g, after: ex.after }));
+    // ---- Multi-enemy grenade: three of the set in one blast, credited once each; hitting the dead again adds nothing.
+    const gr = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); for (let i = 0; i < 400 && Q.alive().length < 3; i++) Q.pump();
+      const three = Q.alive().slice(0, 3); three.forEach((e, i) => { e.x = 1300 + i * 14; e.y = __room.floor - e.height; e.health = 1; e.vx = 0; });
+      const k0 = Q.g().kills; grenades.push({ x: 1314, y: __room.floor - 10, width: 7, height: 7, vx: 0, vy: 0, fuse: 1, resting: true, bounces: 0, id: 990 });
+      updateGame(STEP_MS); updateGame(STEP_MS); const k1 = Q.g().kills;
+      for (const e of three) damageEnemy(e, 999, 'rifle', 1); for (const e of three) creditDefeat(e);
+      return { k0, k1, k2: Q.g().kills, gone: three.every(e => !enemies.includes(e)), credited: three.every(e => e.credited) }; })()`);
+    check('quota grenade: one blast killing three of the set credits exactly three; further hits and credits on the dead add nothing', gr.k1 - gr.k0 === 3 && gr.k2 === gr.k1 && gr.gone && gr.credited, JSON.stringify(gr));
+    // ---- Non-eligible and out-of-room defeats don't count.
+    const ne = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump();
+      const k0 = Q.g().kills;
+      // A stray from the supplemental spawner (no encounter), killed in the room.
+      spawnEnemy({ type: 'zombie', points: [{ x: 1500, y: __room.floor, region: regionAt(Q.alive()[0]).id, room: 'x' }] }); const stray = enemies.at(-1); stray.encounter = undefined; damageEnemy(stray, 999, 'rifle', 1);
+      // One of the set, chased out of the room and killed there.
+      const e = Q.alive()[0]; e.x = __room.x1 + 300; damageEnemy(e, 999, 'rifle', 1);
+      return { k0, k1: Q.g().kills, outside: Q.st().outside || 0 }; })()`);
+    check('quota eligibility: a stray enemy outside the set and a set enemy killed outside its room are not credited (the out-of-room loss is recorded)', ne.k1 === ne.k0 && ne.outside === 1, JSON.stringify(ne));
+    // ---- Despawn gives the slot back (bounded); the true count never moves.
+    const ds = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); const out = [];
+      for (let r = 0; r < 5; r++) { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; const left = Q.st().left; const k = Q.g().kills;
+        e.offRoute = true; e.offRouteTimer = 5000; e.x = __room.x1 + 2000; Q.pump(1); out.push({ despawned: !enemies.includes(e), left: Q.st().left - left, kills: Q.g().kills - k }); }
+      return { out, requeued: Q.st().requeued, lost: Q.st().lost || 0 }; })()`);
+    // (Each tick refills a free slot at once, so a returned slot shows as no net change in what is left; a lost one as one fewer.)
+    check('quota despawn: a despawned set enemy is not credited and gives its slot back (three times per set, then the slot is lost and recorded)', ds.out.every(o => o.despawned && o.kills === 0) && ds.requeued === 3 && ds.lost === 2 && ds.out.slice(0, 3).every(o => o.left === 0) && ds.out.slice(3).every(o => o.left === -1), JSON.stringify(ds));
+    // ---- Every lane blocked: spawns give up, the gate degrades and releases with its true count and the reason.
+    const bl = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne(); const k = Q.g().kills;
+      const real = spawnEnemy; spawnEnemy = () => false; for (const e of Q.alive()) damageEnemy(e, 999, 'rifle', 1); const kk = Q.g().kills; Q.st().left = Math.min(Q.st().left, 2);
+      let t = 0; for (; t < 60 * 30 && Q.g().state === 'active'; t++) Q.pump(); spawnEnemy = real; Q.pump(1);
+      const v = Q.view(); return { k, kk, t: Math.round(t / 60), g: v.g, locks: v.locks, status: v.status, skipped: Q.st().skipped }; })()`);
+    check('quota blocked lanes: spawns that never happen degrade the gate; it releases ("no more hostiles are coming") with the true count, never a full one, and the doors open', bl.g.state === 'released' && bl.g.why === 'short' && bl.g.kills === bl.kk && bl.g.kills < bl.g.target && !bl.locks.length && /released: no more hostiles are coming · \d+ \/ 18/.test(bl.status) && bl.skipped >= 2, JSON.stringify(bl));
+    // ---- Out of ammo: released, says why, keeps the count.
+    const am = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne(); Q.killOne(); const k = Q.g().kills;
+      for (const w of WEAPON_KEYS) { player.ammoInClip[w] = 0; player.reserveAmmo[w] = 0; } player.grenades = 0; Q.pump(2);
+      const v = Q.view(); return { k, g: v.g, locks: v.locks, status: v.status, lock: encounterState['lock:quarantine-deck:recover'] }; })()`);
+    check('quota out of ammo: the gate releases ("you are out of ammo") with the true count; doors open; the lock records why', am.g.state === 'released' && am.g.why === 'no ammo' && am.g.kills === am.k && !am.locks.length && /out of ammo · 3 \/ 18/.test(am.status) && am.lock.state === 'done', JSON.stringify(am));
+    // ---- Difficulty: targets scale with the budget, ordered, never above it; the gate opens at exactly its target on each.
+    const df = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; Q.enter('station', 'quarantine-deck', 1150); Q.pump(5);
+        const T = Q.g().target; let k = 0; while (Q.g().kills < T - 1 && k++ < 80) Q.killOne(); const held = Q.g().state; Q.killOne(); out[d] = { T, held, open: Q.g().state, budget: Math.round(24 * ENCOUNTER_SCALE[d]) }; }
+      SETTINGS.difficulty = 'normal';
+      const all = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; for (const m of Object.values(window.SpaceMissions)) for (const r of m.rooms) for (const set of r.encounters || []) if (set.quota) (all[set.quota.id + ':' + set.steps] ||= {})[d] = [quotaTarget(set), Math.round(set.budget * ENCOUNTER_SCALE[d])]; }
+      SETTINGS.difficulty = 'normal'; return { out, all }; })()`);
+    const allOk = Object.values(df.all).every(v => v.easy[0] <= v.normal[0] && v.normal[0] <= v.hard[0] && ['easy', 'normal', 'hard'].every(d => v[d][0] <= v[d][1] && v[d][0] >= 3));
+    check('quota difficulty: Easy < Normal < Hard targets (quarantine 14 / 18 / 23), each opening at exactly its target; all 23 quotas stay within their scaled budget', df.out.easy.T === 14 && df.out.normal.T === 18 && df.out.hard.T === 23 && ['easy', 'normal', 'hard'].every(d => df.out[d].held === 'active' && df.out[d].open === 'met') && Object.keys(df.all).length === 23 && allOk, JSON.stringify(df.out));
+    // ---- Leaving and re-entering: one contextual counter, never stale; a met gate never re-seals.
+    const re = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne();
+      const inside = Q.view().status; feet(600, 528); Q.pump(2, false); const outside = statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent;
+      feet(1150, __room.floor); Q.pump(2); const back = Q.view(); while (Q.g().state === 'active') Q.killOne(); Q.pump(5);
+      feet(600, 528); Q.pump(30, false); feet(1150, __room.floor); Q.pump(120); const again = Q.view();
+      return { inside, outside, back: back.status, met: again.g.state, locks: again.locks, counter: /ELIMINATE/.test(again.status || '') }; })()`);
+    check('quota re-entry: the counter shows only inside the room (none outside, the same true count on return); a met gate stays open with no counter or new seal', /ELIMINATE HOSTILES · 2 \/ 18/.test(re.inside) && !/ELIMINATE/.test(re.outside || '') && /ELIMINATE HOSTILES · 2 \/ 18/.test(re.back) && re.met === 'met' && !re.locks.length && !re.counter, JSON.stringify(re));
+    // ---- A lock never closes on the player standing in its doorway.
+    const dw = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); const c = layout.connectors.find(c => c.id === 'quarantine-crawlway'); feet(c.at[0] - 20, __room.floor); window.__x = player.x;
+      let held = false; for (let i = 0; i < 200 && !Q.alive().length; i++) { Q.pump(); if (story.locks.some(l => l.id === c.id)) held = true; } Q.pump(20);
+      return { held, alive: Q.alive().length, gate: Q.g().state }; })()`);
+    check('quota locks: a lock never seals on the player standing in its doorway (the gate still counts)', !dw.held && dw.alive > 0 && dw.gate === 'active', JSON.stringify(dw));
+    // ---- Objectives and exits: a clearOf console and exit wait on the same gate; the timed escape has no quota.
+    const ob = await g.ev(`(() => { const out = {};
+      // CyberCity: the impound terminal waits on the impound gate.
+      Q.enter('cyber', 'impound'); Q.pump(5); out.terminal = { gate: Q.g().id, locked: anchorSecured('terminal'), near: activeAnchors().includes('terminal') };
+      while (Q.g().state === 'active') if (!Q.killOne()) break; out.terminal.after = anchorSecured('terminal'); out.terminal.state = Q.g().state;
+      // Jungle: the hauler exit waits on the freight gantry gate during the hauler step.
+      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      Q.pump(5); out.exit = { gate: Q.g() && Q.g().id, open: storyExitOpen() }; let k = 0; while (Q.g().state === 'active' && k++ < 60) Q.killOne(); out.exit.after = storyExitOpen(); out.exit.state = Q.g().state;
+      // Station: the timed escape step has no quota anywhere, and its encounters never hold the shuttle.
+      campaignAt('station'); story.step = story.data.steps.findIndex(s => s.timer); beginStep(); out.escape = layout.rooms.filter(r => gateProgress(r.id)).length;
+      return out; })()`);
+    check('quota objectives: the impound terminal stays locked out until the impound gate opens; the Jungle exit waits on the freight gantry gate; the timed escape has no quota', ob.terminal.gate === 'cyber/impound' && ob.terminal.locked && ob.terminal.after === false && ob.exit.gate === 'jungle/freight-gantry' && ob.exit.open === false && ob.exit.after === true && ob.escape === 0, JSON.stringify(ob));
+    // ---- Checkpoint retry: unfinished gates reset deterministically; gates behind the checkpoint are derived as cleared (old saves too).
+    const cp = await g.ev(`(() => { const run = tagged => { campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'jungle', seed: 2024, loadout: defaultLoadout(), elapsed: 0,
+          checkpoint: { step: 0, at: 'annex-door', done: [], fired: ['mast', 'annex'], loadout: defaultLoadout(), elapsed: 0, ...(tagged ? { layout: 'jungle@' + window.SpaceMissions.jungle.version } : {}) } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+        const states = Object.fromEntries(['crash-basin', 'ravine-floor', 'relay-perimeter'].map(id => [id, gateProgress(id)?.state + '/' + (gateProgress(id)?.why || '')]));
+        return { at: sessionEntry.checkpoint && sessionEntry.checkpoint.at, states }; };
+      const a = run(true), b = run(false);
+      // Partial progress, then a checkpoint retry: the unfinished gate starts from zero.
+      window.__room = layout.rooms.find(o => o.id === 'relay-perimeter'); Q.place(); story.fired.add('elves'); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      Q.pump(5); Q.killOne(); Q.killOne(); const mid = Q.g().kills; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); retryCheckpoint(); if (scene) closeScene(true);
+      return { a, b, mid, after: gateProgress('relay-perimeter'), lockAfter: encounterState['lock:relay-perimeter:relay'] || null }; })()`);
+    check('quota checkpoint: resuming at the annex door (current or untagged old save) derives the basin and ravine gates as cleared, leaves the perimeter fresh; a retry mid-fight resets its count to zero', cp.a.at === 'annex-door' && cp.b.at === 'annex-door' && cp.a.states['crash-basin'] === 'released/restored' && cp.a.states['ravine-floor'] === 'released/restored' && cp.a.states['relay-perimeter'].startsWith('idle') && JSON.stringify(cp.a.states) === JSON.stringify(cp.b.states) && cp.mid === 2 && cp.after.kills === 0 && cp.after.state === 'idle' && !cp.lockAfter, JSON.stringify(cp));
+    // ---- FIREFIGHT and Quickplay keep their own rules: no gate, no credit, no quota line.
+    const ff = await g.ev(`(() => { campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; startFirefight('station', 3); for (let i = 0; i < 60 * 8 && !enemies.length; i++) updateGame(STEP_MS);
+      const e = enemies[0]; if (e) damageEnemy(e, 999, 'rifle', 1); for (let i = 0; i < 10; i++) updateGame(STEP_MS);
+      syncStoryHud(); const out = { killed: !!e, gates: (layout.rooms || []).filter(r => gateProgress(r.id)).length, quotaKeys: Object.keys(encounterState).filter(k => k.startsWith('gate:')).length, label: objectivePanel.querySelector('.objective-label').textContent, quotaLine: /ELIMINATE/.test(statusBox.querySelector('.status-text').textContent) && !statusBox.hidden };
+      startQuickplay('cyber'); for (let i = 0; i < 60; i++) updateGame(STEP_MS); out.quick = { story: !!story, gates: Object.keys(encounterState).filter(k => k.startsWith('gate:')).length };
+      return out; })()`);
+    check('quota isolation: FIREFIGHT kills credit no gate and show no quota line (its wave tracker stays); Quickplay has no gates', ff.killed && ff.gates === 0 && ff.quotaKeys === 0 && ff.label === 'FIREFIGHT' && !ff.quotaLine && !ff.quick.story && ff.quick.gates === 0, JSON.stringify(ff));
+    check('quota: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing art: a gate whose families can't deploy releases ("no hostiles could deploy") at 0, never a full count.
+    {
+      const m = await page({ films: false, block: ['**/expansion-enemies/*.webp'] });
+      await m.ev(HELPERS); await m.ev(QH);
+      await m.ev(`Q.enter('jungle', 'crash-basin'); 1`);
+      await m.page.waitForFunction(() => window.__ev(`expansionFailed['jungle-dinosaur'] && expansionFailed['jungle-dark-elf']`), null, { timeout: 15000 }).catch(() => {});
+      const r = await m.ev(`(() => { Q.pump(120); const v = Q.view(); return { g: v.g, locks: v.locks, st: Q.st() }; })()`);
+      check('quota missing art: with both Jungle sheets gone the basin spawns nobody; its gate never seals and reports 0 / target, never met', r.g && r.g.kills === 0 && r.g.state !== 'met' && !r.locks.length && r.st.reduced, JSON.stringify(r));
+      await m.close();
+    }
+  },
+
+  // ------------------------------------------- combat behaviours and the kill economy
+  async combat() {
+    // Seeded Math.random for every page in this group: rolls repeat run to run.
+    const seeded = seed => { let a = seed >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+    const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // A clear stretch of floor with one enemy of the given family \`gap\` ahead of the player.
+      window.arena = (stage, type, gap, keepCover = false) => { campaignAt(stage); quiet(); layout.rooms.forEach(r => { r.encounters = []; }); for (const k of Object.keys(encounterState)) delete encounterState[k];
+        enemies = []; enemyBullets = []; spawnCooldown = 1e9; player.invulnTimer = 0; player.health = 100;
+        const span = Math.abs(gap) + 260;
+        // The first stretch (lowest deck first) clear of walls at body height for the whole fight, cover aside.
+        let region = null, px = 0;
+        const solidIn = (r, x0, x1) => obstacles.some(o => o.role !== 'cover' && o.x < x1 && o.x + o.width > x0 && o.y < r.y - 2 && o.y + o.height > r.y - 140);
+        for (const r of [...layout.regions].sort((a, b) => b.y - a.y)) {
+          for (let x = r.x0 + 300; x + Math.abs(gap) + 300 < r.x1; x += 40) { const lo = Math.min(x, x + gap) - 300, hi = Math.max(x, x + gap) + 300; if (!solidIn(r, lo, hi)) { region = r; px = x; break; } }
+          if (region) break;
+        }
+        if (!region) return null;
+        const ex = px + gap;
+        const lo = Math.min(px, ex) - 300, hi = Math.max(px, ex) + 300;
+        if (!keepCover) { const gone = o => o.role === 'cover' && o.x < hi && o.x + o.width > lo && o.y < region.y + 1 && o.y > region.y - 140; layout.solids = layout.solids.filter(o => !gone(o)); obstacles = obstacles.filter(o => !gone(o)); }
+        feet(px, region.y); player.facing = gap > 0 ? 1 : -1;
+        // Spawns keep 220 px from the player; the enemy is then walked in to the gap.
+        const far = px + Math.sign(gap || 1) * Math.max(260, Math.abs(gap));
+        if (!spawnEnemy({ type, points: [{ x: far, y: region.y, region: region.id, room: 'x' }] })) return null;
+        const e = enemies.at(-1); e.x = ex; e.spawnGrace = 0; e.shootTimer = 0; e.pathRecalcTimer = 0; window.__px = px; window.__py = region.y; window.__e = e; return { px, ex, y: region.y };
+      };
+      window.hold = () => { player.x = __px; player.vx = 0; };
+      1`;
+    const g = await page({ films: false, init: seeded, initArg: 7 });
+    await g.ev(HELPERS); await g.ev(CB);
+    await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'cybercity-thug', 'jungle-dark-elf', 'jungle-dinosaur'].every(t => expansionArt[t] || (warmExpansionArt(t.startsWith('cyber') ? 'cyber' : 'jungle'), false))`), null, { timeout: 20000 }).catch(() => {});
+
+    // ---- Economy: expected drops per kill against the old roll (analytic), over a large seeded sample.
+    const econ = await g.ev(`(() => {
+      const OLD_GOLD = { zombie: [4, 7], ghost: [6, 10], robot: [5, 8], alien: [5, 9] };
+      const OLD_CHANCE = { easy: { zombie: 0.7, ghost: 0, robot: 0.8, alien: 0.75 }, normal: { zombie: 0.62, ghost: 0, robot: 0.72, alien: 0.66 }, hard: { zombie: 0.54, ghost: 0, robot: 0.64, alien: 0.58 } };
+      const value = k => WEAPONS[k].ammoDrop * WEAPONS[k].damage * (WEAPONS[k].pellets || 1);
+      // Relevant: owned, or the next weapon to buy (its rounds bank toward it).
+      const rel = owned => [...owned, WEAPON_KEYS.filter(k => !owned.includes(k)).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0]].filter(Boolean);
+      const oldUsable = (d, fam, owned) => { const t = ENEMY_DROP_TABLES[fam] || []; const W = t.reduce((s, x) => s + x.weight, 0); return W ? OLD_CHANCE[d][fam] * t.filter(x => rel(owned).includes(x.item)).reduce((s, x) => s + x.weight / W * value(x.item), 0) : 0; };
+      const loadouts = { pistol: ['pistol'], rifle: ['pistol', 'rifle'], shotgun: ['pistol', 'rifle', 'shotgun'], all: ['pistol', 'rifle', 'shotgun', 'laser'] };
+      const N = 20000, out = {};
+      for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; out[d] = {};
+        for (const [name, owned] of Object.entries(loadouts)) { for (const k of WEAPON_KEYS) player.ownedWeapons[k] = owned.includes(k);
+          for (const fam of ['zombie', 'ghost', 'robot', 'alien']) { let gold = 0, usable = 0, wasted = 0, health = 0;
+            for (let i = 0; i < N; i++) { const r = rollKillDrops(fam); gold += r.gold; if (r.ammo) { if (rel(owned).includes(r.ammo.key)) usable += value(r.ammo.key); else wasted++; } if (r.health) health++; }
+            const oldGold = (OLD_GOLD[fam][0] + OLD_GOLD[fam][1]) / 2;
+            out[d][name + ':' + fam] = { gold: gold / N / oldGold, usable: oldUsable(d, fam, owned) ? usable / N / oldUsable(d, fam, owned) : (usable ? Infinity : 1), wasted, health: health / N, goldPerKill: +(gold / N).toFixed(2), usablePerKill: +(usable / N).toFixed(2) }; } } }
+      SETTINGS.difficulty = 'normal'; out.scale = AMMO_SCALE; return out; })()`);
+    const vals = (d, key) => Object.entries(econ[d]).filter(([k]) => !key || k.endsWith(key)).map(([, v]) => v);
+    // Kill mix per destination (the baseline playthroughs' economy families): Station all four, CyberCity robot+zombie, Jungle alien+robot, Ruins robot.
+    const MIX = { station: { zombie: 0.42, ghost: 0.22, robot: 0.2, alien: 0.16 }, cyber: { robot: 0.46, zombie: 0.54 }, jungle: { alien: 0.5, robot: 0.5 }, desert: { robot: 1 } };
+    const OLDG = { zombie: 5.5, ghost: 8, robot: 6.5, alien: 7 };
+    const mixGold = d => Object.fromEntries(Object.entries(MIX).map(([st, m]) => [st, +(Object.entries(m).reduce((s, [f, w]) => s + w * econ[d]['rifle:' + f].goldPerKill, 0) / Object.entries(m).reduce((s, [f, w]) => s + w * OLDG[f], 0)).toFixed(3)]));
+    const ng = mixGold('normal'), eg = mixGold('easy');
+    check('economy gold: Normal is 10–15% below the old roll on every destination\'s kill mix; Easy keeps the old amounts; Hard matches Normal', Object.values(ng).every(v => v >= 0.85 && v <= 0.9) && Object.values(eg).every(v => v > 0.98 && v < 1.02) && Object.entries(mixGold('hard')).every(([k, v]) => Math.abs(v - ng[k]) < 0.01), JSON.stringify({ normal: ng, easy: eg }));
+    const usableN = vals('normal').filter(v => v.usable !== 1 || v.usablePerKill), usableE = vals('easy').filter(v => v.usablePerKill), usableH = vals('hard').filter(v => v.usablePerKill);
+    check('economy ammo: usable ammo per kill (owned weapons plus the next purchase) is AMMO_SCALE × the old roll for every loadout and family (±3%): 0.88 on Normal, 0.95 on Hard (whose old roll was already leaner), 1.0 on Easy; never ammo for a weapon beyond the next purchase', usableN.every(v => Math.abs(v.usable - econ.scale.normal) < 0.03) && usableH.every(v => Math.abs(v.usable - econ.scale.hard) < 0.03) && usableE.every(v => Math.abs(v.usable - 1) < 0.03) && econ.scale.normal >= 0.85 && econ.scale.normal <= 0.9 && ['easy', 'normal', 'hard'].every(d => vals(d).every(v => v.wasted === 0)), JSON.stringify(Object.fromEntries(Object.entries(econ.normal).map(([k, v]) => [k, [v.usable.toFixed(3), v.usablePerKill]]))));
+    check('economy difficulty order: usable ammo and gold per kill Easy ≥ Normal ≥ Hard for every loadout; health drops unchanged (22% / 16% / 10%)', Object.keys(econ.normal).every(k => econ.easy[k].usablePerKill >= econ.normal[k].usablePerKill && econ.normal[k].usablePerKill >= econ.hard[k].usablePerKill && econ.easy[k].goldPerKill >= econ.normal[k].goldPerKill) && Math.abs(vals('easy')[0].health - 0.22) < 0.01 && Math.abs(vals('normal')[0].health - 0.16) < 0.01 && Math.abs(vals('hard')[0].health - 0.1) < 0.01, JSON.stringify(vals('normal')[0]));
+
+    // ---- The single defeat path: bullet and grenade kills drop, and the callout names what spawned.
+    const kills = await g.ev(`(() => { const out = [];
+      for (const weapon of ['rifle', 'grenade']) { arena('station', 'zombie', 120); const e = __e; const n = pickups.length, f = floatingTexts.length;
+        const dir = 1; if (weapon === 'grenade') { e.health = 1; grenades.push({ x: e.x + 8, y: e.y + e.height - 8, width: 7, height: 7, vx: 0, vy: 0, fuse: 1, resting: true, bounces: 0, id: 999 }); for (let i = 0; i < 4; i++) updateGame(STEP_MS); }
+        else damageEnemy(e, 99, 'rifle', dir);
+        const spawned = pickups.slice(n).map(p => p.type === 'ammo' ? 'ammo:' + p.ammoType : p.type + (p.type === 'gold' ? ':' + p.value : ''));
+        const label = floatingTexts.slice(f).map(t => t.text).find(t => /^\\+\\d+G/.test(t));
+        out.push({ weapon, gone: !enemies.includes(e), spawned, label }); }
+      return out; })()`);
+    const labelOk = k => { const gold = k.spawned.find(x => x.startsWith('gold:'))?.slice(5); return k.label && k.label.startsWith('+' + gold + 'G') && /\+(PISTOL|RIFLE|SHELLS|CELL)/.test(k.label) === k.spawned.some(x => x.startsWith('ammo')) && /\+HP/.test(k.label) === k.spawned.includes('health'); };
+    check('defeat path: bullet and grenade kills both remove the enemy, drop gold, and show a callout that names exactly what spawned', kills.length === 2 && kills.every(k => k.gone && labelOk(k)), JSON.stringify(kills));
+
+    // ---- Breach Infantry: committed rush; a whiff leaves it rooted in its recovery pose.
+    const zb = await g.ev(`(() => { const run = dodge => { arena('station', 'zombie', 64); const e = __e; let wind = null, strike = null, hp = 100, rooted = null, x0 = null, pose = null;
+        for (let i = 0; i < 60 * 4; i++) { hold(); updateGame(STEP_MS);
+          if (e.windupTimer > 0 && wind === null) wind = i;
+          if (e.attackTimer > 115 && strike === null) { strike = i; if (dodge) { player.x = __px - 140; __px -= 140; } }
+          if (e.recoverTimer > 400 && rooted === null) { rooted = e.recoverTimer; x0 = e.x; pose = enemySprite(e).frame === clipFrame('enemies', 'zombieAttack', 1e6); }
+          if (rooted !== null && e.recoverTimer > 0) { if (Math.abs(e.x - x0) > 0.5) rooted = -1; }
+          if (strike !== null && i > strike + 60) break; }
+        return { wind, strike, telegraphMs: strike !== null && wind !== null ? Math.round((strike - wind) * STEP_MS) : null, hit: player.health < 100, rooted, pose }; };
+      return { stand: run(false), dodge: run(true) }; })()`);
+    check('Breach Infantry: a ≥300 ms windup telegraphs the rush; standing still it lands; dodged, it whiffs and stays rooted ~700 ms in its recovery pose', zb.stand.telegraphMs >= 300 && zb.stand.hit && !zb.dodge.hit && zb.dodge.rooted >= 600 && zb.dodge.pose, JSON.stringify(zb));
+    // Rechecked as it resolves: a crate dropped between them during the windup cancels the strike.
+    const zc = await g.ev(`(() => { arena('station', 'zombie', 64); const e = __e; let canceled = null;
+      for (let i = 0; i < 60 * 2; i++) { hold(); updateGame(STEP_MS); if (e.windupTimer > 0 && e.windupTimer < 120 && !window.__crate) { window.__crate = { x: e.x - 14, y: __py - 30, width: 10, height: 30, role: 'cover' }; obstacles.push(__crate); }
+        if (window.__crate && e.windupTimer === 0) { canceled = { strike: e.attackTimer, recover: e.recoverTimer }; break; } }
+      obstacles = obstacles.filter(o => o !== window.__crate); window.__crate = null; return canceled; })()`);
+    check('Breach Infantry: cover placed during the windup cancels the strike when it resolves', zc && zc.strike === 0 && zc.recover > 0, JSON.stringify(zc));
+
+    // ---- Phase Echo: slower in close, a long feint, then a clean retreat after every strike.
+    const gh = await g.ev(`(() => { arena('station', 'ghost', 110); const e = __e; let wind = null, strike = null, retreat = null, d0 = null, d1 = null, attackedDuring = false;
+      for (let i = 0; i < 60 * 8; i++) { hold(); player.health = 100; updateGame(STEP_MS);
+        if (e.windupTimer > 0 && wind === null) wind = i;
+        if (e.attackTimer > 115 && strike === null) strike = i;
+        if (e.retreatTimer > 0 && retreat === null) { retreat = e.retreatTimer; d0 = Math.abs(e.x - player.x); }
+        if (retreat !== null && e.retreatTimer > 0) { d1 = Math.abs(e.x - player.x); if (e.windupTimer > 0 || e.attackTimer > 115) attackedDuring = true; }
+        if (retreat !== null && e.retreatTimer === 0) break; }
+      return { telegraphMs: strike !== null ? Math.round((strike - wind) * STEP_MS) : null, retreat, opened: d1 - d0, attackedDuring }; })()`);
+    check('Phase Echo: a ≥400 ms feint before contact, then a ~950 ms retreat that opens distance with no attack in it', gh.telegraphMs >= 400 && gh.retreat >= 900 && gh.opened > 40 && !gh.attackedDuring, JSON.stringify(gh));
+
+    // ---- Sentry: holds its lane, a visible brace, downtime after the shot; a lane left mid-brace wastes it.
+    const se = await g.ev(`(() => { const run = leave => { arena('station', 'robot', 240); const e = __e; let brace = null, shot = null, held = 0, moved = 0, bullets = 0, x0 = null, still = 0;
+        for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; const nb = enemyBullets.length; const ex = e.x; updateGame(STEP_MS);
+          if (enemyBullets.length > nb) { bullets++; if (shot === null) shot = i; }
+          if (e.queuedShot && brace === null) brace = i;
+          if (leave && brace !== null) { player.y = __py - 200 - player.height; player.vy = 0; }
+          if (shot !== null && e.holdTimer > 0) { held++; if (Math.abs(e.x - ex) > 0.01) moved++; }
+          if (brace === null && e.holdsLane) { still++; if (Math.abs(e.x - ex) > 0.01) moved++; }
+          if (leave && brace !== null && i > brace + 60) break; if (!leave && shot !== null && i > shot + 50) break; }
+        return { braceMs: shot !== null ? Math.round((shot - brace) * STEP_MS) : null, heldMs: Math.round(held * STEP_MS), moved, bullets, still }; };
+      return { open: run(false), left: run(true) }; })()`);
+    check('Sentry: holds its lane standing still, braces ≥550 ms before the bolt, stands down ≥500 ms after; a lane left mid-brace fires nothing', se.open.braceMs >= 550 && se.open.heldMs >= 500 && se.open.moved === 0 && se.open.bullets === 1 && se.left.bullets === 0, JSON.stringify(se));
+
+    // ---- Ravel Scout: a two-bolt volley from a fair lane (same total damage), then repositions; never point-blank.
+    const rs = await g.ev(`(() => { arena('station', 'alien', 220); const e = __e; const times = [], dmg = []; let repo = null, windDuring = false;
+      for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; const nb = enemyBullets.length; updateGame(STEP_MS);
+        for (const b of enemyBullets.slice(nb)) { times.push(i); dmg.push(b.damage); }
+        if (e.repositionTimer > 0 && repo === null) repo = { left: e.repositionTimer, x: e.x };
+        if (repo && e.repositionTimer > 0 && e.queuedShot) windDuring = true;
+        if (repo && e.repositionTimer === 0) { repo.moved = Math.round(Math.abs(e.x - repo.x)); break; } }
+      const close = (() => { arena('station', 'alien', 60); const c = __e; let wound = false; for (let i = 0; i < 60 * 2; i++) { hold(); c.x = __px + 60; updateGame(STEP_MS); if (c.queuedShot) wound = true; } return wound; })();
+      return { volley: times.length, gapMs: times.length > 1 ? Math.round((times[1] - times[0]) * STEP_MS) : null, total: dmg.reduce((a, b) => a + b, 0), repo, windDuring, pointBlank: close }; })()`);
+    check('Ravel Scout: a two-bolt volley ~200 ms apart totalling 6 on Normal, then a ~700 ms reposition that moves it with no windup; no volley from point-blank (60 px)', rs.volley === 2 && rs.gapMs >= 180 && rs.gapMs <= 240 && rs.total === 6 && rs.repo && rs.repo.left >= 650 && rs.repo.moved > 20 && !rs.windDuring && !rs.pointBlank, JSON.stringify(rs));
+
+    // ---- Threat cap: five Sentries in one lane never brace more than the cap at once, per difficulty.
+    const cap = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; arena('station', 'robot', 200);
+        for (let k = 1; k < 5; k++) { const e0 = __e; spawnEnemy({ type: 'robot', points: [{ x: __px + 260 + k * 90, y: __py, region: regionAt(e0).id, room: 'x' }] }); const r = enemies.at(-1); if (r !== e0) { r.x = __px + 200 + k * 36; r.spawnGrace = 0; r.shootTimer = 0; } }
+        let peak = 0, shots = 0; for (let i = 0; i < 60 * 8; i++) { hold(); player.health = 100; player.invulnTimer = 1e9; const nb = enemyBullets.length; updateGame(STEP_MS); shots += enemyBullets.length > nb ? 1 : 0; peak = Math.max(peak, countThreats()); }
+        out[d] = { peak, shots, n: enemies.length }; } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('threat cap: at most 1 / 2 / 3 high-threat attacks at once on Easy / Normal / Hard (five Sentries in a lane), and they still fire', cap.easy.peak === 1 && cap.normal.peak === 2 && cap.hard.peak <= 3 && cap.easy.shots > 0 && cap.normal.shots > 0 && cap.hard.shots > 0, JSON.stringify(cap));
+
+    // ---- Pause holds a windup; retry clears every attack.
+    const pr = await g.ev(`(() => { arena('station', 'robot', 240); const e = __e; for (let i = 0; i < 200 && !e.queuedShot; i++) { hold(); updateGame(STEP_MS); }
+      const w0 = e.windupTimer; handleMenuInput({ key: 'Escape' }); const paused = gameState; return { w0, paused }; })()`);
+    await wait(700);
+    const pr2 = await g.ev(`(() => { const w1 = __e.windupTimer; handleMenuInput({ key: 'Escape' }); const resumed = gameState; retryStage(); if (scene) closeScene(true);
+      return { w1, resumed, threats: countThreats(), enemies: enemies.filter(e => e.queuedShot || e.special || e.windupTimer > 0).length, bullets: enemyBullets.length }; })()`);
+    check('pause/retry: a Sentry\'s brace is frozen while paused; a retry leaves no attack, threat or bolt in flight', pr.w0 > 0 && pr.paused === 'menu' && pr2.w1 === pr.w0 && pr2.resumed === 'play' && pr2.threats === 0 && pr2.enemies === 0 && pr2.bullets === 0, JSON.stringify({ pr, pr2 }));
+
+    // ---- Expansion families.
+    const ex = await g.ev(`(() => { const out = {};
+      // Thug: a committed dash from further out; a miss holds its recovery pose ~650 ms.
+      { arena('cyber', 'cybercity-thug', 100); const e = __e; let start = null, held = null, hit = false;
+        for (let i = 0; i < 60 * 4; i++) { hold(); player.health = 100; updateGame(STEP_MS); const sp = e.special;
+          if (sp && start === null) { start = Math.round(Math.abs(e.x - player.x)); player.y -= 120; }   // out of its level: the dash misses
+          if (sp && sp.hold > 0 && held === null) held = sp.hold; if (sp && sp.hit) hit = true; if (start !== null && !sp) break; }
+        out.thug = { start, held, hit }; }
+      // Dinosaur: no pounce without landing room; a landing holds vulnerable (double damage) ~600 ms.
+      { arena('jungle', 'jungle-dinosaur', 150); const e = __e; let landed = null, held = 0, dmg = null;
+        for (let i = 0; i < 60 * 5; i++) { hold(); player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); const sp = e.special;
+          if (sp && sp.vulnerable) { held++; if (dmg === null) { const h = e.health; damageEnemy(e, 1, 'pistol', 1); dmg = h - e.health; } }
+          if (landed === null && sp && sp.vulnerable) landed = i; if (landed !== null && !sp) break; }
+        out.dino = { vulnerableMs: Math.round(held * STEP_MS), dmg };
+        arena('jungle', 'jungle-dinosaur', 150); const d = __e; const wall = { x: d.x - 70, y: __py - 60, width: 16, height: 60, role: 'wall' }; obstacles.push(wall);
+        let pounced = false; for (let i = 0; i < 60 * 3; i++) { hold(); updateGame(STEP_MS); if (d.special && d.special.fired) pounced = true; } obstacles = obstacles.filter(o => o !== wall);
+        out.dino.blocked = pounced; }
+      // Dark Elf: breaking the lance's line during its windup costs it 1.5 s.
+      { arena('jungle', 'jungle-dark-elf', 220); const e = __e; let after = null, beam = false;
+        for (let i = 0; i < 60 * 3; i++) { hold(); player.health = 100; const nb = beams.length; updateGame(STEP_MS); if (beams.length > nb) beam = true;
+          if (e.special && !e.special.fired && e.special.t > 60 && !window.__wall) { window.__wall = { x: e.x - 30, y: __py - 80, width: 16, height: 80, role: 'wall' }; obstacles.push(__wall); }
+          if (window.__wall && !e.special) { after = e.shootTimer; break; } }
+        obstacles = obstacles.filter(o => o !== window.__wall); window.__wall = null; out.elf = { cooldown: after, beam }; }
+      // Police: with the lane blocked they push in; with it open they hold.
+      { arena('cyber', 'cybercity-police', 300); const e = __e; const wall = { x: __px + 60, y: __py - 80, width: 16, height: 80, role: 'cover' }; obstacles.push(wall);
+        const d0 = Math.abs(e.x - player.x); let shots = 0; for (let i = 0; i < 60 * 4; i++) { hold(); const nb = enemyBullets.length; updateGame(STEP_MS); if (enemyBullets.length > nb && enemyBullets.at(-1).kind === 'police') shots++; }
+        out.police = { d0: Math.round(d0), d1: Math.round(Math.abs(e.x - player.x)), blocked: Math.round(e.laneBlockedFor || 0), shotsBehindCover: 0 };
+        obstacles = obstacles.filter(o => o !== wall); }
+      return out; })()`);
+    check('thug: a committed dash from ~100 px; when it misses it holds its recovery ~650 ms', ex.thug.start >= 80 && ex.thug.held >= 600 && !ex.thug.hit, JSON.stringify(ex.thug));
+    check('dinosaur: its landing stays vulnerable (double damage) for ≥600 ms; a wall in the arc means no pounce at all', ex.dino.vulnerableMs >= 600 && ex.dino.dmg === 2 && ex.dino.blocked === false, JSON.stringify(ex.dino));
+    check('dark elf: breaking line of sight mid-windup cancels the lance (no beam) and costs it 1.5 s', ex.elf.cooldown >= 1400 && !ex.elf.beam, JSON.stringify(ex.elf));
+    check('police: with their lane blocked by cover they push in (closer than they started)', ex.police.d1 < ex.police.d0 - 30 && ex.police.blocked > 0, JSON.stringify(ex.police));
+
+    // ---- Damage steps by difficulty: modest, ordered.
+    const steps = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; out[d] = Object.fromEntries(Object.entries(EXPANSION).map(([t, def]) => [t, specialDamage(def)])); } SETTINGS.difficulty = 'normal'; return out; })()`);
+    check('damage steps: every expansion attack is Easy < Normal < Hard and no single hit exceeds 11', Object.keys(steps.normal).every(t => steps.easy[t] < steps.normal[t] && steps.normal[t] < steps.hard[t] && steps.hard[t] <= 11), JSON.stringify(steps));
+    check('combat: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
+  // ------------------------------------------- comms panel, objective and status lanes
+  async comms() {
+    const CH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.quiet = () => { for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; story.locks = []; for (const k of Object.keys(encounterState)) if (k.startsWith('lock:')) encounterState[k].state = 'done'; enemies = []; syncDoors(true); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Every announcement, by region (the game's own log of what it spoke).
+      const REG = { 'story-live': 'story', 'status-live': 'status', 'alert-live': 'alert' };
+      window.__said = { story: [], status: [], alert: [] };
+      const push = announceLog.push.bind(announceLog);
+      announceLog.push = e => { __said[REG[e.region]].push(e.text); return push(e); };
+      window.hudNow = () => (syncStoryHud(), { caption: captionBox.hidden ? null : { kind: captionBox.dataset.kind, channel: captionBox.dataset.channel, mode: captionBox.querySelector('.comms-mode').textContent, speaker: captionBox.querySelector('.caption-speaker').textContent, text: captionBox.querySelector('.caption-text').textContent, art: captionBox.querySelector('.comms-frame').dataset.art, mono: captionBox.querySelector('.comms-monogram').textContent, id: story && story.caption && story.caption.line.id },
+        status: statusBox.hidden ? null : { priority: statusBox.dataset.priority, tag: statusBox.querySelector('.status-tag').textContent, text: statusBox.querySelector('.status-text').textContent },
+        objective: objectiveText.textContent, meta: objectiveMeta.textContent,
+        queue: story ? story.queue.map(l => l.text) : [] });
+      1`;
+    // Real events at once: a spoken line, a locked console's hint and objective progress.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(async () => { campaignAt('desert'); quiet(); use('terminal-a');
+        // The gallery is still held: the other terminal is locked out.
+        encounterState['pillared-gallery#0'] = { left: 3, next: 1e9, spawned: 1, stalled: 0 };
+        tp('terminal-b'); tick(8);
+        const both = hudNow(); const line0 = story.caption && story.caption.line.id, left0 = story.caption && story.caption.left;
+        // Then the exit: still locked. Its notice replaces the console hint in the status lane, not the line.
+        toExitLocked(); const exit = hudNow(); const line1 = story.caption && story.caption.line.id, left1 = story.caption && story.caption.left;
+        await new Promise(res => setTimeout(res, 0));
+        return { both, exit, line0, line1, left0, left1, said: JSON.parse(JSON.stringify(__said)) }; })()`.replace('toExitLocked();', `{ const e = layout.exit; feet((e.x0 + e.x1) / 2 - 16, e.y); tick(6); }`));
+      const b = r.both;
+      check('comms + lanes together: the Commando\'s line in the comms panel (Voice, name), the locked terminal as an Alert in the status lane, and "1 of 2" in the objective lane, all visible at once', b.caption && b.caption.id === 'ruins-power' && b.caption.speaker === 'Commando' && b.caption.mode === 'Voice' && b.caption.kind === 'comms' && b.status && b.status.priority === 'critical' && b.status.tag === 'Alert' && /gallery/.test(b.status.text) && /1 of 2/.test(b.meta), JSON.stringify(b));
+      check('exit lockout: the notice goes to the status lane (critical), never into the dialogue queue, and the spoken line keeps playing uninterrupted', r.exit.status && r.exit.status.priority === 'critical' && /archive record/.test(r.exit.status.text) && !r.exit.queue.some(t => /archive record|Rangers/.test(t)) && r.line1 === r.line0 && r.left1 < r.left0 && r.left1 > 0, JSON.stringify({ exit: r.exit, line0: r.line0, line1: r.line1, left0: r.left0, left1: r.left1 }));
+      check('announcements: the line on the dialogue region (with its speaker), the hint and the exit on the alert region, the Use prompt and objective on the status region; no system text in dialogue', r.said.story.some(t => t === 'Commando: One terminal live. One to go.') && r.said.alert.some(t => /gallery/.test(t)) && r.said.alert.some(t => /archive record/.test(t)) && !r.said.story.some(t => /gallery|archive record|Objective|Press E/.test(t)), JSON.stringify(r.said));
+      // Held at the console and bumping the exit for 30 s: each notice is announced once, not every refresh.
+      const rep = await g.ev(`(async () => { await new Promise(res => setTimeout(res, 0)); __said.alert.length = 0; const e = layout.exit;
+        for (let i = 0; i < 30 * 60; i++) { feet((e.x0 + e.x1) / 2 - 16 + (i % 120 < 60 ? 0 : -40), e.y); updateGame(STEP_MS); }
+        tp('terminal-b'); for (let i = 0; i < 30 * 60; i++) { player.vx = 0; updateGame(STEP_MS); }
+        await new Promise(res => setTimeout(res, 0));
+        return { alert: __said.alert.slice(), log: statusLog.filter(n => n.t > 0).slice(-40).map(n => n.key + (n.announced ? '!' : '')) }; })()`);
+      const counts = rep.alert.reduce((m, t) => (m[t] = (m[t] || 0) + 1, m), {});
+      check('no repeated chatter: 30 s against the locked exit and 30 s at the locked console announce each notice at most three times (12 s quiet window), while the lane stays up', Object.values(counts).every(n => n <= 3) && Object.keys(counts).length >= 2, JSON.stringify({ counts, log: rep.log.slice(-8) }));
+      // Countdown: the 30 and 10 marks only, as alerts; the ticking clock stays silent in the objective lane.
+      const t = await g.ev(`(async () => { campaignAt('station'); quiet(); const i = story.data.steps.findIndex(st => st.timer); story.step = i; beginStep(); __said.alert.length = 0; __said.status.length = 0;
+        story.timer = 32000; for (let k = 0; k < 26 * 60; k++) { calm(); updateGame(STEP_MS); }
+        syncStoryHud(); await new Promise(res => setTimeout(res, 0));
+        return { alert: __said.alert.slice(), status: __said.status.filter(x => /second|0:/.test(x)), meta: objectiveMeta.textContent, live: objectiveMeta.getAttribute('aria-live') || objectiveText.getAttribute('aria-live') }; })()`);
+      check('countdown: exactly two alerts (30 and 10 seconds), no per-second announcements; the clock shows in the objective lane', t.alert.join('|') === '30 seconds left.|10 seconds left.' && !t.status.length && /\d:\d\d/.test(t.meta) && !t.live, JSON.stringify(t));
+      // Sector lock: engaging and releasing it are status notices.
+      check('comms lanes: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // Old-layout resume: a status notice, never a line; the opening dialogue is not delayed by it.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(async () => { const lo = defaultLoadout();
+        campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: { stage: 'desert', seed: 2024, loadout: lo, elapsed: 0, checkpoint: { step: 2, at: 'no-such-anchor', done: ['terminal-a', 'terminal-b', 'archive'], fired: [], loadout: lo, elapsed: 0, layout: 'desert@0' } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+        const now = hudNow(); tick(2); const after = hudNow();
+        await new Promise(res => setTimeout(res, 0));
+        return { now, after, step: story.step, said: JSON.parse(JSON.stringify(__said)) }; })()`);
+      check('old-layout resume: the notice is in the status lane (Status, info), not the dialogue queue or panel; resumed from the entry', r.step === 0 && r.now.status && r.now.status.priority === 'info' && r.now.status.tag === 'Status' && /ruins changed/.test(r.now.status.text) && !r.now.queue.some(t => /changed/.test(t)) && !(r.after.caption && /changed/.test(r.after.caption.text)) && r.said.status.some(t => /ruins changed/.test(t)) && !r.said.story.some(t => /changed/.test(t)), JSON.stringify(r));
+      await g.close();
+    }
+    // Missing portrait art: the frame keeps its size and shows initials; the name, channel and line stay.
+    {
+      const sizes = {};
+      for (const blocked of [false, true]) {
+        const g = await page({ films: false, block: blocked ? ['**/assets/story/portrait-*'] : [] });
+        await g.ev(HELPERS); await g.ev(CH);
+        await g.ev(`campaignAt('jungle'); quiet(); story.queue = []; say(['elf-kneel']); tick(2); 1`);
+        await wait(500);
+        const r = await g.ev(`(() => { tick(1); const f = captionBox.querySelector('.comms-frame').getBoundingClientRect(); const c = captionBox.getBoundingClientRect(); return { ...hudNow().caption, frame: [Math.round(f.width), Math.round(f.height)], box: Math.round(c.height), img: !captionBox.querySelector('.caption-portrait').hidden, said: __said.story.slice(-1)[0] }; })()`);
+        sizes[blocked ? 'missing' : 'loaded'] = r;
+        await g.close();
+      }
+      const { loaded: a, missing: m } = sizes;
+      check('missing portrait: speaker identity survives (name, Voice, initials "DE" in the same-size frame); the panel height is unchanged; the line is announced with the name', a.art === 'portrait' && a.img && m.art === 'monogram' && !m.img && m.mono === 'DE' && m.speaker === 'Dark Elf Priestess' && m.mode === 'Voice' && m.frame.join() === a.frame.join() && Math.abs(m.box - a.box) <= 1 && m.said === 'Dark Elf Priestess: Kneel, human. I like my blasphemers at eye level.', JSON.stringify(sizes));
+    }
+    // Channels and the narrator: words, not only colour.
+    {
+      const g = await page({ films: false });
+      await g.ev(HELPERS); await g.ev(CH);
+      const r = await g.ev(`(() => { campaignAt('station'); const out = {};
+        for (const id of ['dock-orders', 'packet-heard', 'analyst-log', 'recorder-log', 'elf-kneel']) { fillCaption(captionBox, lineFor(id)); out[id] = captionBox.dataset.channel + ':' + captionBox.querySelector('.comms-mode').textContent; }
+        fillCaption(captionBox, lineFor('Somewhere above, the relay keeps blinking.')); captionBox.hidden = false;
+        const frame = getComputedStyle(captionBox.querySelector('.comms-frame')).display, head = getComputedStyle(captionBox.querySelector('.comms-head')).display, style = getComputedStyle(captionBox.querySelector('.caption-text')).fontStyle;
+        out.narration = { kind: captionBox.dataset.kind, frame, head, style }; return out; })()`);
+      const rm = await g.ev(`(() => { SETTINGS.effects = 'reduced'; syncStoryHud(); captionBox.hidden = false; story.queue = []; say(['dock-orders']); story.caption = null; updateCaptions(0); showStatus('rm', 'Reduced motion check.', { critical: true }); return { status: statusBox.getAnimations().length, caption: captionBox.getAnimations().length, reduced: storyHud.classList.contains('reduce-motion') }; })()`);
+      check('reduced motion: comms and status appear without animation', rm.reduced && rm.status === 0 && rm.caption === 0, JSON.stringify(rm));
+      check('channel words: Fleet Commander Radio, unknown signal Signal, the Analyst\'s log and the recorder Playback, the Priestess Voice; the narrator has no frame or name and reads italic', r['dock-orders'] === 'radio:Radio' && r['packet-heard'] === 'signal:Signal' && r['analyst-log'] === 'log:Playback' && r['recorder-log'] === 'log:Playback' && r['elf-kneel'] === 'voice:Voice' && r.narration.kind === 'narration' && r.narration.frame === 'none' && r.narration.head === 'none' && r.narration.style === 'italic', JSON.stringify(r));
+      // Skip replays the scene's essential lines once each, through the comms panel with their speakers.
+      const s = await g.ev(`(() => { campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); calm();
+        const id = scene ? scene.id : null; const ess = STORY.SCENES[id].essential || []; closeScene(true); closeScene(true);
+        const shown = []; for (let i = 0; i < 60 * 40 && (story.caption || story.queue.length); i++) { calm(); updateGame(STEP_MS); if (story.caption && shown[shown.length - 1] !== story.caption.line.id) shown.push(story.caption.line.id); }
+        return { id, ess, shown, speakers: ess.map(e => STORY.SPEAKERS[STORY.LINES[e].speaker].label) }; })()`);
+      check('scene Skip: each essential line plays once as a comms caption (with its speaker), even after a second Skip', s.ess.length > 0 && s.ess.every(e => s.shown.filter(x => x === e).length === 1) && s.speakers.every(Boolean), JSON.stringify(s));
+      await g.close();
+    }
+    // Layout: worst caption, longest speaker name, longest status and the objective with progress, all at once,
+    // at 320×568, 390×844, 568×320 and desktop: nothing clipped or off screen, no overlaps with each other,
+    // the touch controls or the player.
+    for (const [label, opts] of [['320×568', { device: 'iPhone SE', viewport: { width: 320, height: 568 } }], ['390×844', { device: 'Pixel 5', viewport: { width: 390, height: 844 } }], ['568×320', { device: 'iPhone SE', viewport: { width: 568, height: 320 } }], ['desktop', {}]]) {
+      const g = await page({ films: false, ...opts });
+      await g.ev(HELPERS); await g.ev(CH);
+      await g.ev(`(() => { campaignAt('desert'); quiet(); use('terminal-a'); story.queue = []; story.caption = null; tp('terminal-b'); tick(2); story.queue = [];
+        const lines = Object.entries(STORY.LINES).sort((a, b) => b[1].text.length - a[1].text.length);
+        const longName = Object.entries(STORY.SPEAKERS).sort((a, b) => b[1].label.length - a[1].label.length)[0][0];
+        story.queue.push({ ...lineFor(lines[0][0]), speaker: longName, signature: 'PKT-06 · 1.4 kHz carrier', id: 'worst' });
+        const hints = [...Object.values(STORY.STAGES).flatMap(st => Object.values(st.anchors).map(a => a.clearHint || '')), ...Object.values(STORY.STAGES).map(st => st.exitLocked || ''), ...Object.values(STORY.STAGES).map(st => st.layoutChanged || '')].sort((a, b) => b.length - a.length);
+        showStatus('worst', hints[0], { critical: true, ms: 60000 });
+        tick(2); return 1; })()`);
+      await wait(400);
+      const r = await g.ev(`(() => { tick(1); const vw = innerWidth, vh = innerHeight; const rect = el => { const b = el.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; };
+        const els = { caption: captionBox, status: statusBox, objective: objectivePanel };
+        const boxes = {}, clip = [], off = [];
+        for (const [k, el] of Object.entries(els)) { if (el.hidden) { off.push(k + ' hidden'); continue; } boxes[k] = rect(el);
+          for (const c of [el, ...el.querySelectorAll('*')]) if (c.getClientRects().length && (c.scrollHeight > c.clientHeight + 1 && getComputedStyle(c).overflow !== 'visible' || c.scrollWidth > c.clientWidth + 1 && c.clientWidth)) { if (c.tagName !== 'IMG' && !c.classList.contains('comms-frame')) clip.push(k + ':' + c.className); }
+          const b = boxes[k]; if (b.l < -0.5 || b.t < -0.5 || b.r > vw + 0.5 || b.b > vh + 0.5) off.push(k); }
+        const hit = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+        const overlaps = [];
+        const ks = Object.keys(boxes); for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) if (hit(boxes[ks[i]], boxes[ks[j]])) overlaps.push(ks[i] + '/' + ks[j]);
+        const controls = document.getElementById('mobile-controls').hidden ? [] : [...document.querySelectorAll('#mobile-controls .control-btn, #mobile-controls .stick')].filter(el => el.getClientRects().length && !el.closest('[hidden]')).map(el => ({ name: el.id || el.className, ...rect(el) }));
+        for (const c of controls) for (const k of ks) if (hit(c, boxes[k])) overlaps.push(k + '/' + c.name);
+        const cb = canvas.getBoundingClientRect(), sx = cb.width / width, z = CAMERA.zoom;
+        const pl = { l: cb.left + (player.x - camera.x) * z * sx, t: cb.top + (player.y - camera.y) * z * sx, r: cb.left + (player.x + player.width - camera.x) * z * sx, b: cb.top + (player.y + player.height - camera.y) * z * sx };
+        for (const k of ks) if (hit(pl, boxes[k])) overlaps.push(k + '/player');
+        return { boxes, clip, off, overlaps, controls: controls.length, cap: hudNow().caption, meta: objectiveMeta.textContent }; })()`);
+      check(`comms layout ${label}: worst caption + longest speaker name + longest alert + objective progress all on screen, unclipped, apart from each other, the touch controls and the player`, !r.clip.length && !r.off.length && !r.overlaps.length && r.cap && r.cap.id === 'worst' && /1 of 2/.test(r.meta) && (label === 'desktop' || r.controls > 0), JSON.stringify(r));
+      check(`comms layout ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
   // ------------------------------------------- UI cues, loading status, title motion
   async polish() {
     // Cue recipes, rendered offline: short, distinct, pitched apart from gunfire and speech.
@@ -798,7 +1392,7 @@ const GROUPS = {
     const statusWatch = () => { window.__statusChanges = []; document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => window.__statusChanges.push(document.querySelector('.boot-status-text').textContent)).observe(document.getElementById('boot-status'), { subtree: true, childList: true, characterData: true })); };
     {
       const g = await page({ boot: false, init: statusWatch });
-      await g.page.route('**/assets/sprites/manifest.json', async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
+      await g.page.route(globPath('**/assets/sprites/manifest.json'), async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
       await g.page.reload(); await wait(400);
       const loading = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, role: document.getElementById('boot-status').getAttribute('role'), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
       await g.page.click('#launch-game');
@@ -818,7 +1412,7 @@ const GROUPS = {
     {
       const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
       const p = await context.newPage();
-      await p.route('**/SPACE_COMMANDO/index.js', r => r.abort());
+      await p.route(globPath('**/SPACE_COMMANDO/index.js'), r => r.abort());
       await p.goto(ORIGIN + BASE);
       const g = { page: p, close: () => context.close() };
       await wait(15600);
@@ -975,7 +1569,7 @@ const GROUPS = {
       await g.close();
     }
     // Missing and stalled media: each reaches the docking scene once and nothing is left over.
-    for (const [label, opts, prep, waitMs] of [['missing', { block: ['**/station-hangar-approach.mp4'] }, null, 1500], ['stalled', {}, async p => p.route('**/station-hangar-approach.mp4', () => {}), 9800]]) {
+    for (const [label, opts, prep, waitMs] of [['missing', { block: ['**/station-hangar-approach.mp4'] }, null, 1500], ['stalled', {}, async p => p.route(globPath('**/station-hangar-approach.mp4'), () => {}), 9800]]) {
       const g = await page(opts);
       if (prep) await prep(g.page);
       await g.page.keyboard.press('Enter'); await wait(150);
@@ -1194,7 +1788,7 @@ const GROUPS = {
       await g.close();
     }
     // Films: skip, load failure and stall each reach the docking scene exactly once.
-    for (const [label, opts, prep] of [['skipped', {}, null], ['missing', { block: ['**/station-hangar-approach.mp4'] }, null], ['stalled', {}, async p => p.route('**/station-hangar-approach.mp4', () => {})]]) {
+    for (const [label, opts, prep] of [['skipped', {}, null], ['missing', { block: ['**/station-hangar-approach.mp4'] }, null], ['stalled', {}, async p => p.route(globPath('**/station-hangar-approach.mp4'), () => {})]]) {
       const g = await page({ ...opts, boot: false });
       if (prep) await prep(g.page);
       await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
@@ -1235,7 +1829,7 @@ const GROUPS = {
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 1.6e6 / 8, uploadThroughput: 750e3 / 8 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     let bytes = 0; cdp.on('Network.loadingFinished', e => { bytes += e.encodedDataLength; });
-    await p.route(`**${BASE}index.js`, async route => { const resp = await route.fetch(); route.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1') }); });
+    await p.route(globPath(`**${BASE}index.js`), async route => { const resp = await route.fetch(); route.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1') }); });
     const t0 = Date.now();
     await p.goto(ORIGIN + BASE, { waitUntil: 'commit' });
     await p.waitForSelector('#launch-game', { state: 'visible' }); const splash = Date.now() - t0;

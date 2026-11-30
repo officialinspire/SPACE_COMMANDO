@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { ROOT } from './serve.mjs';
+import * as RELEASE from '../tools/release.mjs';
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -169,6 +170,7 @@ const LAYOUT = sandbox.SpaceStation;
 
 
 // ------------------------------------------------ authored campaign missions
+const quotaIds = new Set();
 {
   const src = fs.readFileSync(file('index.js'), 'utf8');
   const movSrc = src.slice(src.indexOf('  const MOVEMENT = {'), src.indexOf('};', src.indexOf('  const MOVEMENT = {')) + 2);
@@ -224,6 +226,36 @@ const LAYOUT = sandbox.SpaceStation;
       }
     }
     check(`mission ${data.mission}: every encounter draws from its room's allowlist and names real steps and triggers`, !badSets.length, badSets.join('; '));
+    // Kill quotas: opt-in, on required gates only (a room whose connectors
+    // lock for the step, or whose clear an anchor or the exit waits on),
+    // never on optional rooms or timed steps; a stable id; one per room and
+    // step; a target between half and 85% of the budget on every difficulty
+    // (so blocked lanes or a stray enemy can't strand it); and every locked
+    // room of an untimed step carries one.
+    const SCALE = { easy: 0.8, normal: 1, hard: 1.25 };
+    const quotaBad = [];
+    const gateRoom = (roomId, stepId) => mission.connectors.some(c => c.lock?.room === roomId && c.lock.steps.includes(stepId)) ||
+      Object.values(data.anchors).some(a => a.clearOf === roomId) || mission.exit.clearOf === roomId;
+    for (const room of mission.rooms) for (const [i, set] of (room.encounters || []).entries()) {
+      if (!set.quota) continue;
+      const q = set.quota, where = `${room.id}#${i}`;
+      if (q.id !== `${data.mission}/${room.id}` && !String(q.id).startsWith(`${data.mission}/${room.id}`)) quotaBad.push(`${where}: id ${q.id}`);
+      if (quotaIds.has(q.id + ':' + set.steps.join())) quotaBad.push(`${where}: duplicate id`); quotaIds.add(q.id + ':' + set.steps.join());
+      if (room.optional) quotaBad.push(`${where}: optional room`);
+      if (set.steps.some(id => data.steps.find(st => st.id === id)?.timer)) quotaBad.push(`${where}: timed step`);
+      if (!set.steps.some(id => gateRoom(room.id, id))) quotaBad.push(`${where}: not a gate`);
+      if ((room.encounters || []).filter(o => o.quota && o.steps.some(id => set.steps.includes(id))).length > 1) quotaBad.push(`${where}: two quotas for a step`);
+      for (const [d, k] of Object.entries(SCALE)) {
+        const budget = Math.round(set.budget * k), target = Math.max(1, Math.min(budget, Math.round(q.kills * k)));
+        if (!Number.isInteger(q.kills) || target < 3 || target > budget * 0.85 || target < budget * 0.5) quotaBad.push(`${where}: ${d} target ${target} of ${budget}`);
+      }
+    }
+    for (const c of mission.connectors) for (const stepId of c.lock?.steps || []) {
+      if (data.steps.find(st => st.id === stepId)?.timer) continue;
+      const room = mission.rooms.find(r => r.id === c.lock.room);
+      if (!(room.encounters || []).some(set => set.quota && set.steps.includes(stepId))) quotaBad.push(`lock ${c.id}: ${room.id} has no quota for ${stepId}`);
+    }
+    check(`mission ${data.mission}: kill quotas sit on required gates only, with stable ids and achievable difficulty-scaled targets; every untimed locked room has one`, !quotaBad.length, quotaBad.join('; '));
     // Wide bodies (the dinosaurs) need a long enough run at some entry of every set they're in.
     const runs = [];
     for (const room of mission.rooms) for (const [i, set] of (room.encounters || []).entries()) for (const id of Object.keys(set.roster)) {
@@ -326,6 +358,17 @@ const LAYOUT = sandbox.SpaceStation;
   const flaky = { ...LAYOUT, buildAuthored: (m, c, o) => { calls++; if (!m.safe) throw new Error('probe'); return LAYOUT.buildAuthored(m, c, o); } };
   const fb = FF.build('cyber', 99, flaky, config);
   check('firefight: generation retries a bounded number of times, then uses the known-safe arena', fb.fallback && fb.mission.safe && fb.attempt === 6 && calls === 7 && fb.tried.length === 6);
+}
+
+// ------------------------------------------------ release marker
+{
+  // tools/release.mjs: version.json, the HTML's build meta and every ?v= agree, and no busted file changed since the build.
+  const r = RELEASE.check();
+  check(`release: version.json, index.html's commando-build meta and every ?v= agree on build ${r.build}, and no busted JS/CSS/manifest changed since it`, r.ok, r.problems.join('; '));
+  check('release: build IDs compare numerically by segment', RELEASE.compareBuild('2026.11.30.2', '2026.11.30.10') < 0 && RELEASE.compareBuild('2026.12.01.1', '2026.11.30.9') > 0 && RELEASE.compareBuild('2026.11.30.1', '2026.11.30.1') === 0);
+  // Subpath-safe: every busted reference is relative (no leading slash, no origin).
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  check('release: the stylesheet, scripts and marker are referenced by relative URLs (subpath safe)', !/(?:href|src)="\/(?!\/)[^"]*\?v=/.test(html) && /new URL\('version.json', document.baseURI\)/.test(html));
 }
 
 console.log(`\nnode checks: ${pass} passed, ${fail} failed${fail ? '\n  ' + failures.join('\n  ') : ''}`);

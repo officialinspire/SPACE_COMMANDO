@@ -503,12 +503,18 @@ body[data-effects="reduced"] .title-light { display: none; }
 
 /* ------------------------------------------------- story overlays (HUD) */
 .story-hud { position: absolute; inset: 0; pointer-events: none; font-size: clamp(10px, 1.85cqw, 15px); }
-.story-objective {
+.story-lanes {
   position: absolute;
   /* Just under the HUD band: 1.78% + its height (11.12% of the playfield at scale 1). */
   top: calc(1.78% + 11.12% * var(--hud-scale) + 0.7%);
   left: 1.1%;
   max-width: min(44%, 360px);
+  display: grid;
+  justify-items: start;
+  gap: .35em;
+}
+.story-objective {
+  max-width: 100%;
   padding: .35em .7em .45em;
   background: #11151ae8;
   border: 1px solid var(--line);
@@ -582,7 +588,7 @@ body[data-effects="reduced"] .title-light { display: none; }
   .hud-strip { left: 0; top: auto; bottom: calc(100% + 6px); width: min(100%, 520px); }
   .game-stage { padding-top: calc(min(100vw, 520px) * 50 / 402 + 6px); }
   .story-hud { font-size: 12px; }
-  .story-objective { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 402); left: 0; max-width: 100%; }
+  .story-lanes { top: auto; bottom: calc(100% + 12px + min(100cqw, 520px) * 50 / 402); left: 0; max-width: 100%; }
   .story-caption { top: calc(100% + 6px); right: 0; width: 100%; }
 }
 
@@ -1083,3 +1089,117 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 @media (orientation: portrait) {
   .shop-grid { grid-template-columns: 1fr; }
 }
+
+/* ================================================ comms and status lanes
+   Three layers, each with one job. Comms: a speaking character (framed
+   portrait or initials, a channel word, the name, the line) or the
+   narrator. Objective: the task, its progress and the Use prompt. Status:
+   short system notices (locked exits and consoles, sector locks, resume
+   notices, countdown marks), tagged Status or Alert in words, not only
+   colour. */
+.story-caption { align-items: center; gap: .65em; padding: .45em .8em .5em .45em; }
+.comms-frame {
+  position: relative;
+  flex: 0 0 auto;
+  width: 3.5em;
+  height: 3.5em;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 2px solid var(--faction);
+  border-radius: 3px;
+  background: #151b22 repeating-linear-gradient(0deg, #ffffff07 0 1px, transparent 1px 3px);
+}
+/* Tactical corner ticks over the frame. */
+.comms-frame::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--faction), var(--faction)) left top / 7px 2px no-repeat,
+    linear-gradient(var(--faction), var(--faction)) left top / 2px 7px no-repeat,
+    linear-gradient(var(--faction), var(--faction)) right bottom / 7px 2px no-repeat,
+    linear-gradient(var(--faction), var(--faction)) right bottom / 2px 7px no-repeat;
+  opacity: .85;
+}
+.story-caption .comms-frame .caption-portrait { width: 100%; height: 100%; border: 0; border-radius: 0; object-fit: cover; background: none; }
+.comms-monogram { font: 700 1.25em/1 var(--display); letter-spacing: .04em; color: var(--faction); }
+.comms-frame[data-art="portrait"] .comms-monogram { display: none; }
+.story-caption p { display: grid; gap: .12em; min-width: 0; }
+.comms-head { display: flex; flex-wrap: wrap; align-items: center; gap: .15em .5em; }
+.comms-mode {
+  font: 700 .7em/1.5 var(--data);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  padding: 0 .45em;
+  border-radius: 2px;
+  color: #0b0e12;
+  background: var(--faction);
+}
+.comms-mode:empty { display: none; }
+.story-caption .caption-speaker { overflow-wrap: anywhere; }
+.story-caption .caption-text { font-size: 1.05em; line-height: 1.38; overflow-wrap: anywhere; }
+/* Recordings and unknown signals read as playback: an outlined chip. */
+.story-caption[data-channel="log"] .comms-mode, .story-caption[data-channel="signal"] .comms-mode { color: var(--faction); background: none; box-shadow: inset 0 0 0 1px var(--faction); }
+/* Narrator: no speaker, no frame; centred, italic, between hairlines. */
+.story-caption[data-kind="narration"] { justify-content: center; text-align: center; padding: .5em 1.1em; border: 1px solid #59616b; border-left-width: 1px; background: #0a0d11eb; }
+.story-caption[data-kind="narration"] .comms-frame, .story-caption[data-kind="narration"] .comms-head { display: none; }
+.story-caption[data-kind="narration"] p { padding: .1em 0; border-block: 1px solid #ffffff1f; }
+.story-caption[data-kind="narration"] .caption-text { font-style: italic; font-weight: 500; color: #dfe4e8; }
+
+.story-status {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: .5em;
+  max-width: 100%;
+  padding: .28em .65em .32em;
+  background: #11151af0;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--cyan);
+  border-radius: 4px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: #eef2f5;
+}
+.status-tag {
+  flex: 0 0 auto;
+  font: 700 .72em/1.45 var(--data);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  padding: 0 .4em;
+  border-radius: 2px;
+  color: var(--cyan);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+/* Critical: filled tag, red edge, heavier frame, and the word Alert. */
+.story-status[data-priority="critical"] { background: #240f11f4; border-color: #a8493f; border-left: 4px solid #ff8a7a; box-shadow: 0 0 0 1px #ff8a7a40, 0 3px 12px #000a; }
+.story-status[data-priority="critical"] .status-tag { color: #1a0b0b; background: #ff8a7a; box-shadow: none; }
+.story-status.enter { animation: caption-in .18s ease-out; }
+.story-hud.reduce-motion .story-status.enter { animation: none; }
+@media (orientation: portrait) {
+  /* Status drops onto the top of the playfield, just under the HUD strip. */
+  .story-status { font-size: 11.5px; position: absolute; left: 0; top: calc(100% + 18px + min(100cqw, 520px) * 50 / 402); width: max-content; max-width: min(100cqw - 8px, 520px); }
+}
+/* Short portrait phones (320×568 class): the comms panel tightens so the
+   worst line still clears the Menu/Shop/Reload row. */
+@media (orientation: portrait) and (max-height: 667px) {
+  .story-hud { font-size: 11px; }
+  .story-caption { gap: .5em; padding: .3em .6em .35em .35em; }
+  .comms-frame { width: 3em; height: 3em; }
+  .story-caption .caption-text { font-size: 1.02em; line-height: 1.28; }
+  .story-caption .caption-signature { margin-top: .1em; }
+}
+
+/* --------------------------------------------- splash: check for update
+   A quiet secondary control under the boot status; Tap to start stays the
+   primary action. Its status line keeps one line of space so the layout
+   never jumps. */
+.update-check { display: grid; justify-items: center; gap: 6px; margin-top: 14px; }
+.update-button { min-height: 40px; padding: 6px 16px; font-size: 14px; background: #10161dcc; border: 1px solid var(--line); color: #dfe6ec; }
+.update-button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.update-status { margin: 0; min-height: 1.35em; font: 600 13px/1.35 var(--data, inherit); letter-spacing: .03em; color: #b9c4cd; text-align: center; max-width: 34ch; }
+.update-status[data-state="available"] { color: var(--amber); }
+.update-status[data-state="current"], .update-status[data-state="updated"] { color: var(--cyan); }
+.update-status[data-state="error"], .update-status[data-state="propagating"] { color: #f0b48a; }

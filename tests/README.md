@@ -49,6 +49,10 @@ node tests/playthrough.mjs --stage=jungle --route=canopy --phone
 node tests/playthrough.mjs --stage=cyber --difficulty=hard
 ```
 
+```bash
+node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1
+```
+
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.
 - `smoke.mjs` takes about 70 s. `--perf` adds a throttled startup and frame-pacing report, and `--list` prints the group names.
 - `serve.mjs` serves the game for manual play at http://localhost:8080/ and http://localhost:8080/SPACE_COMMANDO/.
@@ -184,6 +188,105 @@ Jungle on seed 4 in phone portrait took 2:29.
 
 All of these were wins with no deaths. The bot also requeued 4–16 opponents per run, and gave up at most one. FIREFIGHT has no design time budget: the five waves are a tunable start in firefight.js.
 
+## Combat and economy tuning
+
+All values live in `index.js` (`RANGED`, `CLOSE_ATTACK`, `THREAT_CAP`, `EXPANSION`, `KILL_GOLD`, `GOLD_SCALE`, `AMMO_DROP_CHANCE`, `AMMO_SCALE`). Each change is one number or flag, so each can be reverted on its own. Every attack still needs sight, range, the camera view and the end of spawn grace to start. Each one checks again as it resolves.
+
+**Close threats** are dodged or punished after a miss:
+
+| Family | Before | Now |
+| --- | --- | --- |
+| Breach Infantry (`zombie`) | 270 ms windup, a small 2.2 rush | 320 ms windup, then a committed 320 ms rush at 3.6 (about 44 px, enough to reach from its 72 px trigger). A miss leaves it rooted for 720 ms in the lunge's recovery pose. Cover dropped during the windup cancels the strike. |
+| Phase Echo (`ghost`) | 310 ms windup | Drifts in at 0.6× speed inside 150 px, then a 440 ms feint windup. After every strike, hit or miss, it backs off for 950 ms and can't attack. |
+| Thug (`cybercity-thug`) | Dash from 70 px | Dash from 105 px. A missed dash holds its recovery frame for 650 ms. |
+| Dinosaur (`jungle-dinosaur`) | Pounce with a short vulnerable landing | Needs floor under the whole arc and no bulkhead across it (low cover is cleared). The landing stays vulnerable (double damage) for another 600 ms. The pounce is rechecked as it resolves. |
+
+**Ranged threats** are broken by leaving their lane or line of sight:
+
+| Family | Before | Now |
+| --- | --- | --- |
+| Sentry (`robot`) | 420 ms windup, then roams | Holds its lane (stands still within ±70 px of its range on the player's level). Braces for 560 ms, then stands down for 520 ms after the bolt. A lane left mid-brace fires nothing. |
+| Ravel Scout (`alien`) | One 6-damage bolt | A two-bolt volley 200 ms apart (3 + 3, the same total), never from closer than 90 px. Then it repositions for 700 ms. |
+| Police (`cybercity-police`) | Holds range | Holds while its lane is open. Once the lane has been blocked for 700 ms it pushes in to 110 px. |
+| Dark Elf (`jungle-dark-elf`) | A lance broken by cover retries after 360 ms | Retries after 1500 ms. |
+
+Hit points, projectile speeds and per-hit damage are unchanged. A volley splits its total, and the difficulty steps stay ±2. `THREAT_CAP` allows at most 1, 2 or 3 windups, strikes, volleys or specials at once on Easy, Normal or Hard.
+
+**Kill drops.** The old roll was measured first, with expected values over a seeded sample of 20,000 rolls per family, loadout and difficulty (the smoke `combat` group).
+
+- **Gold:** each family's old range, scaled by `GOLD_SCALE` with unbiased rounding. That is −12% on Normal and Hard on every destination's kill mix. Easy is unchanged.
+- **Ammo:** rolled only for weapons the player owns or the next one they can buy (rounds for that weapon bank toward the purchase). Ammo further ahead, like the laser cells the old roll dropped on Station and in the Jungle, is never rolled. The chance is scaled so expected usable rounds are `AMMO_SCALE` × the old roll for that loadout: 0.88 on Normal, 0.95 on Hard (whose old roll was already leaner, so it stays below Normal), 1.0 on Easy.
+- **Callout:** the `+DROP` callout now names what spawned, for example `+5G +RIFLE +HP`. Bullet and grenade kills share the same path.
+- **Unchanged:** authored caches, initial kits, FIREFIGHT restocks, health drops and shop prices. No reduction stacks on another.
+
+**Measured runs** (`playthrough.mjs --profile=first-clear --rng=1`; FIREFIGHT seeds 1 and 2; before → after). Per run, gold per kill fell 7–17% (about −11% on average). Usable ammo per kill varied −32% to +21% per run (the exact expectation is −12%).
+
+| Run | Gold/kill | End gold | End rifle rounds | Emergency lock releases |
+| --- | --- | --- | --- | --- |
+| Station crawlway / catwalk | 6.82 / 7.07 → 6.35 / 6.39 | 674 / 774 → 528 / 622 | 82 / 79 → 75 / 94 | 0 / 1 → 0 / 1 (timeouts) |
+| CyberCity tunnel / roof | 6.01 / 6.12 → 5.37 / 5.46 | 586 / 637 → 471 / 578 | 123 / 171 → 90 / 109 | 0 → 0 |
+| Ruins tunnel / gallery | 6.60 / 6.39 → 5.76 / 5.84 | 670 / 654 → 618 / 572 | 255 / 300 → 250 / 230 | 0 → 0 |
+| Jungle, 3 seeds × 2 routes | 6.6–7.1 → 5.5–5.9 | ravine 3–74, canopy 119–384 → ravine 0–8, canopy 22–305 | — | 3 → 1 timeouts in 6 runs |
+| FIREFIGHT CyberCity / Ruins / Jungle | 5.9–6.7 → 5.1–5.9 | all won 5/5 | 110–350 → 98–290 | — |
+| Station Hard crawlway | 7.19 → 6.30 | 787 → 573 | 93 → 95 | 1 → 1 (no ammo) |
+| Jungle Hard canopy, 3 seeds | 6.4–6.9 → 5.8–6.0 | 353–425 → 363–385 | 100–162 → 103–166 | 0 → 0 |
+
+Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle runs vary from run to run even with a fixed `--rng`, because expansion sprites load at different times. Its rows span three seeds.
+
+- **Hard ravine-floor:** the first-clear bot death-loops here (15 retries) on the ravine's dinosaurs both before and after the change. Before: 2 of 2 runs, one never clearing. After: 2 of 3 runs, neither clearing; the third cleared with 3 deaths. This is still unresolved and needs a human pass.
+- **Expert profile on Station:** it never picks up drops, so it still runs dry. Emergency releases stayed at 6 in total (no-ammo releases 4 → 6, timeouts 2 → 0).
+- **Arc check:** an earlier arc check that also treated low cover and ceilings as blocking stopped dinosaur pounces at relay-perimeter. That doubled the Hard canopy deaths and added a lock timeout. It now blocks only bulkheads and doors.
+
+**Evidence:** all of this is automated (the smoke `combat` group and the bots above). No human has played the new behaviors yet. Touch and keyboard counterplay rely on existing moves (step back, crouch behind cover, change deck, jump) and the timings above, not on a new input.
+
+## Kill quotas
+
+Required gates carry an opt-in `quota: { id, kills }` on their encounter set in `missions.js`. These are rooms whose connectors lock for an untimed step, or whose clear a console (`clearOf`) or the exit waits on: 23 gates across the four missions. Optional rooms, the hold-step archive uplink and the timed Station escape have none. FIREFIGHT keeps its wave tracker, and Quickplay keeps its rules.
+
+- **Target:** about 75% of the room's spawn budget on Normal, scaled with the budget on Easy (×0.8) and Hard (×1.25) and never above it. Station quarantine is 14 / 18 / 23 of 19 / 24 / 30. The node checks hold every target between 50% and 85% of its scaled budget and at least 3. They also require a quota on every untimed locked room.
+- **One query:** `gateProgress(room)` drives the room's doors, the consoles and exit that wait on it, and the status lane. While the player is in the room, the lane shows `ELIMINATE HOSTILES · k / T`. The count updates quietly, without an announcement. On the last kill it shows `<gate> clear · T / T`. One gate shows at a time, and the line leaves with the player.
+- **Credit:** only through `damageEnemy`'s defeat path, once per enemy, for an enemy of that set standing in its room. Bullets and grenades count the same, one each. Strays from other spawners, defeats outside the room and despawns never count.
+- **Despawns:** a despawned set enemy gives its slot back, up to 3 times per set; after that the slot is lost and recorded.
+- **Once met:** the set sends nobody more, and the gate never re-seals.
+- **Degraded and failsafe:** when blocked lanes, lost slots or missing art leave fewer hostiles to come than the target needs, the gate opens once everything left is dealt with. The existing failsafes still apply: out of ammo, the lock-time limit, and leaving by an unsealed way (that one opens only the doors). A release says why (`<gate> released: you are out of ammo · 3 / 18`) and keeps the true count. It never shows an unearned `T / T`.
+- **Checkpoints:** gate state isn't saved. On a resume, current or old untagged saves alike, a quota room wholly behind the checkpoint with no unfinished objective waiting on it counts as cleared and stays quiet. Every other gate of the step starts from zero, and so does a retry.
+
+**Measured** (`playthrough.mjs --profile=first-clear --rng=1`, before → after this pass). Rooms now end at their quota rather than their whole budget, so Normal runs are shorter:
+
+| Run | Before | After |
+| --- | --- | --- |
+| Station crawlway / catwalk | 8:05 / 8:11 | 6:38 / 6:09 |
+| CyberCity tunnel / roof | 6:34 / 6:23 | 5:24 / 5:24 |
+| Ruins tunnel / gallery | 6:56 / 8:04 | 5:31 / 6:55 |
+
+- **Normal:** end gold stayed above 400 on Station, CyberCity and the Ruins, and every gate opened on its quota. There were no "no ammo" releases, and one Jungle ravine timeout, as in the last pass.
+- **Hard Station:** 6 route runs over 3 seeds on each side. The first-clear bot's pistol starvation happens in 2 of 6 either way: it buys 5-gold pistol rounds instead of saving for the rifle. Emergency releases went from 15 to 11 in total.
+- **Pacing:** these quotas take the missions further below their 15-minute design budget. Raising `kills` toward 85% of each budget is the lever, if human play shows that's needed.
+
+## Releases and Check for update
+
+GitHub Pages publishes `main` as is (the "pages build and deployment" run; there is no build step and no service worker). One build ID ties a release together:
+
+```bash
+node tools/release.mjs
+```
+
+This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
+
+- **`version.json`:** the marker, with the build and a content hash of every busted file.
+- **`index.html`:** its `<meta name="commando-build">`, plus `?v=<build>` on the stylesheet and every script.
+- **Data manifests:** `index.js` reads the meta and adds the same `?v=` to the sprite, environment, expansion and weapon-icon manifests it fetches.
+
+`node tools/release.mjs --check` (also run by the node checks) fails if any of these disagree, or if a busted file changed without a release. Run the release last, after the final edit, and commit its output with the change.
+
+**Check for update** sits on the Tap to Start splash, under the boot status:
+
+- **Checking:** it fetches `version.json` relative to the page (subpath safe) with `cache: 'no-store'`, a cache-busting query and an 8 s timeout. It shows *Checking for update…*, then *Up to date · build N*, *Update available · build N*, or *Could not check for updates · try again* (offline, missing or malformed marker, timeout).
+- **Updating:** *Update now* does one cache-busted `location.replace` to the same URL, adding `cu=<build>&cb=<ts>` and keeping the URL's own parameters and hash. The new page compares its baked build with `cu`. It reports *Updated to build N*, or, when the CDN still serves the old HTML, *Build N is still reaching this server · try again in a minute*. It then removes `cu` and `cb` from the address bar. It never reloads on its own, so it can't loop.
+- **Tap to start:** it works throughout. Starting the game drops any pending check or navigation, so a late reply changes nothing. The control never starts the game by click, Enter or Space, and it keeps keyboard focus while busy.
+- **Storage:** campaign saves, settings and FIREFIGHT records are untouched; an update is only a navigation.
+- **Older tabs:** pages from builds before the updater get it on their next normal reload. GitHub Pages serves HTML with a 10-minute cache.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -294,6 +397,39 @@ All of these were wins with no deaths. The bot also requeued 4–16 opponents pe
   - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
+- **Kill quotas (`--only=quota`):**
+  - **Threshold:** the gate holds its locks, its clear rule and its counter at every kill up to T−1 and opens all three on the T-th. Easy, Normal and Hard each open at exactly their target, and all 23 targets stay within their budgets.
+  - **Credit:** a three-enemy grenade credits exactly three. Hits on the dead, strays and out-of-room defeats add nothing.
+  - **Despawns:** a despawn gives its slot back three times, then the slot is lost.
+  - **Failsafes:** blocked lanes degrade the gate to a release with the true count. Running out of ammo releases with the reason. Missing art never seals and never shows met.
+  - **Rooms:** re-entry shows the same count and no stale counter outside the room. No lock closes on a player in its doorway.
+  - **Objectives:** the impound terminal and the Jungle exit wait on their gates, and the timed escape has no quota.
+  - **Checkpoints:** a resume derives the gates behind it as cleared, for current and old saves alike, and a retry resets the unfinished gate to zero.
+  - **Isolation:** FIREFIGHT and Quickplay have no gates.
+- **Combat behaviors and the kill economy (`--only=combat`), with a seeded `Math.random`:**
+  - **Economy:** expected gold and usable ammo per kill against the old roll, for every family, loadout and difficulty. Easy ≥ Normal ≥ Hard, health drops are unchanged, and no ammo is rolled beyond the next purchase.
+  - **Defeat path:** bullet and grenade kills share one path, and the callout names exactly what spawned.
+  - **Close attacks:** the Breach Infantry telegraph, a hit when standing still, a rooted whiff when dodged, and cancellation by cover at resolve. The Phase Echo feint and its retreat window.
+  - **Ranged attacks:** the Sentry's lane hold, brace and downtime, and a wasted brace when the lane is left. The Ravel Scout's volley spacing and damage, its reposition, and no volley from point-blank.
+  - **Expansion families:** a whiff hold for the thug, the dinosaur's vulnerable landing (and a wall stopping its pounce), the Dark Elf's line-of-sight penalty, and police pushing in on a blocked lane.
+  - **Limits:** the threat cap on each difficulty. Pause freezes a brace, and retry clears every attack. Damage steps are ordered by difficulty.
+- **Check for update (`--only=updater`), on both mounts:**
+  - **Up to date:** against the served marker, with the marker below the page's path, a cache-busting query, and every script and stylesheet loaded with `?v=<build>`.
+  - **Could not check:** a missing marker (404), offline, a malformed marker, and a marker that never answers (8 s timeout).
+  - **Tap to start:** it still works during a check, and a late reply after starting is ignored.
+  - **Keyboard and click:** Enter, Space and clicks on the control never start the game.
+  - **Update available, then Update now:** against a fresh deployment, it shows Updated, the URL is tidied, its parameters and hash are kept, and there is exactly one navigation. Against stale HTML, it shows "still reaching this server", with no reload loop.
+  - **In flight:** Tap to start during an in-flight update keeps the current build.
+  - **Storage:** localStorage is identical after an update.
+  - **Phones:** at 320×568, 568×320 and 390×844 the splash controls stay on screen without overlap.
+- **Comms panel, objective and status lanes (`--only=comms`):**
+  - **Layers together:** real Ruins events show at once. The Commando's progress line is in the comms panel, the locked console's hint is an Alert in the status lane, and "1 of 2" is in the objective lane.
+  - **System notices stay out of dialogue:** the exit lockout and the old-layout resume notice go to the status lane only. They never enter `story.queue` or the comms panel, and the line already playing isn't delayed or cut.
+  - **Announcements:** each notice uses its own region (dialogue, status or alert). Thirty seconds at a locked exit or console announce each notice at most three times (a 12 s quiet window). The countdown gives exactly two alerts, at 30 s and 10 s, and none per second.
+  - **Speaker identity without art:** with portraits blocked, the frame keeps its size and shows initials. The name, the channel word and the panel height are unchanged, and the line is announced with the name.
+  - **Channel and narrator treatment:** each line carries a channel word (Radio, Signal, Playback, Voice). Narrator lines get a frameless italic treatment. The panel and lanes appear without animation under reduced motion.
+  - **Skip:** each essential line plays once as a comms caption, even after a second Skip.
+  - **Layout at 320×568, 390×844, 568×320 and desktop:** the longest line under the longest speaker name, the longest alert and the objective with progress, all at once. Nothing is clipped or off screen, and nothing overlaps another layer, the touch controls or the player.
 - **Menu cues, loading status and title motion (`--only=polish`):**
   - **Cues:** the four synthesized recipes (tick, confirm, back, denied) are rendered offline. Each is under 0.25 s and distinct, pitched high to low in that order.
   - **Cue triggers:** keyboard arrows tick only when the selection moves, Enter confirms, Escape goes back, and a changed setting ticks. Hover and focus moved by a re-render are silent. A click or tap confirms once, and the touch Menu button ticks once. Locked FIREFIGHT and Quickplay sound denied.
