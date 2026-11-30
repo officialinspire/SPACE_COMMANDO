@@ -1191,3 +1191,15 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .story-caption .caption-text { font-size: 1.02em; line-height: 1.28; }
   .story-caption .caption-signature { margin-top: .1em; }
 }
+
+/* --------------------------------------------- splash: check for update
+   A quiet secondary control under the boot status; Tap to start stays the
+   primary action. Its status line keeps one line of space so the layout
+   never jumps. */
+.update-check { display: grid; justify-items: center; gap: 6px; margin-top: 14px; }
+.update-button { min-height: 40px; padding: 6px 16px; font-size: 14px; background: #10161dcc; border: 1px solid var(--line); color: #dfe6ec; }
+.update-button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.update-status { margin: 0; min-height: 1.35em; font: 600 13px/1.35 var(--data, inherit); letter-spacing: .03em; color: #b9c4cd; text-align: center; max-width: 34ch; }
+.update-status[data-state="available"] { color: var(--amber); }
+.update-status[data-state="current"], .update-status[data-state="updated"] { color: var(--cyan); }
+.update-status[data-state="error"], .update-status[data-state="propagating"] { color: #f0b48a; }

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { ROOT } from './serve.mjs';
+import * as RELEASE from '../tools/release.mjs';
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -357,6 +358,17 @@ const quotaIds = new Set();
   const flaky = { ...LAYOUT, buildAuthored: (m, c, o) => { calls++; if (!m.safe) throw new Error('probe'); return LAYOUT.buildAuthored(m, c, o); } };
   const fb = FF.build('cyber', 99, flaky, config);
   check('firefight: generation retries a bounded number of times, then uses the known-safe arena', fb.fallback && fb.mission.safe && fb.attempt === 6 && calls === 7 && fb.tried.length === 6);
+}
+
+// ------------------------------------------------ release marker
+{
+  // tools/release.mjs: version.json, the HTML's build meta and every ?v= agree, and no busted file changed since the build.
+  const r = RELEASE.check();
+  check(`release: version.json, index.html's commando-build meta and every ?v= agree on build ${r.build}, and no busted JS/CSS/manifest changed since it`, r.ok, r.problems.join('; '));
+  check('release: build IDs compare numerically by segment', RELEASE.compareBuild('2026.11.30.2', '2026.11.30.10') < 0 && RELEASE.compareBuild('2026.12.01.1', '2026.11.30.9') > 0 && RELEASE.compareBuild('2026.11.30.1', '2026.11.30.1') === 0);
+  // Subpath-safe: every busted reference is relative (no leading slash, no origin).
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  check('release: the stylesheet, scripts and marker are referenced by relative URLs (subpath safe)', !/(?:href|src)="\/(?!\/)[^"]*\?v=/.test(html) && /new URL\('version.json', document.baseURI\)/.test(html));
 }
 
 console.log(`\nnode checks: ${pass} passed, ${fail} failed${fail ? '\n  ' + failures.join('\n  ') : ''}`);

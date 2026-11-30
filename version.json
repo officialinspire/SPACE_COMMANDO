@@ -1,0 +1,16 @@
+{
+  "build": "2026.11.30.3",
+  "files": {
+    "styles.css": "5d545640f795",
+    "combat-audio.js": "5734de9f6d83",
+    "station-layout.js": "a9e69b9b7a11",
+    "missions.js": "a163ca0253e5",
+    "story.js": "927d663be4a6",
+    "firefight.js": "6fd2cebcdb72",
+    "index.js": "2d6d34b9f1f4",
+    "assets/sprites/manifest.json": "0d88c6ec65a6",
+    "assets/environments/manifest.json": "d116c8fd0acf",
+    "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",
+    "assets/ui/weapon-icons/manifest.json": "285ada60518f"
+  }
+}

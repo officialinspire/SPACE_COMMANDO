@@ -41,6 +41,8 @@ import vm from 'node:vm';
 import { start } from './serve.mjs';
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
+// Route patterns match the URL's path, whatever its query (the release's ?v=<build>).
+const globPath = glob => { const re = new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$'); return url => re.test(url.origin + url.pathname); };
 
 const arg = (k, d) => (process.argv.find(a => a.startsWith(`--${k}=`)) || '').split('=')[1] || d;
 const stage = arg('stage', 'station');
@@ -293,7 +295,7 @@ window.__bot = (opts) => {
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.route('**/SPACE_COMMANDO/index.js', async r => { const resp = await r.fetch(); r.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1'), headers: { ...resp.headers(), 'content-type': 'text/javascript' } }); });
+    await page.route(globPath('**/SPACE_COMMANDO/index.js'), async r => { const resp = await r.fetch(); r.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1'), headers: { ...resp.headers(), 'content-type': 'text/javascript' } }); });
     await page.goto(origin + '/SPACE_COMMANDO/');
     // The normal entry point: splash, intro, title, Star Map, Continue, film, docking scene.
     if (phone || portrait) await page.tap('#launch-game'); else await page.click('#launch-game');

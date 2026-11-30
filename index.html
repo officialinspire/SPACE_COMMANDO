@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="commando-build" content="2026.11.30.3">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a1019">
   <title>SPACE COMMANDO | Orbital Station Shooter</title>
@@ -20,7 +21,7 @@
   <meta name="twitter:image" content="https://officialinspire.github.io/SPACE_COMMANDO/assets/ui/orbital-breach-social.jpg">
   <meta name="twitter:image:alt" content="An armored commando looks out through a breached orbital hangar.">
   <link rel="preload" href="assets/fonts/BarlowCondensed-Bold.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2026.11.30.3">
 </head>
 <body data-boot="start">
   <main class="game-shell">
@@ -124,6 +125,13 @@
       <!-- Real readiness of the game script and its sprite atlases; Tap to
            start works throughout. Announced once per change. -->
       <p id="boot-status" class="boot-status" role="status" data-state="loading"><span class="spinner" aria-hidden="true"></span><span class="boot-status-text">Loading game data…</span></p>
+      <!-- Check for update: compares this page's build with the published
+           release marker (version.json) and, on request, reloads the newer
+           build. It never starts the game and never reloads on its own. -->
+      <div class="update-check">
+        <button id="update-check" class="system-button update-button" type="button">Check for update</button>
+        <p id="update-status" class="update-status" role="status" data-state="idle"></p>
+      </div>
     </section>
   </div>
 
@@ -205,6 +213,10 @@
 
       function begin() {
         if (document.body.dataset.boot !== 'start') return;
+        // Starting mid-check or mid-update: this build plays, and the pending
+        // check or navigation is dropped.
+        upToken++;
+        if (upStatus.dataset.state === 'applying') { window.stop?.(); setUpdate('idle'); }
         document.body.dataset.boot = 'intro';
         leave(splash, 180);
         intro.hidden = false;
@@ -217,6 +229,88 @@
         }
         waitForVideo();
         video.play().then(() => { video.muted = false; }).catch(finishIntro);
+      }
+
+      // ---- Check for update (same-origin version.json, see tools/release.mjs).
+      const BUILD = document.querySelector('meta[name="commando-build"]')?.content || '';
+      const upButton = document.getElementById('update-check');
+      const upStatus = document.getElementById('update-status');
+      const UP = {
+        idle: () => '',
+        checking: () => 'Checking for update…',
+        current: b => `Up to date · build ${b}`,
+        available: b => `Update available · build ${b}`,
+        error: () => 'Could not check for updates · try again',
+        applying: b => `Updating to build ${b}…`,
+        updated: b => `Updated to build ${b}`,
+        propagating: b => `Build ${b} is still reaching this server · try again in a minute`
+      };
+      const compareBuild = (a, b) => {
+        const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+        for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return Math.sign(d); }
+        return 0;
+      };
+      let upToken = 0, upTarget = null;
+      const onSplash = () => document.body.dataset.boot === 'start';
+      function setUpdate(state, build = '') {
+        upStatus.dataset.state = state;
+        upStatus.textContent = UP[state](build);
+        upButton.textContent = state === 'available' ? 'Update now' : 'Check for update';
+        // Busy, not disabled: a disabled button would drop keyboard focus to
+        // the page, and the next Space would start the game.
+        upButton.setAttribute('aria-disabled', String(state === 'checking' || state === 'applying'));
+      }
+      async function checkUpdate() {
+        // A newer request supersedes an older one; a reply after the player
+        // has started the game changes nothing.
+        const token = ++upToken;
+        setUpdate('checking');
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), 8000);
+        try {
+          const url = new URL('version.json', document.baseURI);
+          url.searchParams.set('t', Date.now().toString(36));
+          const response = await fetch(url, { cache: 'no-store', signal: abort.signal, credentials: 'same-origin' });
+          if (!response.ok) throw new Error(String(response.status));
+          const marker = await response.json();
+          if (!marker || typeof marker.build !== 'string' || !/^\d+(\.\d+)*$/.test(marker.build)) throw new Error('bad marker');
+          if (token !== upToken || !onSplash()) return;
+          if (BUILD && compareBuild(marker.build, BUILD) > 0) { upTarget = marker.build; setUpdate('available', marker.build); }
+          else setUpdate('current', BUILD || marker.build);
+        } catch {
+          if (token === upToken && onSplash()) setUpdate('error');
+        } finally { clearTimeout(timer); }
+      }
+      // A fresh, cache-busted navigation to the same page, keeping the URL's
+      // own parameters and hash; the new page checks that it got the build.
+      function applyUpdate() {
+        if (!upTarget) return;
+        setUpdate('applying', upTarget);
+        const url = new URL(location.href);
+        url.searchParams.set('cu', upTarget);
+        url.searchParams.set('cb', Date.now().toString(36));
+        location.replace(url.href);
+      }
+      upButton.addEventListener('click', event => {
+        event.stopPropagation();
+        if (upButton.getAttribute('aria-disabled') === 'true') return;
+        if (upStatus.dataset.state === 'available') applyUpdate();
+        else checkUpdate();
+      });
+      // Enter or Space on this button is for the button, not Tap to start.
+      upButton.addEventListener('keydown', event => event.stopPropagation());
+      // Arrived from an update: confirm the build actually served (a CDN may
+      // still hand out the old one), then tidy the URL. Never reloads again.
+      {
+        const url = new URL(location.href);
+        const wanted = url.searchParams.get('cu');
+        if (wanted !== null) {
+          url.searchParams.delete('cu');
+          url.searchParams.delete('cb');
+          history.replaceState(history.state, '', url.href);
+          if (BUILD && compareBuild(BUILD, wanted) >= 0) setUpdate('updated', BUILD);
+          else setUpdate('propagating', wanted);
+        }
       }
 
       splash.addEventListener('click', begin);
@@ -240,11 +334,11 @@
       });
     })();
   </script>
-  <script src="combat-audio.js"></script>
-  <script src="station-layout.js"></script>
-  <script src="missions.js"></script>
-  <script src="story.js"></script>
-  <script src="firefight.js"></script>
-  <script src="index.js"></script>
+  <script src="combat-audio.js?v=2026.11.30.3"></script>
+  <script src="station-layout.js?v=2026.11.30.3"></script>
+  <script src="missions.js?v=2026.11.30.3"></script>
+  <script src="story.js?v=2026.11.30.3"></script>
+  <script src="firefight.js?v=2026.11.30.3"></script>
+  <script src="index.js?v=2026.11.30.3"></script>
 </body>
 </html>

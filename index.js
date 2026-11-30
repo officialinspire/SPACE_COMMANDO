@@ -22,7 +22,12 @@
 (() => {
   const legacySprites = loadSpriteImage(new URL('space-commando-sprite-sheet.png', document.baseURI));
   const atlases = {};
-  const manifestURL = new URL('assets/sprites/manifest.json', document.baseURI);
+  // The release's build ID (tools/release.mjs stamps it into index.html):
+  // data manifests are fetched with it, so a new release never pairs new
+  // code with a cached manifest. Images resolve against the manifest's path.
+  const BUILD_QUERY = document.querySelector('meta[name="commando-build"]')?.content || '';
+  const versioned = file => { const url = new URL(file, document.baseURI); if (BUILD_QUERY) url.searchParams.set('v', BUILD_QUERY); return url; };
+  const manifestURL = versioned('assets/sprites/manifest.json');
   let artReady = false;
 
   // Runs fn once the boot screen is done, including when that happened
@@ -378,7 +383,7 @@
   // Environment images load in the background; a stage whose art is
   // missing draws with the station terrain or flat colours instead.
   const envArt = {};
-  const envManifestURL = new URL('assets/environments/manifest.json', document.baseURI);
+  const envManifestURL = versioned('assets/environments/manifest.json');
   // The manifests are small and read at once; each stage's images are
   // requested by warmStageArt(): when that stage is entered or picked on the
   // Star Map, and otherwise one stage at a time once play has started.
@@ -451,7 +456,7 @@
     return stageEnemies(stageId).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
   }
   const expansionArt = {};
-  const expansionManifestURL = new URL('assets/sprites/expansion-enemies/manifest.json', document.baseURI);
+  const expansionManifestURL = versioned('assets/sprites/expansion-enemies/manifest.json');
   const expansionEntries = fetch(expansionManifestURL).then(r => r.ok ? r.json() : null)
     .then(manifest => Object.entries(manifest?.enemies || {}).filter(([type, entry]) => EXPANSION[type] && entry.clips?.special && entry.specialAttack))
     .catch(() => []);
@@ -554,7 +559,7 @@
 
   async function loadWeaponIcons() {
     try {
-      const url = new URL('assets/ui/weapon-icons/manifest.json', document.baseURI);
+      const url = versioned('assets/ui/weapon-icons/manifest.json');
       const response = await fetch(url);
       if (!response.ok) return;
       const manifest = await response.json();

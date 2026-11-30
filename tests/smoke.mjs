@@ -15,6 +15,8 @@ import { createRequire } from 'node:module';
 import { start } from './serve.mjs';
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
+// Route patterns match the URL's path, whatever its query (the release's ?v=<build>).
+const globPath = glob => { const re = new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$'); return url => re.test(url.origin + url.pathname); };
 
 const args = process.argv.slice(2);
 const only = (args.find(a => a.startsWith('--only=')) || '').slice(7).split(',').filter(Boolean);
@@ -47,12 +49,12 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
   p.on('request', r => requests.push(r.url()));
   p.on('requestfailed', r => failed.push(`${r.url()} ${r.failure()?.errorText}`));
   p.on('response', r => { if (r.status() >= 400) failed.push(`${r.url()} ${r.status()}`); });
-  await p.route(`**${base}index.js`, async route => {
+  await p.route(globPath(`**${base}index.js`), async route => {
     const resp = await route.fetch();
     const body = (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1');
     route.fulfill({ response: resp, body, headers: { ...resp.headers(), 'content-type': 'text/javascript' } });
   });
-  for (const pattern of block) await p.route(pattern, r => r.abort());
+  for (const pattern of block) await p.route(globPath(pattern), r => r.abort());
   await p.goto(ORIGIN + base);
   const ev = s => p.evaluate(x => window.__ev(x), s);
   const g = { context, page: p, ev, errors, requests, failed, close: () => context.close() };
@@ -725,6 +727,147 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- splash: check for update
+  async updater() {
+    const fs = await import('node:fs');
+    const BUILD = JSON.parse(fs.readFileSync(new URL('../version.json', import.meta.url), 'utf8')).build;
+    const NEWER = BUILD.split('.').map((n, i, a) => i === a.length - 1 ? Number(n) + 1 : n).join('.');
+    // A splash page with version.json answered by `marker` (an object, a status number, 'abort', or 'hang').
+    const open = async ({ base = BASE, query = '', marker = null, device, viewport, delay = 0, doc = null } = {}) => {
+      const context = await browser.newContext(device ? { ...devices[device], ...(viewport ? { viewport } : {}) } : { viewport: viewport || { width: 1280, height: 720 } });
+      const p = await context.newPage();
+      const errors = [], navs = [], markers = [], requests = [], loads = [];
+      p.on('load', () => loads.push(p.url()));
+      p.on('pageerror', e => errors.push(String(e)));
+      p.on('framenavigated', f => { if (f === p.mainFrame()) navs.push(f.url()); });
+      p.on('request', r => requests.push(r.url()));
+      await p.route(globPath('**/version.json'), async route => {
+        markers.push(route.request().url());
+        const m = typeof marker === 'function' ? marker() : marker;
+        if (delay) await new Promise(r => setTimeout(r, delay));
+        if (m === 'abort') return route.abort('internetdisconnected');
+        if (m === 'hang') return;   // never answers
+        if (typeof m === 'number') return route.fulfill({ status: m, body: 'Not found' });
+        if (m) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(m) });
+        return route.continue();
+      });
+      // The destination of an update: `doc(url)` may rewrite the served HTML (a fresh or a stale deployment).
+      if (doc) await p.route(url => url.pathname === base && url.searchParams.has('cu'), async route => {
+        const resp = await route.fetch(); const body = doc(await resp.text(), new URL(route.request().url()));
+        if (body === null) return;   // held: an in-flight navigation
+        route.fulfill({ response: resp, body, headers: { ...resp.headers(), 'content-type': 'text/html' } });
+      });
+      await p.goto(ORIGIN + base + query);
+      await p.evaluate(() => { localStorage.setItem('updater-probe', 'kept'); });
+      const state = () => p.evaluate(() => ({ state: document.getElementById('update-status').dataset.state, text: document.getElementById('update-status').textContent, button: document.getElementById('update-check').textContent, disabled: document.getElementById('update-check').getAttribute('aria-disabled') === 'true', focus: document.activeElement && document.activeElement.id, boot: document.body.dataset.boot, url: location.href }));
+      const waitState = (...states) => p.waitForFunction(s => s.includes(document.getElementById('update-status').dataset.state), states, { timeout: 12000 }).catch(() => {});
+      return { context, p, errors, navs, markers, requests, loads, state, waitState, close: () => context.close() };
+    };
+    for (const base of ['/SPACE_COMMANDO/', '/']) {
+      // Up to date: the live marker matches the page; the marker is fetched below the page's own path, bypassing caches.
+      const a = await open({ base });
+      await a.p.click('#update-check'); await a.waitState('current', 'error');
+      const s = await a.state();
+      const req = a.markers[0] && new URL(a.markers[0]);
+      const busted = a.requests.filter(u => /\.(js|css)(\?|$)/.test(new URL(u).pathname + '?') && new URL(u).origin === ORIGIN && !/version\.json/.test(u)).filter(u => /(index|story|missions|firefight|station-layout|combat-audio)\.js|styles\.css/.test(u));
+      check(`updater ${base}: "Up to date · build ${BUILD}" against the live marker, fetched at ${base}version.json with a cache-busting query; the stylesheet and scripts load with ?v=${BUILD}`, s.state === 'current' && s.text === `Up to date · build ${BUILD}` && req && req.pathname === base + 'version.json' && req.searchParams.has('t') && s.boot === 'start' && busted.length >= 7 && busted.every(u => new URL(u).searchParams.get('v') === BUILD), JSON.stringify({ s, marker: a.markers[0], busted: busted.length }));
+      check(`updater ${base}: no console errors`, !a.errors.length, a.errors.join(' | '));
+      await a.close();
+    }
+    // Missing marker, offline, a hung server, a malformed marker: "Could not check"; Tap to start still works after.
+    for (const [label, marker] of [['missing marker (404)', 404], ['offline', 'abort'], ['malformed marker', { build: 'latest' }]]) {
+      const b = await open({ marker });
+      await b.p.click('#update-check'); await b.waitState('error', 'current', 'available');
+      const s = await b.state();
+      await b.p.click('#launch-game');
+      check(`updater ${label}: "Could not check for updates · try again"; the button stays usable and Tap to start still starts`, s.state === 'error' && /Could not check/.test(s.text) && !s.disabled && (await b.state()).boot === 'intro', JSON.stringify(s));
+      await b.close();
+    }
+    {
+      const b = await open({ marker: 'hang' });
+      await b.p.click('#update-check'); const mid = await b.state(); await wait(8600); const s = await b.state();
+      check('updater timeout: a marker that never answers shows "Checking" (button disabled), then gives up after 8 s with "Could not check"', mid.state === 'checking' && mid.disabled && s.state === 'error', JSON.stringify({ mid, s }));
+      await b.close();
+    }
+    // Tap to start during a check: the game starts; the late answer changes nothing.
+    {
+      const b = await open({ marker: { build: NEWER }, delay: 1500 });
+      await b.p.click('#update-check'); const mid = await b.state(); await b.p.click('#launch-game'); await wait(2200);
+      const s = await b.state();
+      check('updater concurrency: Tap to start works while checking; the answer arriving after the game started leaves the splash state alone (no stale "Update available")', mid.state === 'checking' && s.boot === 'intro' && s.state === 'checking', JSON.stringify({ mid, s }));
+      await b.close();
+    }
+    // The update control never starts the game itself, by click, Enter or Space.
+    {
+      const b = await open({ marker: 404 });
+      await b.p.click('#update-check'); await b.waitState('error'); await b.p.focus('#update-check'); await b.p.keyboard.press('Enter'); await b.p.keyboard.press('Space'); await b.waitState('error'); await b.p.keyboard.press('Space'); await b.waitState('error');
+      const s = await b.state();
+      check('updater input: clicking, Enter and Space on Check for update (also while it is busy) never start the game, and keyboard focus stays on it', s.boot === 'start' && s.focus === 'update-check', JSON.stringify(s));
+      await b.close();
+    }
+    // Update available → Update now: a cache-busted navigation that keeps the URL's own parameters and hash.
+    // Fresh deployment: the destination is the new build → "Updated to build N". Stale HTML (CDN still old) → "still reaching this server", no further reload.
+    for (const [label, fresh] of [['fresh deployment', true], ['stale HTML after the update', false]]) {
+      const b = await open({ query: '?lang=en&debug=0#title', marker: { build: NEWER }, doc: html => fresh ? html.replace(/<meta name="commando-build" content="[^"]*">/, `<meta name="commando-build" content="${NEWER}">`) : html });
+      await b.p.click('#update-check'); await b.waitState('available');
+      const av = await b.state();
+      await Promise.all([b.p.waitForNavigation({ timeout: 10000 }).catch(() => {}), b.p.click('#update-check')]);
+      await b.p.waitForFunction(() => ['updated', 'propagating'].includes(document.getElementById('update-status').dataset.state), null, { timeout: 10000 }).catch(() => {});
+      await wait(1200);
+      const s = await b.state();
+      const dest = b.navs.find(u => /[?&]cu=/.test(u)) || '';
+      const kept = await b.p.evaluate(() => localStorage.getItem('updater-probe'));
+      const u = new URL(s.url);
+      check(`updater ${label}: "Update available · build ${NEWER}" → Update now navigates with cu/cb added and lang, debug and #title kept; ${fresh ? `"Updated to build ${NEWER}"` : '"still reaching this server · try again"'}; the URL is tidied, localStorage kept, exactly one navigation (no reload loop)`,
+        av.state === 'available' && av.button === 'Update now' && /[?&]cu=/.test(dest) && /[?&]cb=/.test(dest) && /lang=en/.test(dest) && /debug=0/.test(dest) &&
+        s.state === (fresh ? 'updated' : 'propagating') && (fresh ? s.text === `Updated to build ${NEWER}` : /still reaching this server/.test(s.text)) &&
+        !u.searchParams.has('cu') && !u.searchParams.has('cb') && u.searchParams.get('lang') === 'en' && u.searchParams.get('debug') === '0' && u.hash === '#title' && kept === 'kept' && b.loads.length === 2 && s.boot === 'start',
+        JSON.stringify({ av, s, navs: b.navs, loads: b.loads, kept }));
+      await b.close();
+    }
+    // In-flight navigation: Tap to start while the update is still loading keeps this build and drops the navigation.
+    // (Playwright can't evaluate while a navigation is pending, so the page reports its states on the console.)
+    {
+      const b = await open({ marker: { build: NEWER } });
+      const seen = [];
+      b.p.on('console', m => { if (m.text().startsWith('UPD ')) seen.push(m.text().slice(4)); });
+      await b.p.route(url => url.pathname === BASE && url.searchParams.has('cu'), async route => { await wait(1500); route.abort(); });
+      await b.p.click('#update-check'); await b.waitState('available');
+      await b.p.evaluate(() => {
+        new MutationObserver(() => console.log('UPD ' + document.getElementById('update-status').dataset.state + '|' + document.body.dataset.boot)).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-state', 'data-boot'] });
+        setTimeout(() => document.getElementById('update-check').click(), 0);
+        setTimeout(() => document.getElementById('launch-game').click(), 400);
+      });
+      await wait(2600);
+      const s = await b.state();
+      check('updater in-flight: Tap to start during "Updating…" plays the current build (the pending navigation is dropped, no false success)', seen.some(x => x.startsWith('applying|start')) && s.boot !== 'start' && !/[?&]cu=/.test(s.url) && s.state !== 'updated' && b.loads.length === 1, JSON.stringify({ seen, s, loads: b.loads }));
+      await b.close();
+    }
+    // Saves survive an update; mobile readability of the splash with the control.
+    {
+      const b = await open({ marker: { build: NEWER }, doc: html => html.replace(/<meta name="commando-build" content="[^"]*">/, `<meta name="commando-build" content="${NEWER}">`) });
+      await b.p.evaluate(() => { localStorage.setItem('spaceCommandoCampaign', JSON.stringify({ probe: 1 })); });
+      const before = await b.p.evaluate(() => JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)]))));
+      await b.p.click('#update-check'); await b.waitState('available');
+      await Promise.all([b.p.waitForNavigation({ timeout: 10000 }).catch(() => {}), b.p.click('#update-check')]); await wait(800);
+      const after = await b.p.evaluate(() => JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)]))));
+      check('updater storage: every localStorage key (campaign, settings, FIREFIGHT records, the probe) is identical after an update', before === after && /updater-probe/.test(after), JSON.stringify({ before: before.slice(0, 200), after: after.slice(0, 200) }));
+      await b.close();
+    }
+    for (const [label, device, viewport] of [['320×568', 'iPhone SE', { width: 320, height: 568 }], ['568×320', 'iPhone SE', { width: 568, height: 320 }], ['390×844', 'Pixel 5', { width: 390, height: 844 }]]) {
+      const b = await open({ device, viewport, marker: { build: NEWER } });
+      await b.p.tap('#update-check'); await b.waitState('available');
+      const r = await b.p.evaluate(() => { const box = id => document.getElementById(id).getBoundingClientRect(); const els = ['launch-game', 'update-check', 'update-status', 'boot-status'].map(id => [id, box(id)]);
+        const vw = innerWidth, vh = innerHeight; const off = els.filter(([, b]) => b.left < 0 || b.right > vw || b.top < 0 || b.bottom > vh).map(([id]) => id);
+        const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; const over = [];
+        for (let i = 0; i < els.length; i++) for (let j = i + 1; j < els.length; j++) if (hit(els[i][1], els[j][1])) over.push(els[i][0] + '/' + els[j][0]);
+        return { off, over, button: Math.round(box('update-check').height), font: parseFloat(getComputedStyle(document.getElementById('update-status')).fontSize) }; });
+      const s = await b.state();
+      check(`updater ${label}: Tap to start, the boot status, Check for update and its status all on screen without overlap; the button ≥ 40 px tall; tapping it shows "Update available" and leaves the splash up`, !r.off.length && !r.over.length && r.button >= 40 && r.font >= 12 && s.state === 'available' && s.boot === 'start', JSON.stringify({ r, s }));
+      await b.close();
+    }
+  },
+
   // ------------------------------------------- kill quotas on authored gates
   async quota() {
     const QH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
@@ -1249,7 +1392,7 @@ const GROUPS = {
     const statusWatch = () => { window.__statusChanges = []; document.addEventListener('DOMContentLoaded', () => new MutationObserver(() => window.__statusChanges.push(document.querySelector('.boot-status-text').textContent)).observe(document.getElementById('boot-status'), { subtree: true, childList: true, characterData: true })); };
     {
       const g = await page({ boot: false, init: statusWatch });
-      await g.page.route('**/assets/sprites/manifest.json', async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
+      await g.page.route(globPath('**/assets/sprites/manifest.json'), async r => { await new Promise(res => setTimeout(res, 2500)); r.continue(); });
       await g.page.reload(); await wait(400);
       const loading = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, role: document.getElementById('boot-status').getAttribute('role'), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
       await g.page.click('#launch-game');
@@ -1269,7 +1412,7 @@ const GROUPS = {
     {
       const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
       const p = await context.newPage();
-      await p.route('**/SPACE_COMMANDO/index.js', r => r.abort());
+      await p.route(globPath('**/SPACE_COMMANDO/index.js'), r => r.abort());
       await p.goto(ORIGIN + BASE);
       const g = { page: p, close: () => context.close() };
       await wait(15600);
@@ -1426,7 +1569,7 @@ const GROUPS = {
       await g.close();
     }
     // Missing and stalled media: each reaches the docking scene once and nothing is left over.
-    for (const [label, opts, prep, waitMs] of [['missing', { block: ['**/station-hangar-approach.mp4'] }, null, 1500], ['stalled', {}, async p => p.route('**/station-hangar-approach.mp4', () => {}), 9800]]) {
+    for (const [label, opts, prep, waitMs] of [['missing', { block: ['**/station-hangar-approach.mp4'] }, null, 1500], ['stalled', {}, async p => p.route(globPath('**/station-hangar-approach.mp4'), () => {}), 9800]]) {
       const g = await page(opts);
       if (prep) await prep(g.page);
       await g.page.keyboard.press('Enter'); await wait(150);
@@ -1645,7 +1788,7 @@ const GROUPS = {
       await g.close();
     }
     // Films: skip, load failure and stall each reach the docking scene exactly once.
-    for (const [label, opts, prep] of [['skipped', {}, null], ['missing', { block: ['**/station-hangar-approach.mp4'] }, null], ['stalled', {}, async p => p.route('**/station-hangar-approach.mp4', () => {})]]) {
+    for (const [label, opts, prep] of [['skipped', {}, null], ['missing', { block: ['**/station-hangar-approach.mp4'] }, null], ['stalled', {}, async p => p.route(globPath('**/station-hangar-approach.mp4'), () => {})]]) {
       const g = await page({ ...opts, boot: false });
       if (prep) await prep(g.page);
       await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
@@ -1686,7 +1829,7 @@ const GROUPS = {
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 1.6e6 / 8, uploadThroughput: 750e3 / 8 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     let bytes = 0; cdp.on('Network.loadingFinished', e => { bytes += e.encodedDataLength; });
-    await p.route(`**${BASE}index.js`, async route => { const resp = await route.fetch(); route.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1') }); });
+    await p.route(globPath(`**${BASE}index.js`), async route => { const resp = await route.fetch(); route.fulfill({ response: resp, body: (await resp.text()).replace(/(\n    requestAnimationFrame\(loop\);\n  \})/, '\n    window.__ev = s => eval(s);$1') }); });
     const t0 = Date.now();
     await p.goto(ORIGIN + BASE, { waitUntil: 'commit' });
     await p.waitForSelector('#launch-game', { state: 'visible' }); const splash = Date.now() - t0;

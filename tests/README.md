@@ -263,6 +263,30 @@ Required gates carry an opt-in `quota: { id, kills }` on their encounter set in 
 - **Hard Station:** 6 route runs over 3 seeds on each side. The first-clear bot's pistol starvation happens in 2 of 6 either way: it buys 5-gold pistol rounds instead of saving for the rifle. Emergency releases went from 15 to 11 in total.
 - **Pacing:** these quotas take the missions further below their 15-minute design budget. Raising `kills` toward 85% of each budget is the lever, if human play shows that's needed.
 
+## Releases and Check for update
+
+GitHub Pages publishes `main` as is (the "pages build and deployment" run; there is no build step and no service worker). One build ID ties a release together:
+
+```bash
+node tools/release.mjs
+```
+
+This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
+
+- **`version.json`:** the marker, with the build and a content hash of every busted file.
+- **`index.html`:** its `<meta name="commando-build">`, plus `?v=<build>` on the stylesheet and every script.
+- **Data manifests:** `index.js` reads the meta and adds the same `?v=` to the sprite, environment, expansion and weapon-icon manifests it fetches.
+
+`node tools/release.mjs --check` (also run by the node checks) fails if any of these disagree, or if a busted file changed without a release. Run the release last, after the final edit, and commit its output with the change.
+
+**Check for update** sits on the Tap to Start splash, under the boot status:
+
+- **Checking:** it fetches `version.json` relative to the page (subpath safe) with `cache: 'no-store'`, a cache-busting query and an 8 s timeout. It shows *Checking for update…*, then *Up to date · build N*, *Update available · build N*, or *Could not check for updates · try again* (offline, missing or malformed marker, timeout).
+- **Updating:** *Update now* does one cache-busted `location.replace` to the same URL, adding `cu=<build>&cb=<ts>` and keeping the URL's own parameters and hash. The new page compares its baked build with `cu`. It reports *Updated to build N*, or, when the CDN still serves the old HTML, *Build N is still reaching this server · try again in a minute*. It then removes `cu` and `cb` from the address bar. It never reloads on its own, so it can't loop.
+- **Tap to start:** it works throughout. Starting the game drops any pending check or navigation, so a late reply changes nothing. The control never starts the game by click, Enter or Space, and it keeps keyboard focus while busy.
+- **Storage:** campaign saves, settings and FIREFIGHT records are untouched; an update is only a navigation.
+- **Older tabs:** pages from builds before the updater get it on their next normal reload. GitHub Pages serves HTML with a 10-minute cache.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -389,6 +413,15 @@ Required gates carry an opt-in `quota: { id, kills }` on their encounter set in 
   - **Ranged attacks:** the Sentry's lane hold, brace and downtime, and a wasted brace when the lane is left. The Ravel Scout's volley spacing and damage, its reposition, and no volley from point-blank.
   - **Expansion families:** a whiff hold for the thug, the dinosaur's vulnerable landing (and a wall stopping its pounce), the Dark Elf's line-of-sight penalty, and police pushing in on a blocked lane.
   - **Limits:** the threat cap on each difficulty. Pause freezes a brace, and retry clears every attack. Damage steps are ordered by difficulty.
+- **Check for update (`--only=updater`), on both mounts:**
+  - **Up to date:** against the served marker, with the marker below the page's path, a cache-busting query, and every script and stylesheet loaded with `?v=<build>`.
+  - **Could not check:** a missing marker (404), offline, a malformed marker, and a marker that never answers (8 s timeout).
+  - **Tap to start:** it still works during a check, and a late reply after starting is ignored.
+  - **Keyboard and click:** Enter, Space and clicks on the control never start the game.
+  - **Update available, then Update now:** against a fresh deployment, it shows Updated, the URL is tidied, its parameters and hash are kept, and there is exactly one navigation. Against stale HTML, it shows "still reaching this server", with no reload loop.
+  - **In flight:** Tap to start during an in-flight update keeps the current build.
+  - **Storage:** localStorage is identical after an update.
+  - **Phones:** at 320×568, 568×320 and 390×844 the splash controls stay on screen without overlap.
 - **Comms panel, objective and status lanes (`--only=comms`):**
   - **Layers together:** real Ruins events show at once. The Commando's progress line is in the comms panel, the locked console's hint is an Alert in the status lane, and "1 of 2" is in the objective lane.
   - **System notices stay out of dialogue:** the exit lockout and the old-layout resume notice go to the status lane only. They never enter `story.queue` or the comms panel, and the line already playing isn't delayed or cut.
