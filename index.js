@@ -1379,12 +1379,21 @@
       if (document.body.dataset.boot !== 'ready') return;
       const previousState = gameState;
       const previousRow = selectedRow();
+      // Page Up / Page Down turn a paged menu's pages (Credits has its own keys).
+      if ((e.key === 'PageUp' || e.key === 'PageDown') && menuView && gameState !== 'credits' && gameState !== 'play') {
+        turnPage(e.key === 'PageDown' ? 1 : -1, true);
+        return;
+      }
       if (gameState === 'shop') {
         // Purchase menu navigation for both weapons and ammo items
         if (e.key === 'ArrowUp') {
           menuSelection = (menuSelection + SHOP_ITEMS.length - 1) % SHOP_ITEMS.length;
         } else if (e.key === 'ArrowDown') {
           menuSelection = (menuSelection + 1) % SHOP_ITEMS.length;
+        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && menuView && !menuView.merged) {
+          // Left and Right switch between the Weapons and Ammo tabs.
+          const weaponTab = SHOP_ITEMS[menuSelection].type === 'weapon';
+          if ((e.key === 'ArrowRight') === weaponTab) menuSelection = weaponTab ? SHOP_ITEMS.findIndex(i => i.type !== 'weapon') : SHOP_ITEMS.findIndex(i => i.type === 'weapon');
         } else if (e.key === 'Enter') {
           const item = SHOP_ITEMS[menuSelection];
           shopNotice = '';
@@ -1485,10 +1494,11 @@
           gameState = 'play';
         }
       } else if (gameState === 'settings') {
+        const at = SETTINGS_ORDER.indexOf(settingsSelection);
         if (e.key === 'ArrowUp') {
-          settingsSelection = (settingsSelection + SETTING_KEYS.length - 1) % SETTING_KEYS.length;
+          settingsSelection = SETTINGS_ORDER[(at + SETTINGS_ORDER.length - 1) % SETTINGS_ORDER.length];
         } else if (e.key === 'ArrowDown') {
-          settingsSelection = (settingsSelection + 1) % SETTING_KEYS.length;
+          settingsSelection = SETTINGS_ORDER[(at + 1) % SETTINGS_ORDER.length];
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Enter') {
           const key = SETTING_KEYS[settingsSelection];
           if (key === 'difficulty') {
@@ -1554,17 +1564,11 @@
         }
         // no escape action on start menu
       } else if (gameState === 'credits') {
-        // Arrows and Page keys scroll the roll; Enter or Escape leaves.
-        const roll = menuLayer.querySelector('.credits-roll');
-        const steps = { ArrowDown: 48, ArrowUp: -48, PageDown: 0.85, PageUp: -0.85 };
-        if (roll && e.key in steps) {
-          const step = steps[e.key];
-          roll.scrollTop += Math.abs(step) < 1 ? step * roll.clientHeight : step;
-          creditsRoll.holdUntil = performance.now() + 3000;
-        } else if (roll && (e.key === 'Home' || e.key === 'End')) {
-          roll.scrollTop = e.key === 'Home' ? 0 : roll.scrollHeight;
-          creditsRoll.holdUntil = performance.now() + 3000;
-        } else if (e.key === 'Enter' || e.key === 'Escape') {
+        // The arrow and Page keys turn the pages; Home and End jump; Enter or Escape leaves.
+        const turns = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 };
+        if (e.key in turns) turnPage(turns[e.key]);
+        else if ((e.key === 'Home' || e.key === 'End') && menuView) { const tab = menuView.tabs[0]; const target = e.key === 'Home' ? 0 : viewPages(tab) - 1; if (target !== tab.page) turnPage(target - tab.page); }
+        else if (e.key === 'Enter' || e.key === 'Escape') {
           uiCue('back');
           leaveCredits();
         }
@@ -2191,15 +2195,10 @@
     // Credits: after Mission complete the credits track carries on; from the
     // title it starts fresh.
     let creditsFrom = 'start';
-    // The roll scrolls itself slowly unless effects are reduced; any manual
-    // scroll, key or touch holds it for a few seconds.
-    const creditsRoll = { holdUntil: 0, last: null, offset: 0 };
+    // Credits are fixed pages (see setupViews): nothing scrolls, by hand or on its own.
     function openCredits(from) {
       if (from !== 'complete') musicEntry.credits++;
       creditsFrom = from;
-      creditsRoll.holdUntil = performance.now() + 1500;
-      creditsRoll.last = null;
-      creditsRoll.offset = 0;
       resetGameplayInput();
       gameState = 'credits';
     }
@@ -2209,18 +2208,6 @@
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
       else { gameState = 'start'; startMenuSelection = 2; }
-    }
-
-    function updateCreditsRoll(now) {
-      if (gameState !== 'credits') return;
-      const roll = menuLayer.querySelector('.credits-roll');
-      const dt = creditsRoll.last === null ? 0 : Math.min(100, now - creditsRoll.last);
-      creditsRoll.last = now;
-      if (!roll || effectsReduced() || now < creditsRoll.holdUntil || document.hidden) return;
-      // Sub-pixel accumulation keeps the 28 px/s scroll smooth.
-      creditsRoll.offset += dt * 0.028;
-      const whole = Math.floor(creditsRoll.offset);
-      if (whole) { roll.scrollTop += whole; creditsRoll.offset -= whole; }
     }
 
     function openStarMap() {
@@ -7671,12 +7658,37 @@
       addMenuRow(actions, 'Quickplay', STAGES.length + 1, true).classList.add('action-quickplay');
       // FIREFIGHT: wave survival on a seeded arena, open once a destination's campaign stage is cleared.
       addMenuRow(actions, 'FIREFIGHT', STAGES.length + 2, true).classList.add('action-firefight');
-      addMenuRow(actions, 'Back', STAGES.length + 3, false).classList.add('action-back');
+      const back = addMenuRow(element('div'), 'Back', STAGES.length + 3, false);
+      back.classList.add('action-back');
       const notice = element('p', 'map-notice');
       notice.setAttribute('role', 'status');
       side.append(brief, actions, notice);
       body.append(chart, side);
       panel.append(body);
+      // Back stays in view whatever the layout; on a screen too small for
+      // the whole map, the waypoints and the mission details are two tabs.
+      const footer = element('div', 'menu-options map-footer');
+      footer.append(back);
+      panel.append(footer);
+      // Tabbed, the campaign's Continue joins Back in the footer: the
+      // primary action never sits on a later page.
+      const cont = actions.firstElementChild;
+      const mission = { label: 'Mission', host: side, items: [brief, ...actions.children] };
+      const mapTab = { label: 'Map', host: chart, items: [chart] };
+      const artless = chart.classList.contains('no-art');
+      setupViews(panel, { tabs: [mapTab, mission], merge: true, tabsLabel: 'Star map', tabsBefore: body, pagerBefore: footer,
+        onLayout: merged => {
+          if (merged) { actions.prepend(cont); mission.items = [brief, ...actions.children]; }
+          else { footer.prepend(cont); mission.items = [brief, ...actions.children]; }
+          // Too short for a legible chart (labels would be cut at its edges):
+          // the Map tab lists the waypoints as rows, paged like any list.
+          const short = !merged && menuLayer.clientHeight < 400;
+          chart.classList.toggle('as-list', short);
+          if (!artless) chart.classList.toggle('no-art', short);
+          // (Rows hidden by an earlier page come back before the items change.)
+          for (const li of list.children) li.hidden = false;
+          mapTab.items = short ? [...list.children] : [chart];
+        } });
       mapParts = { segments, briefName, briefStatus, briefObjective, briefText, notice };
     }
 
@@ -7750,6 +7762,225 @@
       return row;
     }
 
+    // ---------------------------------------------------------------------
+    // Menu views: nothing in a menu scrolls. A screen declares its views
+    // (tabs) and the items in each; the fitter measures the real space
+    // (after fonts load, on resize and rotation) and shows each view one
+    // page at a time, as many items per page as fit. A `merge` screen shows
+    // every view at once when that fits (the Armory's two columns on a wide
+    // screen) and becomes tabs when it doesn't. Fixed parts (heading, tabs,
+    // page controls, Back) always stay in view. Keyboard selection, taps
+    // and focus move the view to the selected row; tab and page changes are
+    // announced once.
+    let menuView = null;
+    function menuAnnounce(text) {
+      const live = menuLayer.querySelector('.menu-live');
+      if (live) live.textContent = live.textContent === text ? `${text}​` : text;
+    }
+    function setupViews(panel, spec) {
+      const live = element('p', 'visually-hidden menu-live');
+      live.setAttribute('aria-live', 'polite');
+      live.setAttribute('aria-atomic', 'true');
+      menuLayer.append(live);
+      // (Tabs are kept as given, so a layout hook can update their items.)
+      const view = { panel, tabs: spec.tabs.map(t => Object.assign(t, { bounds: [0], page: 0 })), active: 0, merge: Boolean(spec.merge), merged: Boolean(spec.merge), label: spec.label || 'Page', onLayout: spec.onLayout };
+      if (spec.tabs.length > 1) {
+        const bar = element('div', 'menu-tabs');
+        bar.setAttribute('role', 'tablist');
+        bar.setAttribute('aria-label', spec.tabsLabel || 'Sections');
+        view.tabs.forEach((tab, i) => {
+          const b = element('button', 'menu-tab', tab.label);
+          b.type = 'button';
+          b.setAttribute('role', 'tab');
+          b.addEventListener('click', event => { event.stopPropagation(); showTab(i, true, true); });
+          tab.button = b;
+          bar.append(b);
+        });
+        (spec.tabsAt || panel).insertBefore(bar, spec.tabsBefore || null);
+        view.tabBar = bar;
+      }
+      const nav = element('div', 'menu-pager');
+      const prev = element('button', 'system-button pager-prev', '‹ Previous');
+      const next = element('button', 'system-button pager-next', 'Next ›');
+      const where = element('span', 'pager-status');
+      prev.type = next.type = 'button';
+      prev.addEventListener('click', event => { event.stopPropagation(); turnPage(-1, true); });
+      next.addEventListener('click', event => { event.stopPropagation(); turnPage(1, true); });
+      nav.append(prev, where, next);
+      (spec.pagerAt || panel).insertBefore(nav, spec.pagerBefore || null);
+      Object.assign(view, { nav, prev, next, where });
+      menuView = view;
+      renderMenuView();
+    }
+    // A tab's pages: `bounds` holds each page's first item (pages are
+    // measured one by one, so a page of tall sections holds fewer).
+    function viewPages(tab) { return Math.max(1, tab.bounds.length); }
+    function pageOf(tab, j) { let p = 0; while (p + 1 < tab.bounds.length && tab.bounds[p + 1] <= j) p++; return p; }
+    function onPage(tab, j, page = tab.page) { return j >= tab.bounds[page] && j < (tab.bounds[page + 1] ?? tab.items.length); }
+    function renderMenuView() {
+      const v = menuView;
+      if (!v) return;
+      v.panel.classList.toggle('views-merged', v.merged);
+      v.panel.classList.toggle('views-tabbed', !v.merged && v.tabs.length > 1);
+      v.tabs.forEach((tab, i) => {
+        const on = v.merged || i === v.active;
+        tab.host?.toggleAttribute('hidden', !on);
+        tab.items.forEach((el, j) => { el.hidden = !on || (!v.merged && !onPage(tab, j)); });
+        // A group box (a Credits section) shows only while one of its items does.
+        for (const group of new Set(tab.items.map(el => el.parentElement).filter(g => g?.classList.contains('view-group')))) group.hidden = [...group.children].every(c => c.hidden);
+        if (tab.button) { tab.button.setAttribute('aria-selected', String(i === v.active)); tab.button.tabIndex = i === v.active ? 0 : -1; }
+      });
+      if (v.tabBar) v.tabBar.hidden = v.merged;
+      const tab = v.tabs[v.active], pages = v.merged ? 1 : viewPages(tab);
+      // A tab holding the star chart sizes the chart to the room left for it.
+      v.panel.style.removeProperty('--view-room');
+      if (!v.merged && tab.host?.classList.contains('star-map') && !tab.host.classList.contains('as-list')) {
+        const cs = getComputedStyle(menuLayer);
+        const room = menuLayer.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+        const fixed = v.panel.offsetHeight - tab.host.offsetHeight;
+        v.panel.style.setProperty('--view-room', `${Math.max(120, Math.floor(room - fixed - 2))}px`);
+        // Once more, with the chart at its new size.
+        const fixed2 = v.panel.offsetHeight - tab.host.offsetHeight;
+        v.panel.style.setProperty('--view-room', `${Math.max(120, Math.floor(room - fixed2 - 2))}px`);
+      }
+      v.nav.hidden = pages <= 1;
+      v.where.textContent = `${v.label} ${tab.page + 1} of ${pages}`;
+      v.prev.setAttribute('aria-disabled', String(tab.page <= 0));
+      v.next.setAttribute('aria-disabled', String(tab.page >= pages - 1));
+    }
+    // Does the panel fit the menu layer's content box, with nothing spilling?
+    function menuOverflows() {
+      const layer = menuLayer, cs = getComputedStyle(layer);
+      const room = layer.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const panel = layer.querySelector('.menu-panel');
+      if (!panel) return false;
+      return panel.offsetHeight > room + 0.5 || layer.scrollHeight > layer.clientHeight + 0.5 || layer.scrollWidth > layer.clientWidth + 0.5 || panel.scrollWidth > panel.clientWidth + 1;
+    }
+    // Pages for the active tab, greedily: each takes as many items as fit.
+    function paginate(tab) {
+      tab.bounds = [];
+      let start = 0;
+      while (start < tab.items.length) {
+        tab.bounds.push(start);
+        tab.page = tab.bounds.length - 1;
+        let end = start + 1;
+        // Grow the page while the next item still fits.
+        const probe = e => { tab.bounds[tab.page + 1] = e; renderMenuView(); return !menuOverflows(); };
+        while (end < tab.items.length && probe(end + 1)) end++;
+        tab.bounds.length = tab.page + 1;
+        // A heading never ends a page: it moves to the next one with its lines.
+        if (end < tab.items.length && end - start > 1 && /^H[1-6]$/.test(tab.items[end - 1].tagName)) end--;
+        start = end;
+      }
+      if (!tab.bounds.length) tab.bounds = [0];
+    }
+    function fitMenu() {
+      const v = menuView;
+      if (menuLayer.hidden) return;
+      // Re-fitting (a rotation, a page that changed the panel's height)
+      // keeps the item at the top of the current page in view.
+      const keep = v && !v.merged ? v.tabs[v.active].items[v.tabs[v.active].bounds[v.tabs[v.active].page]] : null;
+      // One tier: everything at once if `merge` allows, else the active
+      // view in measured pages. Returns [fits, pages].
+      const tryTier = compact => {
+        menuLayer.classList.toggle('menu-compact', compact);
+        if (!v) return [!menuOverflows(), 1];
+        if (v.merge) {
+          v.merged = true; v.onLayout?.(true); v.tabs.forEach(t => { t.bounds = [0]; t.page = 0; }); renderMenuView();
+          if (!menuOverflows()) return [true, 0];
+          v.merged = false; v.onLayout?.(false);
+        }
+        const tab = v.tabs[v.active];
+        paginate(tab);
+        // Every page must fit on its own.
+        let fits = true;
+        for (let p = 0; p < tab.bounds.length; p++) { tab.page = p; renderMenuView(); if (menuOverflows()) fits = false; }
+        tab.page = 0;
+        return [fits, tab.bounds.length];
+      };
+      // The regular layout unless the compact one needs fewer pages.
+      const [fitsA, pagesA] = tryTier(false);
+      const [fitsB, pagesB] = tryTier(true);
+      if (fitsA && (pagesA <= pagesB || !fitsB)) tryTier(false);
+      if (v && !v.merged) {
+        const tab = v.tabs[v.active], at = keep ? tab.items.indexOf(keep) : -1;
+        tab.page = at >= 0 ? pageOf(tab, at) : Math.min(tab.page, viewPages(tab) - 1);
+        renderMenuView();
+      }
+      menuLayer.scrollTop = 0;
+      menuLayer.scrollLeft = 0;
+      // The selected row is brought into view only when focus is on it (not
+      // on a tab or page control the player is using).
+      if (!document.activeElement?.closest?.('.menu-pager, .menu-tabs')) revealRow(selectedRow(), false);
+      // Focus that a re-fit hid (a rotation) goes to the selected row, else the first visible control.
+      const active = document.activeElement;
+      if (!active || active === document.body || (menuLayer.contains(active) && !isShown(active))) {
+        const row = menuRows[selectedRow()]?.row;
+        if (row && isShown(row) && !row.disabled) row.focus({ preventScroll: true });
+        else menuLayer.querySelector('.menu-panel button:not([hidden])')?.focus({ preventScroll: true });
+      }
+    }
+    function showTab(i, announce = false, focusFirst = false) {
+      const v = menuView;
+      if (!v || i === v.active && !v.merged && !focusFirst) return;
+      v.active = i;
+      if (!v.merged) {
+        const tab = v.tabs[i];
+        paginate(tab);
+        tab.page = 0;
+        renderMenuView();
+      }
+      if (announce) menuAnnounce(`${v.tabs[i].label} tab${v.merged ? '' : viewPages(v.tabs[i]) > 1 ? `, ${v.label.toLowerCase()} 1 of ${viewPages(v.tabs[i])}` : ''}`);
+      if (focusFirst) focusFirstVisible();
+    }
+    function turnPage(step, focus = false) {
+      const v = menuView;
+      if (!v || v.merged) return false;
+      const tab = v.tabs[v.active], pages = viewPages(tab), page = tab.page + step;
+      if (page < 0 || page >= pages) return false;
+      tab.page = page;
+      renderMenuView();
+      uiCue('tick');
+      menuAnnounce(`${v.label} ${page + 1} of ${pages}`);
+      if (focus) {
+        // Focus stays on the button pressed while it still works, else the other one.
+        // The selection is left alone (paging the waypoints never picks one).
+        const btn = step > 0 ? v.next : v.prev;
+        (btn.getAttribute('aria-disabled') === 'true' ? (step > 0 ? v.prev : v.next) : btn).focus({ preventScroll: true });
+      }
+      return true;
+    }
+    const isShown = el => Boolean(el && el.getClientRects().length && !el.closest('[hidden]'));
+    function focusFirstVisible() {
+      const first = menuRows.findIndex(r => r && isShown(r.row) && !r.row.disabled);
+      if (first >= 0) { selectRow(first); syncMenu(); menuRows[first].row.focus({ preventScroll: true }); }
+      else menuView?.tabs[menuView.active].button?.focus({ preventScroll: true });
+    }
+    // Bring the selected row into view: its tab, then its page.
+    function revealRow(index, announce = true) {
+      const v = menuView, row = menuRows[index]?.row;
+      if (!v || !row) return;
+      const ti = v.tabs.findIndex(t => t.items.some(el => el === row || el.contains(row)));
+      if (ti < 0) return;
+      if (ti !== v.active && !v.merged) showTab(ti, announce);
+      else if (v.merged) v.active = ti;
+      const tab = v.tabs[ti];
+      const j = tab.items.findIndex(el => el === row || el.contains(row));
+      const page = v.merged ? 0 : pageOf(tab, j);
+      if (page !== tab.page) { tab.page = page; renderMenuView(); if (announce) menuAnnounce(`${v.label} ${page + 1} of ${viewPages(tab)}`); }
+      else renderMenuView();
+    }
+    // Re-fit whenever the space changes (rotation, resize, fonts).
+    new ResizeObserver(() => { if (!menuLayer.hidden) fitMenu(); }).observe(menuLayer);
+    // And when a panel's own content changes size (late text, icons).
+    let fitting = false;
+    const panelObserver = new ResizeObserver(() => { if (fitting || menuLayer.hidden) return; fitting = true; fitMenu(); requestAnimationFrame(() => { fitting = false; }); });
+    document.fonts?.ready.then(() => { if (!menuLayer.hidden) fitMenu(); });
+    // Nothing in a menu scrolls: wheel and swipe gestures never move it,
+    // and a focus change that tries to is put back.
+    for (const type of ['wheel', 'touchmove']) menuLayer.addEventListener(type, event => { if (event.cancelable) event.preventDefault(); }, { passive: false });
+    menuLayer.addEventListener('scroll', () => { menuLayer.scrollTop = 0; menuLayer.scrollLeft = 0; });
+
     function addBackButton(parent, label, className) {
       const back = element('button', className, label);
       back.type = 'button';
@@ -7759,6 +7990,8 @@
 
     function buildMenu(mode) {
       menuRows = [];
+      menuView = null;
+      menuLayer.classList.remove('menu-compact');
       menuLayer.replaceChildren();
       menuLayer.classList.toggle('title-art', mode === 'start');
       menuLayer.classList.toggle('map-layer', mode === 'map');
@@ -7798,14 +8031,17 @@
         header.append(heading, shopGold);
         panel.append(header);
         const grid = element('div', 'shop-grid');
+        const shopTabs = [];
         for (const [column, title] of ['Weapons', 'Ammunition'].entries()) {
           const group = element('section', 'shop-group');
           group.append(element('h3', '', title));
           const list = element('div', 'menu-options');
+          shopTabs.push({ label: column === 0 ? 'Weapons' : 'Ammo', host: group, items: [], list });
           SHOP_ITEMS.filter(item => (item.type === 'weapon') === (column === 0)).forEach(item => {
             const weapon = WEAPONS[item.key];
             const row = addMenuRow(list, weapon?.name || item.name, SHOP_ITEMS.indexOf(item), true);
             row.classList.add('shop-row');
+            shopTabs[column].items.push(row);
             // Ammo shows its quantity as a chip beside the price.
             if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
@@ -7843,6 +8079,9 @@
         footer.append(shopStatus);
         addBackButton(footer, 'Close shop', 'system-button');
         panel.append(footer);
+        // Weapons and Ammo tabs when both columns don't fit.
+        // (The pager shares the footer row with Close shop.)
+        setupViews(panel, { tabs: shopTabs, merge: true, tabsLabel: 'Armory', tabsBefore: grid, pagerAt: footer, pagerBefore: footer.firstChild });
         return;
       }
 
@@ -7854,26 +8093,25 @@
       }
       if (mode === 'credits') {
         panel.classList.add('credits-panel');
+        // Fixed pages, as many sections as fit; Previous / Next and the arrow keys turn them.
         const roll = element('div', 'credits-roll');
-        // Focusable and labelled, so keyboard and screen-reader users can read it.
-        roll.tabIndex = 0;
         roll.setAttribute('role', 'region');
         roll.setAttribute('aria-label', 'Credits');
+        // Pages break between lines, so a long section can span pages; its
+        // heading never ends a page on its own.
+        const sections = [];
         for (const [title, lines] of CREDITS) {
-          const section = element('section');
+          const section = element('section', 'view-group');
           section.append(element('h3', '', title));
           for (const line of lines) if (line) section.append(element('p', '', line));
           roll.append(section);
-        }
-        // A touch, wheel or drag on the roll holds the auto-scroll.
-        for (const type of ['pointerdown', 'wheel', 'touchstart']) {
-          roll.addEventListener(type, () => { creditsRoll.holdUntil = performance.now() + 3000; }, { passive: true });
+          sections.push(...section.children);
         }
         panel.append(roll);
-        panel.append(element('p', 'menu-hint', effectsReduced() ? 'Scroll or use the arrow keys to read.' : 'The credits scroll on their own; scroll or use the arrow keys to read at your pace.'));
         const options = element('div', 'menu-options');
         addMenuRow(options, creditsFrom === 'complete' ? 'Skip credits' : 'Back', 0, false).classList.add('primary');
         panel.append(options);
+        setupViews(panel, { tabs: [{ label: 'Credits', items: sections }], label: 'Page', pagerBefore: options });
         return;
       }
       const options = element('div', 'menu-options');
@@ -7908,17 +8146,31 @@
         panel.append(element('p', 'gameover-summary', `${summary} · Gold: ${player.gold}`));
         if (data && endKind === 'complete' && data.endCard) panel.append(element('p', 'gameover-card', data.endCard));
       }
-      labels.forEach((label, index) => {
-        const row = addMenuRow(options, label, index, mode === 'settings');
+      // Settings rows go in their tabs' order (Game, Audio, Display).
+      const order = mode === 'settings' ? SETTINGS_ORDER : labels.map((_, i) => i);
+      order.forEach(index => {
+        const row = addMenuRow(options, labels[index], index, mode === 'settings');
         // The first action on the start, pause and results screens is the primary one.
         if (index === 0 && (mode === 'start' || mode === 'menu' || mode === 'gameover')) row.classList.add('primary');
       });
       panel.append(options);
-      if (mode === 'settings') addBackButton(panel, 'Back', 'system-button menu-back');
+      if (mode === 'settings') {
+        addBackButton(panel, 'Back', 'system-button menu-back');
+        const rows = index => menuRows[index].row;
+        setupViews(panel, { tabs: SETTINGS_GROUPS.map(([label, ids]) => ({ label, items: ids.map(rows) })), merge: true, tabsLabel: 'Settings', tabsBefore: options, pagerBefore: panel.querySelector('.menu-back') });
+      } else if (mode === 'gameover') {
+        // A long report pages; the actions stay put.
+        const report = [...panel.querySelectorAll('.gameover-story, .gameover-summary, .gameover-card')];
+        if (report.length) setupViews(panel, { tabs: [{ label: 'Report', items: report }], label: 'Report', pagerBefore: options });
+      }
       if (mode === 'start' && !isMobile) {
         panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
     }
+
+    // Settings in three groups; Up and Down follow this order.
+    const SETTINGS_GROUPS = [['Game', [0, 5]], ['Audio', [1, 4]], ['Display', [2, 3]]];
+    const SETTINGS_ORDER = SETTINGS_GROUPS.flatMap(([, ids]) => ids);
 
     function syncMenu(moveFocus = false) {
       const mode = document.body.dataset.boot === 'ready' ? gameState : 'boot';
@@ -7930,6 +8182,7 @@
         // Menus fade in fast; coming back to the title dips up from black.
         const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
         if (panel && !motionOff()) panel.classList.add('is-entering');
+        if (panel) panelObserver.observe(panel);
         if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
         document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
@@ -7968,11 +8221,14 @@
           if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
         });
       }
+      // Fitted once the screen's own text is in (the briefing, the prices).
+      if (changed) fitMenu();
       if (changed || moveFocus) {
+        // The selected row's tab and page come into view first.
+        revealRow(selected, !changed);
         const row = menuRows[selected]?.row;
-        const openingMap = changed && mode === 'map';
-        if (openingMap) menuLayer.scrollTop = 0;
-        if (row && !row.disabled) row.focus({ preventScroll: openingMap });
+        if (row && !row.disabled && isShown(row)) row.focus({ preventScroll: true });
+        menuLayer.scrollTop = 0;
       }
     }
 
@@ -8004,7 +8260,6 @@
         }
       }
       syncStoryHud();
-      updateCreditsRoll(now);
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);

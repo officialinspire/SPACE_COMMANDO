@@ -324,6 +324,23 @@ A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then p
 - **Staging:** the Commando walks up to the remains in the observation bay, crouches for the drive and stands as the Fleet Commander answers. The analyst's line is captioned *Playback · Analyst · recovered log* with its PKT-06 signature, and a small REC tag sits over the remains.
 - **Unchanged:** objective IDs, the bay lock, the checkpoint at `analyst` (saved once, on close) and the scuttle step.
 
+## Menus without scrolling
+
+No game screen or panel scrolls. `.menu-layer` is `overflow: hidden`; wheel and swipe gestures are swallowed, and any scroll a focus change attempts is put back. Screens that don't fit use views instead (`setupViews` and `fitMenu` in `index.js`):
+
+- **Armory:** both columns where they fit, otherwise Weapons and Ammo tabs. Left and Right switch tabs; each tab pages as needed, and the pager shares the footer with Close shop.
+- **Settings:** all six rows where they fit, otherwise Game (Difficulty, Haptics), Audio (Music, Sound effects) and Display (Particles, Camera shake) tabs. Up and Down follow that order.
+- **Credits:** fixed pages, with the automatic and manual scrolling removed. Pages break between lines; a heading never ends a page on its own. Previous and Next, the arrow keys, Page Up and Down, and Home and End turn them.
+- **Star Map:** the full map and briefing where they fit, otherwise Map and Mission tabs, with Continue and Back fixed in the footer so the primary action is never on a later page. When the room is too short for a legible chart (under 400 px), the Map tab lists the waypoints as rows.
+- **Results:** a long report pages; the actions stay put.
+
+**How fitting works**
+
+- **Measured, not guessed:** the real space is measured after fonts load, and again on every resize, rotation or panel size change. Each page is filled greedily with as many items as truly fit, and a compact tier (tighter spacing, no kicker line, targets still ≥ 44 px) is used when it needs fewer pages.
+- **Following input:** keyboard selection, taps and focus move the view to the selected row's tab and page.
+- **Announcements:** tab and page changes are announced once in a polite live region.
+- **Focus:** if a re-fit hides the focused control, focus goes to the selected row. Turning a page never changes the selection (paging the waypoints doesn't pick one). Back returns focus to the row that opened the screen.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -456,6 +473,21 @@ A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then p
   - **Checkpoints:** a retry and an untagged old save count the scene's lines as heard.
   - **Fallbacks:** a mark outside the room, or a missing Commando atlas, plays the still fallback with the same outcome.
   - **Touch:** a move stick held into the scene, on a phone, is cleared and doesn't move the player after Skip.
+- **Viewport (`--only=viewport`), at 320×568, 390×844, 568×320, 844×390 and desktop:**
+  - **Every screen** (title, Settings, Credits, Star Map, Armory, pause, results, FIREFIGHT report):
+    - scroll positions stay 0 on the menu layer and the document, even under wheel input;
+    - every visible control is fully inside the viewport, and at least 44 px tall on touch;
+    - nothing is clipped;
+    - every row is reachable, focused and on screen when selected.
+  - **Real input:**
+    - ArrowDown through the whole Armory keeps focus on a visible row.
+    - The grenade is reached by real taps or clicks through tabs and pages, and bought once.
+    - Each Settings tab works, a value changes, and Back focuses Settings.
+    - Every Credits page is fully on screen, each line on exactly one page, and Home returns to page 1.
+    - On the Star Map, FIREFIGHT is reached with Back still in view, and Back focuses Star map.
+  - **Scenes and play:** a still and a staged scene keep Next, Skip and the caption on screen. In play, the canvas, the objective and the touch controls stay inside the viewport.
+  - **Rotation and text size:** a portrait-to-landscape rotation re-fits the Armory and keeps focus. At 125% text on 568×320 every row stays reachable.
+  - **Flows by tap on 568×320:** Continue (film and scene skipped), checkpoint retry, Quickplay and FIREFIGHT.
 - **Staged story beats (`--only=storystage`), desktop, landscape 844×390 and portrait 390×844:**
   - **Jungle relay:** played through (work pose, in view, clear of the caption, handback in the relay chamber's hold zone, upload next, one checkpoint) and skipped twice (same outcome, "Relay live" replayed once).
   - **Ruins archive:** played through (insert, then reveal, then uplink with the hold line, one checkpoint) and skipped.

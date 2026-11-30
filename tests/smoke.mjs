@@ -92,6 +92,26 @@ const HELPERS = `
     return { ...seen, state: gameState, end: endKind }; };
   1`;
 
+// A menu target on another tab or page: tap (or click) through the tabs and
+// Next pages as a player would, until it is visible. Returns the presses used.
+async function reveal(g, target, { tap = true } = {}) {
+  const press = async loc => { if (tap) await loc.tap(); else await loc.click(); await wait(80); };
+  const presses = [];
+  if (await target.isVisible()) return presses;
+  const tabs = g.page.locator('.menu-layer .menu-tab');
+  const tabCount = await tabs.count();
+  for (let t = 0; t < Math.max(1, tabCount); t++) {
+    if (tabCount && await tabs.nth(t).isVisible()) { await press(tabs.nth(t)); presses.push('tab ' + t); }
+    for (let i = 0; i < 12 && !(await target.isVisible()); i++) {
+      const next = g.page.locator('.menu-layer .pager-next');
+      if (!(await next.isVisible()) || (await next.getAttribute('aria-disabled')) === 'true') break;
+      await press(next); presses.push('next');
+    }
+    if (await target.isVisible()) return presses;
+  }
+  return presses;
+}
+
 // CDP touch for real multi-touch.
 async function touch(g) {
   const cdp = await g.context.newCDPSession(g.page);
@@ -540,7 +560,7 @@ const GROUPS = {
       await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); 1`);
       await g.page.locator('.waypoint').nth(0).tap(); await wait(80);
       const btn = g.page.locator('.map-actions .action-firefight');
-      await btn.scrollIntoViewIfNeeded();
+      await reveal(g, btn);
       const box = await btn.boundingBox();
       await btn.tap(); await wait(300);
       const s1 = await g.ev(`({ gs: gameState, mode: playMode, hud: !document.getElementById('story-hud').hidden || null })`);
@@ -713,6 +733,7 @@ const GROUPS = {
       s = await P();
       const gate = await g.page.locator('#mobile-controls').evaluate(e => getComputedStyle(e).display);
       check(`${label}: Shop opens on press; controls hidden and cleared`, s.gs === 'shop' && gate === 'none' && s.held === '', JSON.stringify({ s, gate }));
+      await reveal(g, g.page.locator('.shop-row', { hasText: 'Grenade' }));
       await g.page.locator('.shop-row', { hasText: 'Grenade' }).tap(); await wait(150);
       check(`${label}: after a cancelled press, a legitimate tap buys exactly one`, (await g.ev(`player.grenades`)) === 2 && (await g.ev(`player.gold`)) === 460);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
@@ -726,6 +747,152 @@ const GROUPS = {
       await g.ev(`handleMenuInput({ key: 'Escape' }); leaveStage(); 1`); await wait(150);
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- viewport: no scrolling, everything reachable
+  async viewport() {
+    const VH = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Each screen, as a player reaches it.
+      window.toScreen = mode => { if (scene) closeScene(true); campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle'], entry: null }; endKind = null;
+        if (mode === 'start') gameState = 'start';
+        else if (mode === 'settings') { prevSettingsState = 'start'; settingsSelection = 0; gameState = 'settings'; }
+        else if (mode === 'credits') openCredits('start');
+        else if (mode === 'map') { mapRow = 0; mapPick = 0; openStarMap(); }
+        else if (mode === 'shop') { startQuickplay('station'); player.gold = 999; menuSelection = 0; gameState = 'shop'; }
+        else if (mode === 'menu') { startQuickplay('station'); mainMenuSelection = 0; gameState = 'menu'; }
+        else if (mode === 'results') { campaignAt('desert'); showEnd('complete'); }
+        else if (mode === 'firefight') { startFirefight('station', 3); ff.result = 'lost'; ff.cleared = 2; showEnd('firefight'); }
+        syncMenu(true); return gameState; };
+      // Scroll state, and every visible control: fully inside the viewport, a full-size target, nothing clipped.
+      window.vpCheck = (touch) => { const L = menuLayer, vw = innerWidth, vh = innerHeight;
+        const vis = [...document.querySelectorAll('#game-menu button, #story-scene button, #game-menu .menu-row')].filter(b => b.getClientRects().length && !b.closest('[hidden]'));
+        const off = vis.filter(b => { const r = b.getBoundingClientRect(); return r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5; }).map(b => b.textContent.trim().slice(0, 24));
+        const small = touch ? vis.filter(b => b.getBoundingClientRect().height < 43.5).map(b => b.textContent.trim().slice(0, 24)) : [];
+        const clipped = [...L.querySelectorAll('.menu-panel *')].filter(e => e.getClientRects().length && !e.closest('[hidden]') && getComputedStyle(e).overflow !== 'visible' && !e.classList.contains('star-map') && !e.classList.contains('map-plane') && e.tagName !== 'IMG' && e.tagName !== 'CANVAS' && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1)).map(e => e.className);
+        return { scroll: [L.scrollTop, Math.max(0, L.scrollHeight - L.clientHeight), Math.max(0, L.scrollWidth - L.clientWidth), Math.round(scrollY), document.scrollingElement.scrollTop, document.scrollingElement.scrollHeight - innerHeight > 0.5 ? 1 : 0], off, small, clipped, n: vis.length }; };
+      // Every row of the screen: brought into view when selected, focused, fully on screen.
+      window.vpRows = () => { const bad = []; for (let i = 0; i < menuRows.length; i++) { if (!menuRows[i]) continue; selectRow(i); syncMenu(true); const r = menuRows[i].row, b = r.getBoundingClientRect();
+          if (!isShown(r) || document.activeElement !== r && !r.disabled || b.top < -0.5 || b.bottom > innerHeight + 0.5 || b.left < -0.5 || b.right > innerWidth + 0.5) bad.push(i + ':' + r.textContent.trim().slice(0, 16) + ':' + [isShown(r), document.activeElement === r, Math.round(b.top), Math.round(b.bottom), innerHeight, document.activeElement && document.activeElement.className].join('/')); } return { rows: menuRows.filter(Boolean).length, bad }; };
+      1`;
+    const sizes = [['320×568', 'iPhone SE', { width: 320, height: 568 }], ['390×844', 'Pixel 5', { width: 390, height: 844 }], ['568×320', 'iPhone SE', { width: 568, height: 320 }], ['844×390', 'Pixel 5', { width: 844, height: 390 }], ['desktop', null, null]];
+    for (const [label, device, viewport] of sizes) {
+      const touch = Boolean(device);
+      const g = await page({ films: false, ...(device ? { device, viewport } : {}) });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.page.evaluate(() => document.fonts.ready);
+      const bad = [];
+      for (const mode of ['start', 'settings', 'credits', 'map', 'shop', 'menu', 'results', 'firefight']) {
+        await g.ev(`toScreen('${mode}'); 1`); await wait(160);
+        // A wheel and a swipe over the menu never move it.
+        const mid = await g.page.evaluate(() => [innerWidth / 2, innerHeight / 2]);
+        await g.page.mouse.move(mid[0], mid[1]); await g.page.mouse.wheel(0, 600); await wait(60);
+        const c = await g.ev(`vpCheck(${touch})`);
+        const rows = await g.ev(`vpRows()`);
+        if (c.scroll.some(v => v) || c.off.length || c.small.length || c.clipped.length || rows.bad.length) bad.push({ mode, c, rows });
+      }
+      check(`viewport ${label}: every screen (title, Settings, Credits, Star Map, Armory, pause, results, FIREFIGHT report) stays at scroll 0 under wheel input; every visible control is fully on screen${touch ? ' and ≥ 44 px' : ''}; nothing is clipped; every row is reachable, focused and on screen`, !bad.length, JSON.stringify(bad).slice(0, 1500));
+      // Real keyboard: Down through the whole Armory, focus always on a visible row; Left/Right switch its tabs.
+      await g.ev(`toScreen('shop'); 1`); await wait(120);
+      const kb = [];
+      for (let i = 0; i < 12; i++) { await g.page.keyboard.press('ArrowDown'); await wait(30); kb.push(await g.page.evaluate(() => { const a = document.activeElement; const r = a.getBoundingClientRect(); return a.classList.contains('menu-row') && r.bottom <= innerHeight + 0.5 && r.top >= -0.5 && !a.closest('[hidden]'); })); }
+      check(`viewport ${label}: ArrowDown through the whole Armory keeps focus on a visible, on-screen row (tabs and pages follow)`, kb.every(Boolean), JSON.stringify(kb));
+      // Real taps or clicks: Ammo tab and its pages; buy a grenade on whatever page it sits.
+      const before = await g.ev(`player.grenades`);
+      const grenade = g.page.locator('.menu-layer .shop-row', { hasText: 'Grenade' });
+      const presses = await reveal(g, grenade, { tap: touch });
+      if (touch) await grenade.tap(); else await grenade.click();
+      await wait(150);
+      const live = await g.page.evaluate(() => document.querySelector('.menu-layer .menu-live')?.textContent || '');
+      check(`viewport ${label}: the grenade is reached by real ${touch ? 'taps' : 'clicks'} (${presses.join(', ') || 'already shown'}) and bought once; tab and page changes are announced`, (await g.ev(`player.grenades`)) === before + 1 && (!presses.length || /tab|Page/.test(live)), JSON.stringify({ presses, live }));
+      // Settings: every tab by touch or click, a value changed, Back returns focus to Settings on the title.
+      await g.ev(`toScreen('start'); startMenuSelection = 1; syncMenu(true); 1`); await wait(80);
+      if (touch) await g.page.locator('.menu-layer .menu-row', { hasText: 'Settings' }).tap(); else await g.page.keyboard.press('Enter');
+      await wait(150);
+      const tabs = await g.page.locator('.menu-layer .menu-tab').count();
+      const seen = [];
+      for (let t = 0; t < tabs; t++) { const tab = g.page.locator('.menu-layer .menu-tab').nth(t); if (await tab.isVisible()) { if (touch) await tab.tap(); else await tab.click(); await wait(80); } seen.push(await g.page.locator('.menu-layer .menu-row:visible').count()); }
+      const music0 = await g.ev(`SETTINGS.musicLevel`);
+      const musicRow = g.page.locator('.menu-layer .menu-row', { hasText: 'Music' });
+      await reveal(g, musicRow, { tap: touch });
+      if (touch) await musicRow.tap(); else await musicRow.click();
+      await wait(80);
+      const music1 = await g.ev(`SETTINGS.musicLevel`);
+      const backBtn = g.page.locator('.menu-layer .menu-back');
+      if (touch) await backBtn.tap(); else await backBtn.click();
+      await wait(150);
+      const focus = await g.page.evaluate(() => document.activeElement?.textContent?.trim());
+      check(`viewport ${label}: Settings tabs (${tabs || 'one view'}) each show their rows, a value changes by ${touch ? 'tap' : 'click'}, and Back returns to the title with focus on Settings`, seen.every(n => n >= 1) && music1 !== music0 && (await g.ev(`gameState`)) === 'start' && /Settings/.test(focus || ''), JSON.stringify({ seen, music0, music1, focus }));
+      await g.ev(`SETTINGS.musicLevel = ${music0}; 1`);
+      // Credits: every page by Next (and the arrow keys), each fully on screen, then Back.
+      await g.ev(`toScreen('credits'); 1`); await wait(120);
+      const pages = [];
+      for (let i = 0; i < 20; i++) { const st = await g.page.evaluate(() => ({ where: document.querySelector('.menu-layer .pager-status')?.textContent || 'single', shown: [...document.querySelectorAll('.credits-roll section > *')].filter(e => !e.hidden && !e.parentElement.hidden).map(e => e.textContent), ok: [...document.querySelectorAll('.credits-roll section > *')].filter(e => !e.hidden && !e.parentElement.hidden).every(e => e.getBoundingClientRect().bottom <= innerHeight + 0.5) }));
+        pages.push(st); const next = g.page.locator('.menu-layer .pager-next'); if (!(await next.isVisible()) || (await next.getAttribute('aria-disabled')) === 'true') break; if (touch) await next.tap(); else await next.click(); await wait(80); }
+      await g.page.keyboard.press('Home'); await wait(60);
+      const homed = await g.page.evaluate(() => document.querySelector('.menu-layer .pager-status')?.textContent || 'single');
+      const sections = await g.ev(`CREDITS.reduce((n, [, lines]) => n + 1 + lines.filter(Boolean).length, 0)`);
+      check(`viewport ${label}: Credits are fixed pages (${pages.length}), every heading and line shown on exactly one page and fully on screen, Home returns to page 1, nothing scrolls on its own`, pages.flatMap(p => p.shown).length === sections && new Set(pages.flatMap(p => p.shown)).size >= sections - 2 && pages.every(p => p.ok) && (pages.length === 1 || /1 of/.test(homed)), JSON.stringify(pages.map(p => p.where + ':' + p.shown.length)));
+      // Star Map: Mission tab (when tabbed) by real input; Back returns to the title with focus on Star map.
+      await g.ev(`toScreen('map'); 1`); await wait(120);
+      const fire = g.page.locator('.menu-layer .action-firefight');
+      await reveal(g, fire, { tap: touch });
+      const fireOn = await fire.isVisible();
+      const back = g.page.locator('.menu-layer .action-back');
+      const backOn = await back.isVisible();
+      if (touch) await back.tap(); else await back.click();
+      await wait(150);
+      const mapFocus = await g.page.evaluate(() => document.activeElement?.textContent?.trim());
+      check(`viewport ${label}: on the Star Map, FIREFIGHT is reached by real input with Back still in view; Back returns focus to Star map`, fireOn && backOn && (await g.ev(`gameState`)) === 'start' && /Star map/.test(mapFocus || ''), JSON.stringify({ fireOn, backOn, mapFocus }));
+      // Scenes (a still and a staged one) and play: captions, Next and Skip, HUD lanes and controls inside the viewport.
+      const sc = await g.ev(`(() => { const out = {}; const inside = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; };
+        campaignAt('station'); openScene('docking'); syncMenu(); out.still = [sceneNext, sceneSkip, sceneCaption].every(inside);
+        closeScene(true); window.__saves = 0; use('analyst', true); syncMenu(); for (let t = 0; t < 4000; t += 100) { stageAdvance(100); stageCamera(100); } out.staged = !!(scene && scene.stage) && [sceneNext, sceneSkip].every(inside) && (sceneCaption.hidden || inside(sceneCaption));
+        while (scene) closeScene(true); syncMenu(); syncStoryHud();
+        const els = [canvas, objectivePanel, ...document.querySelectorAll('#mobile-controls .control-btn, #mobile-controls .stick')].filter(e => e.getClientRects().length && !e.closest('[hidden]') && getComputedStyle(e).display !== 'none');
+        out.play = els.every(inside); out.n = els.length; return out; })()`);
+      check(`viewport ${label}: a still scene and a staged scene keep Next, Skip and the caption inside the viewport; in play the canvas, objective and ${touch ? 'touch controls' : 'HUD'} stay inside it`, sc.still && sc.staged && sc.play, JSON.stringify(sc));
+      check(`viewport ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Rotation and larger text: the Armory re-fits, focus stays on a visible control.
+    {
+      const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 390, height: 844 } });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.ev(`toScreen('shop'); menuSelection = SHOP_ITEMS.length - 1; syncMenu(true); 1`); await wait(120);
+      // (Tap to start went fullscreen; a rotation is emulated by resizing the restored window.)
+      await g.page.evaluate(() => document.fullscreenElement && document.exitFullscreen()).catch(() => {}); await wait(200);
+      await g.page.setViewportSize({ width: 844, height: 390 }); await wait(400);
+      const rot = await g.ev(`({ ...vpCheck(true), focus: isShown(document.activeElement) && document.activeElement.classList.contains('menu-row'), sel: isShown(menuRows[menuSelection].row) })`);
+      await g.page.setViewportSize({ width: 568, height: 320 }); await wait(300);
+      await g.page.addStyleTag({ content: '.menu-layer { zoom: 1.25 }' }); await wait(400);
+      const big = await g.ev(`(() => { fitMenu(); const c = vpCheck(true); return { scroll: c.scroll, off: c.off, rows: vpRows().bad }; })()`);
+      check('viewport rotation: portrait → landscape re-fits the Armory (no scroll, nothing off screen) with the selected row still shown and focused; at 125% text on 568×320 it pages further and every row stays reachable', !rot.scroll.some(Boolean) && !rot.off.length && rot.focus && rot.sel && !big.scroll.some(Boolean) && !big.off.length && !big.rows.length, JSON.stringify({ rot, big }));
+      check('viewport rotation: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Continue, Skip, checkpoint retry, Quickplay and FIREFIGHT by taps on the shortest landscape.
+    {
+      const g = await page({ device: 'iPhone SE', viewport: { width: 568, height: 320 } });
+      await g.ev(HELPERS); await g.ev(VH);
+      await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; saveCampaign(campaign); mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      await g.page.locator('.menu-layer .action-campaign').tap(); await wait(700);
+      if (await g.page.locator('#film-skip').isVisible()) { await g.page.locator('#film-skip').tap(); await wait(900); }
+      if (await g.page.locator('#scene-skip').isVisible()) { await g.page.locator('#scene-skip').tap(); await wait(500); }
+      const cont = await g.ev(`gameState + ':' + playMode`);
+      await g.ev(`calm(); story.step = 1; beginStep(); saveCheckpoint('analyst'); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(true); 1`); await wait(150);
+      const retry = g.page.locator('.menu-layer .menu-row', { hasText: 'Retry from checkpoint' });
+      const retryOn = await retry.isVisible(); await retry.tap(); await wait(400);
+      const cp = await g.ev(`gameState + ':' + story.data.steps[story.step].id`);
+      await g.ev(`mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      const quick = g.page.locator('.menu-layer .action-quickplay'); await reveal(g, quick); await quick.tap(); await wait(400);
+      const qp = await g.ev(`gameState + ':' + playMode`);
+      await g.ev(`mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
+      const fire = g.page.locator('.menu-layer .action-firefight'); await reveal(g, fire); await fire.tap(); await wait(400);
+      const ff = await g.ev(`gameState + ':' + playMode`);
+      check('viewport 568×320 flows by tap: Continue (film and scene skipped) starts the campaign, checkpoint retry resumes on scuttle, Quickplay and FIREFIGHT start from the paged Star Map', cont === 'play:campaign' && retryOn && cp === 'play:scuttle' && qp === 'play:quickplay' && ff === 'play:firefight', JSON.stringify({ cont, retryOn, cp, qp, ff }));
+      check('viewport flows: no console errors', !g.errors.length, g.errors.join(' | '));
       await g.close();
     }
   },
@@ -1720,7 +1887,7 @@ const GROUPS = {
       const g = await page({ device: 'Pixel 5', viewport: { width: 390, height: 844 } });
       const t = await touch(g);
       await g.ev(`campaign.entry = null; mapRow = STAGES.length; openStarMap(); syncMenu(true); 1`); await wait(150);
-      await g.page.locator('.map-actions .action-campaign').tap(); await wait(600);
+      await g.page.locator('.menu-layer .action-campaign').tap(); await wait(600);
       const at = await t.at('#film-skip');
       await g.ev(`window.__closes = []; { const c = closeScene; closeScene = sk => { __closes.push((sk ? 'skip' : 'end') + ' @' + Math.round(performance.now() - filmClosedAt)); return c(sk); }; const a = advanceScene; advanceScene = () => { __closes.push('adv @' + Math.round(performance.now() - filmClosedAt)); return a(); }; } 1`);
       for (let i = 0; i < 6; i++) { await t.down(1, at); await wait(15); await t.up(1); await wait(35); }
@@ -2042,7 +2209,7 @@ const GROUPS = {
   for (const [name, run] of Object.entries(GROUPS)) {
     if (only.length && !only.includes(name)) continue;
     console.log(`\n# ${name}`);
-    try { await run(); } catch (e) { check(`${name}: group ran to completion`, false, String(e).split('\n')[0]); }
+    try { await run(); } catch (e) { check(`${name}: group ran to completion`, false, String(e).split('\n').slice(0, 6).join(' / ')); }
   }
   const version = browser.version();
   await browser.close(); server.close();
