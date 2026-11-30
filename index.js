@@ -310,14 +310,18 @@
     }
   }
 
+  // True when the write reached durable storage; false when progress lasts
+  // for this session only (no storage, or the write failed).
   function saveCampaign(campaign) {
     const text = JSON.stringify({ version: SAVE_VERSION, ...campaign });
     memorySave = text;
-    if (!saveStorage) return;
+    if (!saveStorage) return false;
     try {
       saveStorage.setItem(SAVE_KEY, text);
+      return true;
     } catch {
       storageNotice = 'Progress couldn’t be saved. It lasts until you close the page.';
+      return false;
     }
   }
 
@@ -1683,6 +1687,9 @@
         if (e.key === 'ArrowUp') endSelection = (endSelection + count - 1) % count;
         else if (e.key === 'ArrowDown') endSelection = (endSelection + 1) % count;
         else if (e.key === 'Enter' && endOptions[endSelection]) {
+          const early = (endKind === 'dead' || endKind === 'firefight') && performance.now() - playerDownAt < END_ARM_MS;
+          if (endActed || early || e.repeat) return;
+          endActed = true;
           uiCue('confirm');
           endOptions[endSelection][1]();
         }
@@ -2148,6 +2155,11 @@
     let endKind = null;
     let endOptions = [];
     let endSelection = 0;
+    // One action per end screen: a second tap or a held key can't run a
+    // retry twice. On a death screen, presses in the first moments after
+    // going down (a thumb still mashing Fire) are ignored.
+    let endActed = false;
+    const END_ARM_MS = 280;
     let mapRow = 0;
     let mapPick = 0;
     // Campaign story: placement, the running attempt and the open scene.
@@ -2212,6 +2224,8 @@
         saveCampaign(campaign);
       }
       enterStage(stageOrder(id), seed);
+      // A retry is the same stage: no title card over the first moments of play.
+      if (retry) stageBanner = null;
       // A checkpoint from another layout version (or from before the
       // authored mission) is kept only if its objective state, anchor and
       // position still hold here; otherwise the mission resumes from its
@@ -2228,13 +2242,14 @@
       // A fresh campaign entry plays the stage's film first; the opening
       // (its scene, if any) runs once the film ends, is skipped or fails.
       const withFilm = Boolean(mode === 'campaign' && !sessionEntry.checkpoint && !checkpointReset && !retry && STORY.FILMS?.[id]?.src);
-      setupStory(sessionEntry.checkpoint, withFilm);
+      // A retry or restart has already seen the opening: it isn't replayed.
+      setupStory(sessionEntry.checkpoint, withFilm, retry);
       if (checkpointReset && story) {
         checkpointReset = false;
         // A system notice, not a line: it goes to the status lane.
         showStatus('resume', STORY.STAGES[STAGES[stageIndex].id].layoutChanged || 'This stage’s layout changed since this save. Resuming from the stage entry.', { ms: 7000 });
       }
-      if (withFilm) openFilm(id, openStageOpening);
+      if (withFilm) openFilm(id, () => openStageOpening());
     }
 
     let checkpointReset = false;
@@ -2329,11 +2344,14 @@
       endKind = kind;
       setCrouchLatch(false);
       endSelection = 0;
+      endActed = false;
       const next = STAGES[stageIndex + 1];
       const checkpoint = playMode === 'campaign' && sessionEntry?.checkpoint;
       endOptions = {
-        dead: checkpoint ? [['Retry from checkpoint', retryCheckpoint], ['Restart stage', retryStage], ['Star map', openStarMap]]
-          : [['Retry stage', retryStage], ['Star map', openStarMap]],
+        // Retry checkpoint is the primary, focused action; Restart and Back stay one step away.
+        dead: playMode !== 'campaign' ? [['Retry stage', retryStage], ['Star map', openStarMap]]
+          : checkpoint ? [['Retry checkpoint', retryCheckpoint], ['Restart mission', retryStage], ['Back', openStarMap]]
+          : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
         firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
@@ -2869,7 +2887,7 @@
       announce(label ? `${label}: ${line.text}` : line.text);
     }
 
-    function setupStory(checkpoint, deferOpening = false) {
+    function setupStory(checkpoint, deferOpening = false, seenOpening = false) {
       const data = playMode === 'campaign' && storyPlan ? STORY.STAGES[STAGES[stageIndex].id] : null;
       closeCaption();
       clearStatus();
@@ -2904,13 +2922,17 @@
       }
       syncDoors(true);
       beginStep();
-      if (!checkpoint && !deferOpening) openStageOpening();
+      if (!checkpoint && !deferOpening) openStageOpening(seenOpening);
     }
 
-    // The stage's opening: its still-image scene, if it has one.
-    function openStageOpening() {
+    // The stage's opening: its still-image scene, if it has one. Already
+    // seen this session (Restart mission), only its essential lines replay,
+    // as radio over play, the same as a skipped scene.
+    function openStageOpening(seen = false) {
       const start = story?.data.start;
-      if (start?.scene) openScene(start.scene);
+      if (!start?.scene) return;
+      if (!seen) { openScene(start.scene); return; }
+      say(STORY.SCENES[start.scene]?.essential || [], true);
     }
 
     // A step's timer and hold progress always start fresh, including after
@@ -3120,7 +3142,15 @@
       // Which authored layout the checkpoint belongs to (mission@version).
       if (layout.authored) sessionEntry.checkpoint.layout = `${layout.mission}@${layout.version}`;
       campaign.entry = sessionEntry;
-      saveCampaign(campaign);
+      const durable = saveCampaign(campaign);
+      // One short notice per checkpoint, in the status lane (never the
+      // dialogue queue). Without durable storage it is still a checkpoint
+      // for this session, so it says "reached", not "saved".
+      const mark = `${story.step}:${at}`;
+      if (story.checkpointNote !== mark) {
+        story.checkpointNote = mark;
+        showStatus('checkpoint', durable ? 'Checkpoint saved' : 'Checkpoint reached', { ms: 2400 });
+      }
     }
 
     // An exit that isn't open yet holds the player back and says why.

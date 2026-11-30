@@ -1,5 +1,5 @@
 {
-  "build": "2026.11.30.69",
+  "build": "2026.11.30.72",
   "files": {
     "styles.css": "4ef71a1a94d9",
     "combat-audio.js": "d9d157f666cb",
@@ -7,7 +7,7 @@
     "missions.js": "52be2ccb9814",
     "story.js": "ac3d59ee5633",
     "firefight.js": "6fd2cebcdb72",
-    "index.js": "77861c08847d",
+    "index.js": "fdb03dcf7593",
     "assets/sprites/manifest.json": "0d88c6ec65a6",
     "assets/environments/manifest.json": "cd2f99792b96",
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",

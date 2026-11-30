@@ -501,6 +501,52 @@ No emergency lock releases occurred after the change.
   - the ravine tuning and its response;
   - marker size and clearance in portrait and landscape, with and without reduced effects.
 
+## Checkpoints, Retry and Restart
+
+**The notice**
+
+- **When it shows:** each time a checkpoint is recorded (a checkpoint step finishing, or a mission's checkpoint mark), "Checkpoint saved" shows once in the status lane for about 2.4 s and is announced once.
+- **Without durable storage:** if storage is unavailable or the write is refused, it says "Checkpoint reached". The checkpoint is still kept for the session, as before.
+- **Where it shows:** the status lane, never the dialogue queue, so a line already speaking carries on.
+
+**The death screen**
+
+- **Campaign with a checkpoint:** the options are Retry checkpoint, Restart mission and Back. Retry checkpoint is the primary action and has keyboard focus, so one tap or Enter resumes.
+- **Campaign without a checkpoint:** Restart mission and Back.
+- **Quickplay:** keeps Retry stage and Star map.
+- **FIREFIGHT:** keeps Retry same map, New map and Return to Star Map.
+- **Taps:** each end screen runs one action. A double tap, an extra Enter or a held key can't start a second retry. On a death or FIREFIGHT results screen, presses in the first 280 ms after going down are ignored, so a thumb still on Fire doesn't retry by accident.
+
+**What a retry restores**
+
+- **Checkpoint retry:**
+  - the checkpoint's step, position, loadout and timer;
+  - gates and locks derived for that point;
+  - the objective in the HUD;
+  - no approach film, no scene that already played, and no stage title card.
+- **Restart mission:** starts from the mission entry without the film. Station's opening scene isn't replayed; its essential order comes over the radio instead.
+- **Left behind on every retry:**
+  - held keyboard and touch input (a thumb still on the stick holds nothing until it's pressed again);
+  - the last and fatal hit and the hit markers;
+  - bullets and grenades;
+  - captions and the queue;
+  - status notices;
+  - effect voices and scene sounds.
+- **Input-to-playable time:** measured from the Enter keydown to the first simulation step of a Jungle checkpoint retry, it is 19–36 ms, or one to two frames. The stage rebuild takes about 2 ms, so there was no delay to fix. The one removed handoff is the title card that used to replay over a retry.
+
+**Smoke group `checkpoint`**
+
+- the notice: once per checkpoint, alongside a speaking line, and for a trigger mark;
+- death just before the first checkpoint and just after one, with focus;
+- every checkpoint in all four missions: footing, objective, no film or scene, no lock held;
+- four failures in a row in the same fight, each restoring the identical state;
+- rapid and early taps;
+- input-to-playable time, which must be under 150 ms;
+- old saves, valid and unusable;
+- refused writes and unavailable storage;
+- held touch controls through death and the retry;
+- FIREFIGHT Retry same map and the Quickplay restart, by tap.
+
 ## Audio auditions
 
 - **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.

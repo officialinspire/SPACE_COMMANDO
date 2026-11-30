@@ -193,17 +193,17 @@ const GROUPS = {
     check('checkpoint: recovering the drive saves a checkpoint', s.step === 1 && s.cp === 1 && s.saved === 1, JSON.stringify(s));
     await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); 1`); await wait(200);
     const deadOpts = await g.ev(`endKind + ':' + endOptions.map(o => o[0]).join('|')`);
-    check('death: game over offers checkpoint retry and restart', deadOpts === 'dead:Retry from checkpoint|Restart stage|Star map', deadOpts);
-    await k.press('Enter'); await wait(300);
+    check('death: game over offers checkpoint retry (primary), restart and back', deadOpts === 'dead:Retry checkpoint|Restart mission|Back', deadOpts);
+    await wait(150); await k.press('Enter'); await wait(300);
     s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id, hp: player.health })`);
     check('retry from checkpoint: at the checkpoint, no film or opening scene', s.gs === 'play' && s.step === 1 && !s.film && !s.scene && s.hp > 0, JSON.stringify(s));
-    await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); endSelection = 1; 1`); await wait(200); await k.press('Enter'); await wait(300);
-    s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id })`);
-    check('restart stage: from the start, opening scene but no film', s.gs === 'scene' && s.scene === 'docking' && s.step === 0 && !s.film, JSON.stringify(s));
-    await g.ev(`closeScene(true); handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
+    await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); endSelection = 1; 1`); await wait(400); await k.press('Enter'); await wait(300);
+    s = await g.ev(`({ gs: gameState, step: story.step, film: !!window.commandoFilm.open(), scene: scene && scene.id, orders: story.queue.concat(story.caption ? [story.caption.line] : []).map(l => l.id) })`);
+    check('restart mission: from the start, no film and no replay of the opening scene (its order comes over the radio)', s.gs === 'play' && !s.scene && s.step === 0 && !s.film && s.orders.includes('dock-orders'), JSON.stringify(s));
+    await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
     const rows = await g.page.evaluate(() => [...document.querySelectorAll('.menu-layer .menu-row')].map(r => r.textContent.trim().split('\n')[0]));
     await g.page.locator('.menu-row', { hasText: 'Retry stage' }).click(); await wait(300);
-    check('pause → Retry stage restarts the stage', (await g.ev(`gameState + ':' + (scene && scene.id)`)) === 'scene:docking', rows.join('|'));
+    check('pause → Retry stage restarts the stage (in play, no scene replay)', (await g.ev(`gameState + ':' + (scene && scene.id) + ':' + story.step`)) === 'play:null:0', rows.join('|'));
     // Quickplay: no film, no story, campaign untouched.
     await g.ev(`closeScene(true); 1`);
     const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
@@ -307,7 +307,7 @@ const GROUPS = {
       await g.ev(`campaignAt('jungle'); feet(3040, 528); tick(3); 1`);
       const opts1 = await g.ev(`__die()`); await wait(700);
       s = await g.ev(`__retryCp()`);
-      check(`jungle ${label}: the ground route's annex doorway saves the same checkpoint; retry restores it (step, mark, position)`, opts1.startsWith('dead:Retry from checkpoint') && s.gs === 'play' && s.step === 0 && s.fired.includes('annex') && s.x === 3060 && s.y === 528, JSON.stringify({ opts1, ...s }));
+      check(`jungle ${label}: the ground route's annex doorway saves the same checkpoint; retry restores it (step, mark, position)`, opts1.startsWith('dead:Retry checkpoint') && s.gs === 'play' && s.step === 0 && s.fired.includes('annex') && s.x === 3060 && s.y === 528, JSON.stringify({ opts1, ...s }));
       // ---- CyberCity
       await g.ev(`campaignAt('cyber')`);
       s = await g.ev(`({ authored: layout.authored, width: worldWidth, shut: shut(), gate: blocks('impound'), chute: blocks('security-chute') })`);
@@ -666,6 +666,186 @@ const GROUPS = {
     check('save: storage unavailable → playable, progress kept for the session', /can’t be saved/.test(s.notice) && s.unlocked === 'station,jungle' && s.end === 'cleared', JSON.stringify(s));
     check('save: no console errors without storage', !g.errors.length, g.errors.join(' | '));
     await g.close();
+  },
+
+  // ------------------------------------------- checkpoints, Retry and Restart
+  // The notice, the death-screen actions, what a retry restores and what it
+  // leaves behind, old saves, storage failure, rapid taps, repeated failures,
+  // FIREFIGHT Retry Same Map, Quickplay's restart and input-to-playable time.
+  async checkpoint() {
+    const CP = `${HELPERS}
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); calm(); return 1; };
+      window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.die = () => { player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return endKind + ':' + endOptions.map(o => o[0]).join('|'); };
+      window.notes = () => statusLog.filter(n => n.key === 'checkpoint').map(n => n.text);
+      // What a retry must not carry: damage context, held input, comms, stale notices, old sounds.
+      window.carry = () => ({ hit: Boolean(lastHit || fatalHit || hitMarks['-1'] || hitMarks['0'] || hitMarks['1']), overlay: damageOverlayTimer, keys: keyboardKeys.size + touchKeys.size + pressedKeys.size,
+        caption: Boolean(story && story.caption), status: statusState.current && statusState.current.key, fx: window.combatAudio && window.combatAudio.fxVoices ? window.combatAudio.fxVoices() : 0, bullets: enemyBullets.length + bullets.length + grenades.length, banner: Boolean(stageBanner) });
+      // Footing: on a floor after a second of standing still, clear of solids and shut doors, unhurt, objective shown.
+      window.footing = () => { const hp0 = player.health; calm(); player.invulnTimer = 0; const y0 = player.y; for (let i = 0; i < 60; i++) { enemies = []; enemyBullets = []; updateGame(STEP_MS); }
+        const body = { x: player.x, y: player.y, width: player.width, height: player.height };
+        const inside = obstacles.some(o => rectIntersect(body, o));
+        syncStoryHud();
+        return { ground: player.onGround && !player.isClimbing, fell: Math.round(player.y - y0), inside, hurt: player.health < hp0, objective: !storyHud.hidden && objectiveText.textContent.trim(), stepId: story.data.steps[story.step].id, gs: gameState }; };
+      1`;
+    {
+      const g = await page({ films: true });
+      await g.ev(CP);
+      // ---- The notice: once per checkpoint, in the status lane, never over dialogue.
+      let s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; say(['dock-orders']); updateGame(STEP_MS); const line = story.caption && story.caption.line.id;
+        story.step = 1; beginStep(); saveCheckpoint('analyst'); saveCheckpoint('analyst'); updateGame(STEP_MS);
+        return { notes: notes(), lane: !statusBox.hidden && statusBox.textContent, caption: story.caption && story.caption.line.id, line, live: statusLive.textContent, queue: story.queue.map(l => l.id) }; })()`);
+      check('checkpoint notice: "Checkpoint saved" once in the status lane; the line already speaking carries on', s.notes.join() === 'Checkpoint saved' && /Checkpoint saved/.test(s.lane) && s.line === 'dock-orders' && s.caption === 'dock-orders' && /Checkpoint saved/.test(s.live), JSON.stringify(s));
+      s = await g.ev(`(() => { updateStatus(5000); statusLog.length = 0; story.step = 2; beginStep(); saveCheckpoint('scuttle'); return notes(); })()`);
+      check('checkpoint notice: a later checkpoint gets its own notice', s.join() === 'Checkpoint saved', JSON.stringify(s));
+      // A trigger mark (Jungle's annex doorway) saves and says so once, however long the player stands in it.
+      s = await g.ev(`(() => { campaignAt('jungle'); statusLog.length = 0; feet(3040, 528); for (let i = 0; i < 120; i++) { calm(); updateGame(STEP_MS); } return { notes: notes(), at: sessionEntry.checkpoint && sessionEntry.checkpoint.at }; })()`);
+      check('checkpoint notice: a trigger mark (Jungle annex doorway) notices once', s.notes.join() === 'Checkpoint saved' && s.at === 'annex-door', JSON.stringify(s));
+
+      // ---- Death just before a checkpoint: nothing saved, Restart mission is the primary action.
+      s = await g.ev(`(() => { campaignAt('jungle'); feet(2700, 528); tick(3); calm(); const cp = sessionEntry.checkpoint; const opts = die(); return { cp, opts, sel: endSelection }; })()`);
+      check('death before the first checkpoint: no checkpoint saved; Restart mission (focused) and Back', !s.cp && s.opts === 'dead:Restart mission|Back' && s.sel === 0, JSON.stringify(s));
+      await wait(400); await g.page.keyboard.press('Enter'); await wait(250);
+      s = await g.ev(`({ gs: gameState, step: story.step, scene: scene && scene.id, film: !!window.commandoFilm.open(), x: Math.round(player.x), start: window.SpaceMissions[layout.mission].start.x, carry: carry() })`);
+      check('restart mission: from the mission entry, no approach film, no scene, nothing carried', s.gs === 'play' && s.step === 0 && !s.scene && !s.film && s.x === s.start && !s.carry.hit && !s.carry.keys && !s.carry.bullets, JSON.stringify(s));
+      // ---- Death just after it: Retry checkpoint is primary, focused, and resumes there.
+      s = await g.ev(`(() => { feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); } player.invulnTimer = 0; const opts = die(); return { opts, sel: endSelection }; })()`);
+      await wait(150);
+      const focus = await g.page.evaluate(() => ({ text: document.activeElement?.textContent.trim(), primary: document.activeElement?.classList.contains('primary') }));
+      check('death just after a checkpoint: Retry checkpoint | Restart mission | Back, the first primary and keyboard-focused', s.opts === 'dead:Retry checkpoint|Restart mission|Back' && s.sel === 0 && focus.text === 'Retry checkpoint' && focus.primary, JSON.stringify({ ...s, focus }));
+      await wait(250); await g.page.keyboard.press('Enter'); await wait(250);
+      s = await g.ev(`({ gs: gameState, scene: scene && scene.id, film: !!window.commandoFilm.open(), x: Math.round(player.x), fired: story.fired.has('annex'), carry: carry(), ...footing() })`);
+      check('retry checkpoint: at the annex doorway, on its floor, objective shown; no film, scene, title card or carried state', s.gs === 'play' && !s.scene && !s.film && s.x === 3060 && s.fired && s.ground && !s.inside && !s.hurt && s.objective && !s.carry.hit && !s.carry.keys && !s.carry.caption && !s.carry.bullets && !s.carry.banner, JSON.stringify(s));
+
+      // ---- Every checkpoint in all four missions resumes on valid footing with its objective and gates.
+      const missions = await g.ev(`(() => { const out = [];
+        for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+          campaignAt(id); const marks = [];
+          const sv = saveCheckpoint; saveCheckpoint = at => { sv(at); marks.push(JSON.parse(JSON.stringify(sessionEntry.checkpoint))); };
+          // Trigger marks: stand at each mark (in its step), then the steps' own checkpoints by playing the stage through.
+          for (const t of story.data.triggers.filter(t => t.checkpoint)) { const a = layout.anchors[t.checkpoint]; if (!a) continue; campaignAt(id); feet(a.x, a.y); for (let i = 0; i < 4; i++) { calm(); updateGame(STEP_MS); } }
+          campaignAt(id); drive();
+          saveCheckpoint = sv;
+          for (const cp of marks) {
+            startStage('campaign', id, 2024, defaultLoadout(), 0, cp, true);
+            const at = storyPlan.anchors[cp.at] || layout.anchors[cp.at];
+            const held = Object.entries(encounterState).filter(([k, v]) => k.startsWith('lock:') && v.state === 'held').map(([k]) => k);
+            const f = footing();
+            out.push({ id, at: cp.at, step: cp.step, ok: gameState === 'play' && !scene && !window.commandoFilm.open() && story.step === cp.step && f.ground && !f.inside && !f.hurt && Boolean(f.objective) && Math.abs(player.x - at.x) < 200 && !held.length, f, held });
+          }
+        }
+        return out; })()`);
+      const by = id => missions.filter(m => m.id === id);
+      for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+        const list = by(id);
+        check(`retry checkpoint (${id}): all ${list.length} checkpoints resume on their floor, objective shown, no film or scene, no lock held`, list.length >= 2 && list.every(m => m.ok), JSON.stringify(list.filter(m => !m.ok).concat(list.length < 2 ? [{ n: list.length }] : [])));
+      }
+
+      // ---- Repeated failures on the same fight: each retry is the same fight, nothing accumulates.
+      const reps = await g.ev(`(() => { campaignAt('jungle'); feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); }
+        const runs = [];
+        for (let n = 0; n < 4; n++) {
+          // Fight a little in the annex, take hits, then go down mid-fight.
+          spawnCooldown = 0; player.invulnTimer = 0; for (let i = 0; i < 90; i++) { keyboardKeys.set('ArrowRight', 1); updateGame(STEP_MS); if (gameState !== 'play') break; } keyboardKeys.clear();
+          if (gameState === 'play') die();
+          endSelection = 0; playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+          const enc = JSON.stringify(Object.entries(encounterState).filter(([k]) => /^(gate|lock):/.test(k) || /#/.test(k)).map(([k, v]) => [k, v.state || null, v.left ?? null, v.spawned ?? null]).sort());
+          runs.push({ x: Math.round(player.x), y: Math.round(player.y), hp: player.health, t: Math.round(elapsedTime), step: story.step, enc, enemies: enemies.length, carry: carry(), checkpoint: sessionEntry.checkpoint.at, fired: [...story.fired].sort().join() });
+        }
+        return runs; })()`);
+      const same = reps.every(r => r.x === reps[0].x && r.y === reps[0].y && r.hp === reps[0].hp && r.t === reps[0].t && r.step === reps[0].step && r.enc === reps[0].enc && r.fired === reps[0].fired && r.checkpoint === 'annex-door');
+      check('repeated failures on the same fight: four retries restore the identical position, health, timer, step and encounter state', same, JSON.stringify(reps.map(r => ({ ...r, enc: r.enc.length }))));
+      check('repeated failures: no damage context, held input, bullets or comms carried into any retry', reps.every(r => !r.carry.hit && !r.carry.keys && !r.carry.bullets && !r.carry.caption && !r.carry.overlay), JSON.stringify(reps.map(r => r.carry)));
+
+      // ---- Rapid taps: a double click, an extra Enter and an early tap run one retry.
+      // (The early tap is dispatched in the same task as the death, well inside the arming window.)
+      s = await g.ev(`(() => { window.__starts = 0; { const ss = startStage; startStage = (...a) => { window.__starts++; return ss(...a); }; } die(); syncMenu(true);
+        [...document.querySelectorAll('.menu-layer .menu-row')].find(r => /Retry checkpoint/.test(r.textContent)).click(); return { gs: gameState, starts: __starts }; })()`);
+      check('rapid taps: a tap in the first moments after going down is ignored (no accidental retry)', s.gs === 'gameover' && s.starts === 0, JSON.stringify(s));
+      await wait(350);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' }).dblclick();
+      await g.page.keyboard.press('Enter');
+      await wait(250);
+      s = await g.ev(`({ gs: gameState, starts: __starts, scene: scene && scene.id, menu: menuLayer.hidden, x: Math.round(player.x) })`);
+      check('rapid taps: a double click plus Enter on Retry checkpoint starts exactly one retry, straight into play', s.gs === 'play' && s.starts === 1 && !s.scene && s.menu && s.x === 3060, JSON.stringify(s));
+
+      // ---- Input-to-playable time for a representative checkpoint retry (keydown → first simulation step).
+      await g.ev(`window.__t0 = window.__t1 = 0; { const u = updateGame; updateGame = dt => { if (window.__t0 && !window.__t1) window.__t1 = performance.now(); return u(dt); }; }
+        document.addEventListener('keydown', e => { if (e.key === 'Enter' && gameState === 'gameover') window.__t0 = performance.now(); }, true); 1`);
+      const times = [];
+      for (let i = 0; i < 3; i++) {
+        await g.ev(`window.__t0 = window.__t1 = 0; die(); 1`); await wait(400);
+        await g.page.keyboard.press('Enter'); await wait(300);
+        times.push(await g.ev(`Math.round(window.__t1 - window.__t0)`));
+      }
+      check('input-to-playable: Retry checkpoint reaches the first simulation step within 150 ms (one or two frames)', times.every(t => t > 0 && t < 150), times.join(' ms, ') + ' ms');
+      check('checkpoint group: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+
+    // ---- Old saves: a checkpoint from before layout versions resumes where it holds, or falls back to the entry.
+    {
+      const KEY = 'space-commando.campaign';
+      const lo = { health: 70, gold: 40, weapon: 'pistol', owned: ['pistol'], clip: { pistol: 9 }, reserve: { pistol: 20 }, grenades: 1 };
+      const good = JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, elapsed: 0, loadout: lo, checkpoint: { step: 1, at: 'analyst', done: ['analyst'], fired: [], loadout: lo, elapsed: 61000 } } });
+      const bad = JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, elapsed: 0, loadout: lo, checkpoint: { step: 1, at: 'analyst', done: [], fired: [], loadout: lo, elapsed: 61000, layout: 'station@0' } } });
+      for (const [label, raw, want] of [['old save (no layout tag) at a valid checkpoint', good, 'resume'], ['old save with an unusable checkpoint', bad, 'entry']]) {
+        const g = await page({ films: false, init: ([k, v]) => { try { localStorage.setItem(k, v); } catch {} }, initArg: [KEY, raw] });
+        await g.ev(CP);
+        const s = await g.ev(`(() => { continueCampaign(); if (scene) closeScene(true); const r = { gs: gameState, step: story.step, cp: Boolean(sessionEntry.checkpoint), hp: player.health, resume: statusLog.some(n => n.key === 'resume'), ...footing() }; r.opts = die(); return r; })()`);
+        const ok = want === 'resume' ? s.step === 1 && s.cp && s.hp === 70 && !s.resume && s.ground && s.objective && s.opts === 'dead:Retry checkpoint|Restart mission|Back'
+          : s.step === 0 && !s.cp && s.hp === 70 && s.ground && s.objective && s.opts === 'dead:Restart mission|Back';
+        check(`checkpoint: ${label} → ${want === 'resume' ? 'resumes there, Retry checkpoint offered' : 'mission entry with its loadout; Restart mission offered'}`, ok, JSON.stringify(s));
+        check(`checkpoint: ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+        await g.close();
+      }
+    }
+
+    // ---- Storage failure: a refused write says "Checkpoint reached"; retry works from the session copy.
+    for (const [label, init] of [
+      ['writes refused (quota)', () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'space-commando.campaign') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }],
+      ['storage unavailable', () => { const deny = () => { throw new DOMException('denied', 'SecurityError'); }; Object.defineProperty(window, 'localStorage', { configurable: true, get: deny }); }]
+    ]) {
+      const g = await page({ films: false, init });
+      await g.ev(CP);
+      const s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; use('analyst'); const n = notes(); const mem = JSON.parse(memorySave).entry.checkpoint; const opts = die(); playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+        return { n, mem: mem && mem.at, opts, gs: gameState, step: story.step, notice: storageNotice, ...footing() }; })()`);
+      check(`checkpoint, ${label}: "Checkpoint reached" (not "saved"), the session copy holds it, Retry checkpoint resumes there`, s.n.join() === 'Checkpoint reached' && s.mem === 'analyst' && s.opts.startsWith('dead:Retry checkpoint') && s.gs === 'play' && s.step === 1 && s.ground && /saved/.test(s.notice), JSON.stringify(s));
+      check(`checkpoint, ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+
+    // ---- Held touch controls, FIREFIGHT Retry Same Map and Quickplay's restart on a phone.
+    {
+      const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 844, height: 390 } });
+      await g.ev(CP);
+      const t = await touch(g);
+      await g.ev(`campaignAt('jungle'); feet(3040, 528); for (let i = 0; i < 3; i++) { calm(); updateGame(STEP_MS); } 1`); await wait(250);
+      // One thumb holds the move stick right and the other Fire, through death and the retry tap.
+      await t.down(1, await t.at('#stick-move', 0.85)); await t.down(2, await t.at('#stick-aim .stick-center')); await wait(120);
+      const held = await g.ev(`touchKeys.size`);
+      await g.ev(`die(); 1`); await wait(400);
+      // Fire lifts; the move thumb stays down. (Chrome makes no tap while another finger is down, so Retry is clicked.)
+      await t.up(2); await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' }).click(); await wait(250);
+      await t.move(1, await t.at('#stick-move', 0.85, 0.05)); await wait(100);
+      let s = await g.ev(`(() => { const x0 = player.x; for (let i = 0; i < 30; i++) { calm(); updateGame(STEP_MS); } return { gs: gameState, keys: touchKeys.size + keyboardKeys.size, moved: Math.round(player.x - x0), shots: bullets.length }; })()`);
+      await t.cancel();
+      check('touch: controls held through death and the Retry tap do not carry into the retry (no keys held, no walking or firing)', held > 0 && s.gs === 'play' && s.keys === 0 && s.moved === 0 && s.shots === 0, JSON.stringify({ held, ...s }));
+      // FIREFIGHT: Retry Same Map by tap.
+      s = await g.ev(`(() => { campaign.cleared = ['station', 'jungle']; startFirefight('jungle', 4242); const seed = ff.seed; for (let i = 0; i < 600 && ff.wave < 1; i++) { player.health = 100; updateGame(STEP_MS); } window.__ff = { seed, wave: ff.wave }; return die(); })()`);
+      await wait(400);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry same map' }).tap(); await wait(250);
+      const ffs = await g.ev(`({ gs: gameState, mode: playMode, seed: ff.seed, wave: ff.wave, result: ff.result, hp: player.health, carry: carry(), was: window.__ff })`);
+      check('FIREFIGHT: Retry same map (first option) restarts the same seed from wave 1 at full health, nothing carried', s.startsWith('firefight:Retry same map') && ffs.gs === 'play' && ffs.mode === 'firefight' && ffs.seed === ffs.was.seed && ffs.wave === 0 && !ffs.result && ffs.hp === 100 && !ffs.carry.hit && !ffs.carry.keys && !ffs.carry.bullets, JSON.stringify({ s, ...ffs }));
+      // Quickplay: its restart keeps the run's stage and seed, its own kit, no story.
+      s = await g.ev(`(() => { campaign.unlocked = ['station', 'jungle']; startQuickplay('jungle'); window.__qp = { seed: levelSeed, gold: player.gold }; for (let i = 0; i < 60; i++) updateGame(STEP_MS); player.gold += 50; return die(); })()`);
+      await wait(400);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Retry stage' }).tap(); await wait(250);
+      const qp = await g.ev(`({ gs: gameState, mode: playMode, seed: levelSeed, gold: player.gold, story: Boolean(story), film: !!window.commandoFilm.open(), carry: carry(), t: elapsedTime, was: window.__qp, stage: STAGES[stageIndex].id })`);
+      check('Quickplay: Retry stage restarts the same stage and map with its kit, no story or film, nothing carried', s === 'dead:Retry stage|Star map' && qp.gs === 'play' && qp.mode === 'quickplay' && qp.stage === 'jungle' && qp.seed === qp.was.seed && qp.gold === qp.was.gold && !qp.story && !qp.film && !qp.carry.hit && !qp.carry.keys, JSON.stringify({ s, ...qp }));
+      check('checkpoint touch: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
   },
 
   // ------------------------------------------------------ desktop keyboard
@@ -1339,8 +1519,8 @@ const GROUPS = {
       if (await g.page.locator('#film-skip').isVisible()) { await g.page.locator('#film-skip').tap(); await wait(900); }
       if (await g.page.locator('#scene-skip').isVisible()) { await g.page.locator('#scene-skip').tap(); await wait(500); }
       const cont = await g.ev(`gameState + ':' + playMode`);
-      await g.ev(`calm(); story.step = 1; beginStep(); saveCheckpoint('analyst'); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(true); 1`); await wait(150);
-      const retry = g.page.locator('.menu-layer .menu-row', { hasText: 'Retry from checkpoint' });
+      await g.ev(`calm(); story.step = 1; beginStep(); saveCheckpoint('analyst'); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(true); 1`); await wait(350);
+      const retry = g.page.locator('.menu-layer .menu-row', { hasText: 'Retry checkpoint' });
       const retryOn = await retry.isVisible(); await retry.tap(); await wait(400);
       const cp = await g.ev(`gameState + ':' + story.data.steps[story.step].id`);
       await g.ev(`mapRow = 0; mapPick = 0; openStarMap(); syncMenu(true); 1`); await wait(150);
