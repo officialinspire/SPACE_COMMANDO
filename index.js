@@ -595,7 +595,12 @@
     groundAccel: 0.9, groundBrake: 1.15,
     airAccel: 0.46, airBrake: 0.18,
     jumpSpeed: 8, gravity: 0.35,
-    jumpBufferMs: 110, coyoteMs: 85
+    jumpBufferMs: 110, coyoteMs: 85,
+    // One air jump per landing: a fresh press while airborne. Its impulse
+    // is smaller than the ground jump's, so even at the apex the two
+    // together rise ~127 units, under the 140 between decks: it extends a
+    // jump, it never reaches a deck the ground jump can't.
+    airJumpSpeed: 5, airJumps: 1
   };
   // World camera. The 800×450 canvas shows a zoomed window onto the world;
   // the HUD and screen overlays are drawn afterwards without the zoom.
@@ -1270,6 +1275,22 @@
     }
     let jumpBuffer = 0;
     let coyoteTime = 0;
+    // Air jumps left before the next confirmed landing; a log of jump sound
+    // events (ground and air are separate cues) for tests and the audio pass.
+    let airJumpsLeft = MOVEMENT.airJumps;
+    const jumpEvents = [];
+    let airJumpFx = [];
+    // Jump sounds: one event per jump, 'jump-ground' or 'jump-air'. Today the
+    // ground jump plays the legacy clip and the air jump a quicker take of it;
+    // a dedicated cue can listen for the event.
+    function playJumpCue(kind) {
+      jumpEvents.push({ kind, t: Math.round(elapsedTime) });
+      if (jumpEvents.length > 100) jumpEvents.shift();
+      document.dispatchEvent(new CustomEvent('commando-sfx', { detail: { event: kind } }));
+      if (!SETTINGS.sfx) return;
+      jumpSfx.playbackRate = kind === 'jump-air' ? 1.3 : 1;
+      playLegacyEffect(jumpSfx);
+    }
     let accumulator = 0;
     let lastTime = null;
 
@@ -2355,6 +2376,9 @@
     // place the player at the start. Health, gold, weapons, ammo and
     // difficulty carry over.
     function enterStage(index, seed = stageSeed(STAGES[index].id, runSeed)) {
+      airJumpsLeft = MOVEMENT.airJumps;
+      airJumpFx = [];
+      groupLastAttack.clear();
       // Its art jumps the queue (a no-op once requested).
       warmStageArt(STAGES[index].id);
       stageIndex = index;
@@ -3733,7 +3757,8 @@
       const reduced = effectsReduced();
       const now = performance.now();
       for (const door of story.closedDoors) {
-        const s = door.solid;
+        // Drawn at the connector's own size (the solid may rise above it).
+        const s = door.solid.vis ? { ...door.solid, ...door.solid.vis } : door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         ctx.fillStyle = '#18212d';
         ctx.fillRect(s.x, s.y, s.width, s.height);
@@ -3746,7 +3771,7 @@
       // Encounter locks read differently from story doors: a red energy
       // barrier between two posts that fades out when the fight is over.
       for (const door of story.locks || []) {
-        const s = door.solid;
+        const s = door.solid.vis ? { ...door.solid, ...door.solid.vis } : door.solid;
         if (!onScreen(view, s.x, s.y, s.width, s.height)) continue;
         const pulse = effectsReduced() ? 0.6 : 0.5 + 0.25 * Math.sin(performance.now() / 180);
         ctx.fillStyle = `rgba(255,96,76,${0.22 + pulse * 0.25})`;
@@ -3841,6 +3866,89 @@
         for (const edge of layout.navEdges[node]) {
           if (first.has(edge.to) || (!ladders && edge.kind === 'ladder')) continue;
           first.set(edge.to, first.get(node) || edge);
+          queue.push(edge.to);
+        }
+      }
+      return null;
+    }
+
+    // ---- Encounter roles. Each enemy decides on a bounded timer (about once
+    // a second, a handful of candidate spots), never per frame, and nothing
+    // here changes HP, damage or spawn counts.
+    //   ranged anchors (Sentry, Ravel Scout, police, Dark Elf) take a firing
+    //     spot on their deck with a clear line to the player at their range,
+    //     spaced from allies, and hold it; one with a valid line from a
+    //     catwalk stays up there and pressures it instead of coming down.
+    //   melee (Breach Infantry, thugs, dinosaurs): every second one of an
+    //     encounter (or FIREFIGHT wave) takes the alternate route to the
+    //     player's deck when the room has one (a utility passage, the other
+    //     ladder).
+    //   staggered windows: within a group, attacks start at least STAGGER
+    //     apart, and a ranged enemy waits while a melee ally is mid-strike,
+    //     so the player meets one threat at a time.
+    const STAGGER_MS = { easy: 900, normal: 550, hard: 380 };
+    const groupLastAttack = new Map();
+    const isRangedType = type => Boolean(RANGED[type]) || ['projectile', 'laser'].includes(EXPANSION[type]?.kind);
+    const isMeleeType = type => Boolean(CLOSE_ATTACK[type]) || ['dash', 'pounce'].includes(EXPANSION[type]?.kind);
+    const attackGroup = e => e.encounter || (e.firefight != null ? 'ff' : 'roam');
+    function attackWindowOpen(e) {
+      const group = attackGroup(e);
+      if (elapsedTime - (groupLastAttack.get(group) ?? -Infinity) < (STAGGER_MS[SETTINGS.difficulty] || STAGGER_MS.normal)) return false;
+      if (isRangedType(e.type)) {
+        for (const o of enemies) {
+          if (o === e || attackGroup(o) !== group || !isMeleeType(o.type)) continue;
+          if (o.windupTimer > 0 || (CLOSE_ATTACK[o.type] && o.attackTimer > 115) || o.special) return false;
+        }
+      }
+      return true;
+    }
+    function markAttack(e) { groupLastAttack.set(attackGroup(e), elapsedTime); }
+    // A firing spot on the enemy's own region: the best of a few candidates.
+    function firingSpot(e, region) {
+      const w = e.width, px = player.x + player.width / 2, py = player.y + player.height / 2;
+      const lo = region.x0, hi = region.x1 - w, boltY = e.y + e.height / 2 - 1;
+      const pref = e.preferredRange;
+      const candidates = [e.x, px - pref - w / 2, px + pref - w / 2, e.x + (e.x < px ? -60 : 60)].map(x => clamp(x, lo, hi));
+      let best = null;
+      const ecx = e.x + w / 2, side = Math.sign(ecx - px) || 1, waist = e.y + e.height - 10;
+      // The player's level shot (standing muzzle height) must reach the spot's
+      // hurtbox: no perch where it can hit and can't be hit back.
+      const muzzleY = player.y + Math.max(2, 14.5 - (player.baseHeight - player.height)) - (player.baseHeight - player.height);
+      const hurtH = EXPANSION[e.type]?.hurt?.[1] ?? e.height, feet = e.y + e.height;
+      const answerable = cx => muzzleY >= feet - hurtH && muzzleY <= feet && firstSolidAlong(px, cx, muzzleY) === null;
+      const reach = EXPANSION[e.type]?.reach ?? 520;
+      const hops = e.type === 'alien' || EXPANSION[e.type]?.hops;
+      for (let x of candidates) {
+        // Only spots on its own side of the player, and only as far as it can
+        // walk: a Sentry or a cop stops at the first crate on the way.
+        if (Math.sign(x + w / 2 - px) !== side) continue;
+        const wall = Math.abs(x + w / 2 - ecx) > 1 ? firstSolidAlong(ecx, x + w / 2, waist) : null;
+        if (wall !== null && !hops) x = clamp(x < e.x ? wall + 1 : wall - w - 1, lo, hi);
+        const cx = x + w / 2, dist = Math.abs(cx - px), dy = Math.abs(py - boltY);
+        if (dist < 70) continue;
+        // A spot counts only where its attack can fire (within reach and 55 of
+        // the player's height, the same test the attack makes), which is also
+        // where the player's level shots answer it.
+        const reachable = dist <= reach && dy <= 55;
+        const los = reachable && !sightBlocked(cx, boltY, px, py) && answerable(cx);
+        let score = (los ? 400 : 0) - Math.abs(dist - pref) * 0.6 - Math.abs(x - e.x) * 0.25;
+        for (const o of enemies) if (o !== e && o.goalX != null && Math.abs(o.goalX - x) < 60 && Math.abs(o.y + o.height - (e.y + e.height)) < 2) score -= 200;
+        if (!best || score > best.score) best = { x, score, los };
+      }
+      return best;
+    }
+    // Shortest route by edges, optionally avoiding a first edge (the flank).
+    function navRoute(from, to, ladders = true, avoid = null) {
+      if (!from || !to || from === to) return null;
+      const first = new Map([[from.id, null]]), depth = new Map([[from.id, 0]]);
+      const queue = [from.id];
+      while (queue.length) {
+        const node = queue.shift();
+        if (node === to.id) return { edge: first.get(node), depth: depth.get(node) };
+        for (const edge of layout.navEdges[node]) {
+          if (first.has(edge.to) || (!ladders && edge.kind === 'ladder') || (node === from.id && edge === avoid)) continue;
+          first.set(edge.to, first.get(node) || edge);
+          depth.set(edge.to, depth.get(node) + 1);
           queue.push(edge.to);
         }
       }
@@ -4294,6 +4402,7 @@
         if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
         const e = enemies.at(-1);
         e.firefight = run.wave;
+        e.flank = isMeleeType(e.type) && run.spawned % 2 === 1;
         e.ffRequeue = item.requeue || 0;
         spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
         playEnemyCue(e, 'Warn');
@@ -4422,6 +4531,8 @@
         if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
           const e = enemies.at(-1);
           e.encounter = key;
+          // Every second melee enemy of a set flanks (the alternate route).
+          e.flank = isMeleeType(e.type) && st.spawned % 2 === 1;
           // The breach is telegraphed: a burst at the entry, the family's warning cue.
           spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
           spawnHitSparks(e.x + e.width / 2, e.y + e.height * 0.3, 'enemy');
@@ -4601,7 +4712,7 @@
           if (!inside) { ls.state = 'done'; ls.why = 'left before the first spawn'; ls.at = elapsedTime; continue; }
         }
         const [x, top, bottom] = conn.at;
-        const solid = { type: 'door', role: 'door', x, y: top, width: 16, height: bottom - top, door: conn.id };
+        const solid = window.SpaceStation.gateSolid(layout.solids, x, top, bottom, { door: conn.id });
         const held = story.locks.some(l => l.id === conn.id);
         if (!held && rectIntersect(player, solid)) continue;
         if (ls.state === 'idle') { ls.state = 'held'; ls.since = elapsedTime; }
@@ -5322,7 +5433,17 @@
           coyoteTime = 0;
           // Jumping stands up for good: the latch doesn't re-crouch on landing.
           setCrouchLatch(false);
-          playLegacyEffect(jumpSfx);
+          playJumpCue('jump-ground');
+        } else if (pressedKeys.has('Space') && !wasGrounded && coyoteTime <= 0 && airJumpsLeft > 0 && canStand) {
+          // The air jump: a fresh press in the air (held keys and repeats
+          // never press), once per landing. It replaces any fall speed and
+          // keeps the run; the press is spent, so it never also buffers a
+          // ground jump on landing.
+          airJumpsLeft--;
+          player.vy = Math.min(player.vy, -MOVEMENT.airJumpSpeed);
+          jumpBuffer = 0;
+          airJumpFx.push({ x: player.x + player.width / 2, y: player.y + player.height, life: 280, maxLife: 280 });
+          playJumpCue('jump-air');
         }
         player.vy += MOVEMENT.gravity;
       }
@@ -5356,6 +5477,9 @@
         }
       } else {
         window.SpaceStation.moveBody(player, obstacles, physicsWorld);
+        // Recharged only by a landing the collision confirms (standing on a
+        // surface): not by grabbing a ladder, touching a wall, a pause or a scene.
+        if (player.onGround && player.vy >= 0) airJumpsLeft = MOVEMENT.airJumps;
       }
 
       const cooldown = player.shootCooldown - dt;
@@ -5680,7 +5804,7 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree()) return;
+        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
         } else {
@@ -5692,6 +5816,7 @@
           if (def.kind === 'pounce' && !pounceLandingSupported(e, def, dir)) return;
         }
         threatCount++;
+        markAttack(e);
         e.special = { kind: def.kind, t: 0, dir, fired: false, hit: false, airborne: false };
         e.targetDir = dir;
         e.dir = dir;
@@ -5933,17 +6058,46 @@
             e.pathRecalcTimer = 0;
           }
         } else {
+          e.decideTimer = (e.decideTimer ?? 0) - dt;
           if (e.pathRecalcTimer <= 0) {
             const region = regionAt(e);
             const climbs = EXPANSION[e.type]?.climbs ?? true;
-            e.navEdge = e.onGround && region !== playerRegion ? nextNavEdge(region, playerRegion, climbs) : null;
-            e.offRoute = region !== playerRegion && !e.navEdge;
+            const primary = e.onGround && region !== playerRegion ? navRoute(region, playerRegion, climbs) : null;
+            e.navEdge = primary?.edge || null;
+            // A flanker takes the other way round when it is not much longer.
+            if (e.flank && primary) {
+              const alt = navRoute(region, playerRegion, climbs, primary.edge);
+              if (alt && alt.depth <= primary.depth + 2) e.navEdge = alt.edge;
+            }
+            // A ranged anchor decides its firing spot (bounded: about once a second).
+            if (isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
+              e.decideTimer = 900 + Math.random() * 400;
+              const spot = firingSpot(e, region);
+              const ex = EXPANSION[e.type];
+              if (region !== playerRegion) {
+                // A clear line from this deck (a catwalk over the player): stay and pressure it.
+                e.goalX = spot?.los ? spot.x : null;
+                if (spot?.los) e.navEdge = null;
+              } else if (ex?.pressure && e.laneBlockedFor > ex.pressure && !spot?.los) {
+                // Police with every lane blocked push in.
+                e.goalX = clamp(player.x + (e.x < player.x ? -ex.pushRange : ex.pushRange), region.x0, region.x1 - e.width);
+              } else e.goalX = spot?.los ? spot.x : null;   // no fair spot: the usual lane approach
+            }
+            if (e.goalX != null && region !== playerRegion && e.navEdge) e.goalX = null;
+            e.offRoute = region !== playerRegion && !e.navEdge && e.goalX == null;
             if (e.navEdge) {
               const goal = e.navEdge.kind === 'drop' ? e.navEdge.x + e.navEdge.dir * 30 : e.navEdge.x;
               e.dir = goal > e.x + e.width / 2 ? 1 : -1;
             } else if (e.type === 'zombie') {
               e.dir = dx < 0 ? -1 : 1;
+            } else if (e.goalX != null) {
+              // Walk to the chosen firing spot, then hold it facing the player.
+              const off = e.goalX - e.x;
+              e.holdPos = Math.abs(off) <= 8;
+              e.holdsLane = e.holdPos && Boolean(RANGED[e.type]);
+              e.dir = e.holdPos ? (dx < 0 ? -1 : 1) : Math.sign(off);
             } else {
+              e.holdPos = false;
               const ex = EXPANSION[e.type];
               // Police push in once their lane has been blocked for a while.
               const prefer = ex?.pressure && e.laneBlockedFor > ex.pressure ? ex.pushRange : e.preferredRange;
@@ -5958,8 +6112,8 @@
             }
             e.pathRecalcTimer = 180 + Math.random() * 180;
           }
-          if (e.navEdge) e.holdsLane = false;
-          if (!e.navEdge && !e.holdsLane && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
+          if (e.navEdge) { e.holdsLane = false; e.holdPos = false; }
+          if (!e.navEdge && !e.holdsLane && !e.holdPos && e.goalX == null && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
             e.dir *= -1;
             e.changeDirTimer = 1000 + Math.random() * 1000;
           }
@@ -5973,7 +6127,7 @@
               if (!supported) e.moveVx = 0;
             }
             e.x += e.moveVx;
-          } else if (!braced && !closeWindup) {
+          } else if (!braced && !closeWindup && !e.holdPos) {
             const ladderEdge = e.navEdge?.kind === 'ladder' ? e.navEdge : null;
             if (ladderEdge) {
               const offset = ladderEdge.x - (e.x + e.width / 2);
@@ -6103,7 +6257,8 @@
             }
           } else {
             e.shootTimer = Math.max(0, e.shootTimer - dt);
-            if (!e.shootTimer && !e.spawnGrace && !(e.repositionTimer > 0) && visible && e.onGround && laneOpen() && threatFree()) {
+            if (!e.shootTimer && !e.spawnGrace && !(e.repositionTimer > 0) && visible && e.onGround && laneOpen() && threatFree() && attackWindowOpen(e)) {
+              markAttack(e);
               e.targetDir = dx < 0 ? -1 : 1;
               e.queuedShot = true;
               e.windupTimer = ranged.windup;
@@ -6129,7 +6284,8 @@
               }
             }
           } else if (!e.attackTimer && !e.contactDamageTimer && !e.spawnGrace && !(e.recoverTimer > 0) && !(e.retreatTimer > 0) &&
-                     visible && inReach() && threatFree()) {
+                     visible && inReach() && threatFree() && attackWindowOpen(e)) {
+            markAttack(e);
             e.targetDir = dx < 0 ? -1 : 1;
             e.windupTimer = closeAttack.windup;
             threatCount++;
@@ -6242,7 +6398,7 @@
         f.life -= dt;
         if (f.life <= 0) shotFlashes.splice(i, 1);
       }
-      for (const list of [beams, slashes]) {
+      for (const list of [beams, slashes, airJumpFx]) {
         for (let i = list.length - 1; i >= 0; i--) {
           list[i].life -= dt;
           if (list[i].life <= 0) list.splice(i, 1);
@@ -7137,6 +7293,18 @@
       // Draw player (a staged scene's actor stands in for it).
       const ppx = player.x;
       const { frame, kick } = playerSprite();
+      // The air jump's thruster ring: two short cyan arcs that open under the feet.
+      for (const fx of airJumpFx) {
+        const k = 1 - fx.life / fx.maxLife;
+        ctx.save();
+        ctx.globalAlpha = (1 - k) * 0.85;
+        ctx.strokeStyle = '#8adddf';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(fx.x, fx.y + 2 + k * 6, 8 + k * 14, 2.5 + k * 3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       if (ambient.length) drawAmbientActors();
       if (scene?.stage) drawStageActors();
       else if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {

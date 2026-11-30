@@ -751,6 +751,126 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- double jump and encounter roles
+  async airjump() {
+    const AJ = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      window.step = (n = 1) => { for (let i = 0; i < n; i++) updateGame(STEP_MS); };
+      window.press = k => { pressedKeys.add(k); };
+      // A clear stretch of floor at least 'len' long on the lowest deck.
+      window.openFloor = (len = 500) => { const r = layout.regions.filter(r => r.x1 - r.x0 > len).sort((a, b) => b.y - a.y)[0]; for (const o of obstacles.filter(o => o.role === 'cover' && o.x < r.x0 + len && o.x + o.width > r.x0 && Math.abs(o.y + o.height - r.y) < 2)) obstacles.splice(obstacles.indexOf(o), 1); return r; };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(AJ);
+    // ---- Keyboard: one fresh press in the air, a smaller impulse, lateral speed kept, held and repeated presses ignored.
+    const k = await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 60, r.y); step(3);
+      jumpEvents.length = 0; const e0 = 0; keyboardKeys.set('ArrowRight', 1); step(20); const vxRun = player.vx;
+      press('Space'); keyboardKeys.set('Space', 1); step(1); const ground = player.vy;
+      step(8); const vxAir = player.vx; const holdOnly = player.vy; step(1); const heldNoAir = player.vy > holdOnly - 0.5;   // still held: no new press
+      press('Space'); step(1); const air = player.vy; const fx = airJumpFx.length;
+      for (let i = 0; i < 5; i++) { press('Space'); step(2); }
+      const ev = jumpEvents.slice(e0).map(e => e.kind);
+      keyboardKeys.delete('Space'); let landed = 0; for (let i = 0; i < 200 && !player.onGround; i++) step(); landed = player.onGround;
+      const left = airJumpsLeft; keyboardKeys.delete('ArrowRight');
+      return { ground: +ground.toFixed(2), air: +air.toFixed(2), vxRun: +vxRun.toFixed(2), vxAir: +vxAir.toFixed(2), heldNoAir, fx, ev, landed, left }; })()`);
+    check('double jump keyboard: Space jumps (vy −8); a fresh press in the air jumps again with a smaller impulse (−5); a held key and five more taps add nothing; run speed is kept; the thruster ring shows; a landing recharges it; ground and air sound events are separate', k.ground < -7.5 && k.air <= -4.5 && k.air > -5.5 && Math.abs(k.vxAir - k.vxRun) < 0.6 && k.heldNoAir && k.fx === 1 && k.ev.join() === 'jump-ground,jump-air' && k.landed && k.left === 1, JSON.stringify(k));
+    // ---- Coyote time and buffering kept: a press just after walking off a ledge is the ground jump; a buffered press before landing jumps on landing.
+    const c = await g.ev(`(() => { const out = {}; startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      const ledge = layout.regions.filter(r => r.y < 520 && r.x1 - r.x0 > 120).sort((a, b) => b.y - a.y)[0]; feet(ledge.x1 - 34, ledge.y); step(2);
+      keyboardKeys.set('ArrowRight', 1); let off = 0; for (let i = 0; i < 40 && player.onGround; i++) { step(); off++; } jumpEvents.length = 0; const e0 = 0; press('Space'); step(1); keyboardKeys.delete('ArrowRight');
+      out.coyote = jumpEvents.slice(e0).map(e => e.kind).join(); out.vy = +player.vy.toFixed(2);
+      // Falling onto the floor, Space pressed ~3 ticks before touchdown: a buffered ground jump, not an air jump.
+      const r = openFloor(); feet(r.x0 + 100, r.y - 120); player.onGround = false; airJumpsLeft = 0; let t = 0; for (; t < 200; t++) { if (player.y + player.height > r.y - 6 && player.vy > 0) break; step(); }
+      jumpEvents.length = 0; const e1 = 0; press('Space'); for (let i = 0; i < 8; i++) step(); out.buffered = jumpEvents.slice(e1).map(e => e.kind).join();
+      return out; })()`);
+    check('double jump keeps coyote time (a press just after walking off is a full ground jump) and the jump buffer (a press before touchdown jumps on landing)', c.coyote === 'jump-ground' && c.vy < -7 && c.buffered === 'jump-ground', JSON.stringify(c));
+    // ---- No recharge from ladders, walls, pause or scenes; low ceilings stop it cleanly.
+    const x = await g.ev(`(() => { const out = {}; campaignAt('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      const lad = ladders.find(l => l.bottom - l.top > 100); feet(lad.x + lad.width / 2 - 16, lad.bottom); step(2); press('Space'); step(6); press('Space'); step(1); const spent = airJumpsLeft;
+      keyboardKeys.set('ArrowUp', 1); for (let i = 0; i < 20 && !player.isClimbing; i++) step(); const climbing = player.isClimbing; step(10); const onLadder = airJumpsLeft; keyboardKeys.delete('ArrowUp');
+      keyboardKeys.set('ArrowRight', 1); step(2); keyboardKeys.delete('ArrowRight'); const offLadder = { left: airJumpsLeft, ground: player.onGround, climbing: player.isClimbing };
+      out.ladder = { spent, climbing, onLadder, offLadder };
+      // A wall: jump into it with the air jump spent; touching it never recharges.
+      const r = openFloor(500); const wall = { x: r.x0 + 200, y: r.y - 300, width: 30, height: 300, role: 'wall' }; obstacles.push(wall);
+      feet(Math.min(wall.x - 40, r.x1 - 40), r.y); step(2); keyboardKeys.set('ArrowRight', 1); press('Space'); step(4); press('Space'); step(1); const wallSpent = airJumpsLeft; step(10); out.wall = { spent: wallSpent, touching: airJumpsLeft, airborne: !player.onGround }; keyboardKeys.delete('ArrowRight');
+      for (let i = 0; i < 200 && !player.onGround; i++) step(); obstacles.splice(obstacles.indexOf(wall), 1);
+      // Pause and resume mid-air: still spent until the landing.
+      const f = openFloor(); feet(f.x0 + 80, f.y); step(2); press('Space'); step(5); press('Space'); step(1); handleMenuInput({ key: 'Escape' }); const paused = gameState; handleMenuInput({ key: 'Escape' }); out.pause = { paused, after: airJumpsLeft, airborne: !player.onGround };
+      for (let i = 0; i < 200 && !player.onGround; i++) step();
+      return out; })()`);
+    check('double jump: a ladder grab and step-off, a wall contact, and pause/resume never recharge the air jump (only a landing does)', x.ladder.spent === 0 && x.ladder.climbing && x.ladder.onLadder === 0 && x.wall.spent === 0 && x.wall.touching === 0 && x.pause.paused === 'menu' && x.pause.after === 0 && x.pause.airborne, JSON.stringify(x));
+    const lc = await g.ev(`(() => { campaignAt('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const duct = layout.rooms.find(r => r.id === 'service-crawlway');
+      feet(duct.x0 + 300, duct.floor); step(2); const ceiling = 482; let minTop = Infinity, stuck = false; press('Space'); step(3); press('Space');
+      for (let i = 0; i < 80; i++) { step(); minTop = Math.min(minTop, player.y); if (obstacles.some(o => rectIntersect(player, o))) stuck = true; } return { minTop: Math.round(minTop), ceiling, stuck, ground: player.onGround, jumps: jumpEvents.slice(-2).map(e => e.kind) }; })()`);
+    check('double jump under a low ceiling (the 46-unit service crawlway): the head stops at the duct roof, never inside a solid, and the player lands', lc.minTop >= lc.ceiling - 0.5 && !lc.stuck && lc.ground && lc.jumps.join() === 'jump-ground,jump-air', JSON.stringify(lc));
+    // ---- No gate is bypassed: at every encounter seal of every mission, run and double-jump at it for 4 s from both of its floors.
+    const gates = await g.ev(`(() => { const out = []; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9;
+        for (const conn of layout.connectors.filter(k => k.lock)) { const [x, top, bottom] = conn.at; const solid = window.SpaceStation.gateSolid(layout.solids, x, top, bottom, { door: conn.id });
+          story.locks = [{ id: conn.id, label: 'probe', solid, lock: true }]; obstacles = [...layout.solids, ...story.closedDoors.map(d => d.solid), solid];
+          for (const side of [-1, 1]) { const r = layout.regions.find(g => Math.abs(g.y - bottom) < 1 && (side < 0 ? g.x1 >= x - 1 && g.x0 < x - 40 : g.x0 <= x + 17 && g.x1 > x + 56)); if (!r) continue;
+            feet(side < 0 ? x - 48 : x + 32, bottom); const startSide = Math.sign(player.x + 16 - (x + 8)); let crossed = false;
+            for (let i = 0; i < 240; i++) { keyboardKeys.set(side < 0 ? 'ArrowRight' : 'ArrowLeft', 1); if (i % 24 === 0) press('Space'); if (i % 24 === 9) press('Space'); updatePlayer(STEP_MS); if (Math.sign(player.x + 16 - (x + 8)) !== startSide && player.x + 32 > x && player.x < x + 16 === false) crossed = true; }
+            keyboardKeys.clear(); out.push({ id: id + ':' + conn.id + (side < 0 ? '>' : '<'), crossed }); } }
+        story.locks = []; } return out; })()`);
+    check(`double jump: running and double-jumping at every encounter seal in all four missions from either floor (${gates.length} attempts) never gets past it`, gates.length >= 16 && gates.every(gg => !gg.crossed), JSON.stringify(gates.filter(gg => gg.crossed)));
+    // ---- All modes.
+    const modes = await g.ev(`(() => { const out = {}; const trial = () => { enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 80, r.y); step(2); jumpEvents.length = 0; press('Space'); step(6); press('Space'); step(1); const k = jumpEvents.map(e => e.kind).join(); for (let i = 0; i < 200 && !player.onGround; i++) step(); return k; };
+      campaignAt('station'); out.campaign = trial(); campaign.unlocked = STAGES.map(s => s.id); startQuickplay('cyber'); out.quickplay = trial(); campaign.cleared = STAGES.map(s => s.id); startFirefight('jungle', 5); out.firefight = trial(); return out; })()`);
+    check('double jump works the same in Campaign, Quickplay and FIREFIGHT', Object.values(modes).every(v => v === 'jump-ground,jump-air'), JSON.stringify(modes));
+    // ---- Enemy roles: a Sentry facing cover takes a spot with a clear line; decisions are bounded; HP and damage are as before.
+    const role = await g.ev(`(() => { startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9; const r = openFloor(900); const out = {};
+      const run = (ex, crate) => { enemies = []; feet(r.x0 + 100, r.y); if (crate) obstacles.push(crate);
+        spawnEnemy({ type: 'robot', points: [{ x: r.x0 + 760, y: r.y, region: r.id, room: 'x' }] }); const e = enemies.at(-1); e.x = ex; e.spawnGrace = 0; e.shootTimer = 1e9;
+        let calls = 0; const fs = firingSpot; firingSpot = (a, b) => { calls++; return fs(a, b); }; const xs = [];
+        for (let i = 0; i < 60 * 4; i++) { player.x = r.x0 + 100; player.vx = 0; updateGame(STEP_MS); xs.push(e.x); }
+        firingSpot = fs; if (crate) obstacles.splice(obstacles.indexOf(crate), 1);
+        return { calls, holds: !!e.holdPos, range: Math.round(e.x + e.width / 2 - (r.x0 + 116)), minX: Math.round(Math.min(...xs) - r.x0), line: firstSolidAlong(e.x + e.width / 2, r.x0 + 116, e.y + e.height / 2 - 1) === null }; };
+      out.close = run(r.x0 + 230);
+      out.blocked = run(r.x0 + 420, { x: r.x0 + 250, y: r.y - 30, width: 30, height: 30, role: 'cover' });
+      // A perch on a 48-unit block: inside the attack's own height band, but above the player's level shots.
+      enemies = []; feet(r.x0 + 100, r.y); const block = { x: r.x0 + 300, y: r.y - 48, width: 110, height: 48, role: 'wall' }; obstacles.push(block);
+      spawnEnemy({ type: 'robot', points: [{ x: r.x0 + 760, y: r.y, region: r.id, room: 'x' }] }); const elf = enemies.at(-1); elf.x = r.x0 + 330; elf.y = block.y - elf.height;
+      out.perch = firingSpot(elf, { x0: block.x, x1: block.x + block.width }); obstacles.splice(obstacles.indexOf(block), 1); enemies = [];
+      return out; })()`);
+    check('enemy roles: a Sentry on a perch the player\u2019s level shots can\u2019t reach (a 48-unit block) gets no firing spot there', role.perch && role.perch.los === false, JSON.stringify(role.perch));
+    check('enemy roles: a Sentry too close backs off to a firing spot near its preferred range with a clear line and holds it; one whose lane is blocked by a crate it can\'t cross never walks into it or past the player; it re-decides at most about once a second (≤ 5 decisions in 4 s)', role.close.line && role.close.holds && role.close.range > 180 && role.close.range < 300 && role.blocked.minX >= 280 && role.close.calls <= 5 && role.close.calls >= 2 && role.blocked.calls <= 5, JSON.stringify(role));
+    const stag = await g.ev(`(() => { startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; player.health = 1e9; const r = openFloor(700); feet(r.x0 + 300, r.y);
+      for (const [t, dx] of [['zombie', 60], ['zombie', -60], ['robot', 250]]) { spawnEnemy({ type: t, points: [{ x: r.x0 + 300 + (dx > 0 ? 300 : -260), y: r.y, region: r.id, room: 'x' }] }); const e = enemies.at(-1); e.x = r.x0 + 300 + dx; e.spawnGrace = 0; e.shootTimer = 0; e.encounter = 'probe#0'; }
+      const starts = [], overlapRangedMelee = []; const prev = new Map();
+      for (let i = 0; i < 60 * 6; i++) { player.x = r.x0 + 300; player.vx = 0; player.health = 1e9; updateGame(STEP_MS);
+        for (const e of enemies) { const w = e.windupTimer > 0 || e.queuedShot; if (w && !prev.get(e)) starts.push([e.type, Math.round(elapsedTime)]); prev.set(e, w); }
+        const melee = enemies.some(e => e.type === 'zombie' && (e.windupTimer > 0 || e.attackTimer > 115)); const robotStarts = starts.at(-1) && starts.at(-1)[0] === 'robot' && starts.at(-1)[1] === Math.round(elapsedTime); if (melee && robotStarts) overlapRangedMelee.push(Math.round(elapsedTime)); }
+      const gaps = starts.slice(1).map((s, i) => s[1] - starts[i][1]); return { starts: starts.slice(0, 8), minGap: Math.min(...gaps), overlap: overlapRangedMelee.length }; })()`);
+    check('enemy roles: in a mixed group (two Breach Infantry and a Sentry) attacks start at least 550 ms apart on Normal, and the Sentry never starts its brace while an infantry strike is under way', stag.starts.length >= 3 && stag.minGap >= 540 && stag.overlap === 0, JSON.stringify(stag));
+    const flank = await g.ev(`(() => { campaignAt('cyber'); enemies = []; spawnCooldown = 1e9; const out = [];
+      // Every region pair with two different first moves: a primary route and a flank route of similar length.
+      let pairs = 0, found = null; for (const a of layout.regions) for (const b of layout.regions) { if (a === b) continue; const p = navRoute(a, b); if (!p) continue; const q = navRoute(a, b, true, p.edge); if (q && q.depth <= p.depth + 2) { pairs++; if (!found) found = { a, b, p, q }; } }
+      return { pairs, differ: found ? found.p.edge !== found.q.edge : false }; })()`);
+    check('enemy roles: CyberCity offers flank routes (pairs of decks with a second way of similar length), and a flanker’s first move differs from the primary route', flank.pairs > 0 && flank.differ, JSON.stringify(flank));
+    const stats = await g.ev(`JSON.stringify([RANGED, CLOSE_ATTACK, Object.fromEntries(Object.entries(EXPANSION).map(([k, v]) => [k, [v.health, v.damage]]))])`);
+    check('enemy roles: HP and per-hit damage tables are unchanged (no escalation alongside the new decisions)', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70 }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [4, 7], 'cybercity-thug': [4, 7], 'jungle-dinosaur': [7, 9], 'jungle-dark-elf': [3, 8] }]), stats);
+    check('airjump: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Multitouch: move held, Fire held, Jump tapped twice (the second airborne), Grenade tapped in the air.
+    {
+      const t0 = await page({ device: 'Pixel 5', viewport: { width: 844, height: 390 }, films: false });
+      await t0.ev(HELPERS); await t0.ev(AJ);
+      const t = await touch(t0);
+      await t0.ev(`campaign.unlocked = STAGES.map(s => s.id); startQuickplay('station'); enemies = []; spawnCooldown = 1e9; player.invulnTimer = 1e9; const r = openFloor(); feet(r.x0 + 60, r.y); player.weapon = 'rifle'; player.ownedWeapons.rifle = true; player.ammoInClip.rifle = 50; window.__shots = 0; { const o = fireRound; fireRound = (a, b, u) => { __shots++; return o(a, b, u); }; } 1`);
+      await t.down(1, await t.at('#stick-move', 0.85)); await t.down(3, await t.at('#stick-aim .stick-center')); await wait(150);
+      const e0 = await t0.ev(`jumpEvents.length`);
+      await t.down(2, await t.at('#jump-bar')); await wait(40); await t.up(2); await wait(180);
+      const mid = await t0.ev(`({ vy: player.vy, ground: player.onGround, shots: __shots })`);
+      await t.down(2, await t.at('#jump-bar')); await wait(40); await t.up(2); await wait(40);
+      await t.down(4, await t.at('#grenade-btn')); await wait(40); await t.up(4); await wait(300);
+      const after = await t0.ev(`({ events: jumpEvents.slice(${e0}).map(e => e.kind), shots: __shots, grenades: player.grenades, vx: player.vx, held: [...touchKeys.keys()].sort().join() })`);
+      await t.up(1); await t.up(3);
+      check('double jump multitouch: with move and Fire held, two Jump-bar taps give a ground jump then an air jump; firing continues, a Grenade tap in the air throws, and the run speed holds', after.events.join() === 'jump-ground,jump-air' && after.shots > mid.shots && after.grenades === 1 && after.vx > 2 && /ArrowRight/.test(after.held), JSON.stringify({ mid, after }));
+      check('airjump touch: no console errors', !t0.errors.length, t0.errors.join(' | '));
+      await t0.close();
+    }
+  },
+
   // ------------------------------------------- viewport: no scrolling, everything reachable
   async viewport() {
     const VH = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };

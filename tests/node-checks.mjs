@@ -208,8 +208,21 @@ const quotaIds = new Set();
     const plan = LAYOUT.placeNamed(layout, config, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
     check(`mission ${data.mission}: at every gate phase, each required anchor (and finally the exit) is reachable by safe moves from the start, every earlier and same-phase anchor and every reachable checkpoint mark; checkpoint spawns are safe`, !plan.validation.reasons.length, plan.validation.reasons.slice(0, 8).join('; '));
     check(`mission ${data.mission}: every story anchor placed by name, reachable in its phase`, plan.ok && plan.named && Object.keys(data.anchors).every(id => plan.anchors[id] && !plan.anchors[id].fallback), plan.checks.filter(c => !c.ok).map(c => c.id).join());
-    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && p.solid.y === c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
+    check(`mission ${data.mission}: each door's solid fills its connector`, (data.doors || []).every(d => { const p = plan.doors.find(x => x.id === d.id); const c = mission.connectors.find(k => k.id === d.connector); return p && c && p.solid.x === c.at[0] && (p.solid.vis || p.solid).y === c.at[1] && p.solid.y <= c.at[1] && p.solid.y + p.solid.height === c.at[2]; }));
     for (const g of plan.gates) check(`mission ${data.mission}: ${g.door ? `door ${g.door} (${g.connector}) ${g.shortcut ? `shortcut: ${g.stepsOpen} steps open vs ${g.stepsShut} shut` : `gates ${g.beyond}`}` : `lock ${g.lock} seals the way on`}: closed blocks, open reaches`, g.blockedWhenShut && g.reachableWhenOpen, JSON.stringify(g.leaks || ''));
+    // Double jump: with every landing an air jump could add (the probe tries
+    // it at six timings on every jump and walk-off, as full route edges),
+    // every story door and encounter seal still holds when shut, and the
+    // ground-plus-air rise stays under one deck (so it never skips a ladder).
+    {
+      const airCfg = { ...config, movement: { ...MOVEMENT }, airJumpProbe: true };
+      const airLayout = LAYOUT.buildAuthored(mission, airCfg, { validate: true });
+      const airPlan = LAYOUT.placeNamed(airLayout, airCfg, { anchors: data.anchors, doors: data.doors, phases, steps: data.steps, triggers: data.triggers }, { validate: true });
+      const leaks = airPlan.gates.filter(g => !g.blockedWhenShut).map(g => (g.door || g.lock) + ' ' + JSON.stringify(g.leaks || ''));
+      let vy = -MOVEMENT.jumpSpeed, rise = 0; while ((vy += MOVEMENT.gravity) < 0) rise -= vy;
+      let vy2 = -MOVEMENT.airJumpSpeed, rise2 = 0; while ((vy2 += MOVEMENT.gravity) < 0) rise2 -= vy2;
+      check(`mission ${data.mission}: the double jump bypasses no door or seal (${airPlan.gates.length} gates rechecked with air-jump landings) and its best rise ${(rise + rise2).toFixed(0)} stays under a deck (140)`, MOVEMENT.airJumpSpeed > 0 && MOVEMENT.airJumpSpeed < MOVEMENT.jumpSpeed && !leaks.length && rise + rise2 < 140 - 8, leaks.join(', '));
+    }
     // Enemy eligibility: every roster family is on the stage's allowlist;
     // each room's allowlist uses roster ids; each encounter draws only from
     // its room's list; `after` names a trigger.

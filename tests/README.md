@@ -341,6 +341,60 @@ No game screen or panel scrolls. `.menu-layer` is `overflow: hidden`; wheel and 
 - **Announcements:** tab and page changes are announced once in a polite live region.
 - **Focus:** if a re-fit hides the focused control, focus goes to the selected row. Turning a page never changes the selection (paging the waypoints doesn't pick one). Back returns focus to the row that opened the screen.
 
+## Encounter roles and the double jump
+
+**Enemy roles** (`index.js`: `attackWindowOpen`, `firingSpot`, `navRoute`, the walker block in `updateEnemies`)
+
+- **Bounded decisions:** a ranged enemy picks a firing spot at most once every 0.9–1.3 s (`decideTimer`). Path recalcs stay on their 180–360 ms timer.
+- **Firing spots** (Sentries, Ravel Scouts, CyberCity police, dark elves):
+  - **Candidates:** four per decision — stay, the preferred range on either side, or a short step.
+  - **Walkable only:** a candidate must be on the enemy's own side of the player. It is cut short at the first solid the enemy can't hop, so a Sentry or a cop stops at a crate rather than planning through it.
+  - **A clear line:** a spot counts only where the attack itself can fire (within reach, within 55 units of the player's height, with a clear line). The player's level shot must also reach the spot's hurtbox, so there are no perches that hit without being hittable; a 48-unit corner block is one such perch.
+  - **No fair spot:** the enemy falls back to the usual lane approach.
+  - **Holding:** a spot taken is held (`holdPos`), facing the player.
+  - **From another deck:** a spot there with a clear line holds that deck (catwalk pressure) instead of coming down.
+- **Flankers:** every second melee spawn in an encounter or FIREFIGHT takes the other route to the player's deck. It does so only when that route's first move differs and it is at most two edges longer.
+- **Staggered windows:**
+  - **Spacing:** attack starts within one encounter (or FIREFIGHT, or roaming) are spaced by 900 / 550 / 380 ms on Easy / Normal / Hard.
+  - **Melee first:** a ranged enemy waits while an ally's melee windup, strike or special is under way. For example, a Sentry holds its brace while Breach Infantry swings.
+  - **Unchanged:** the threat cap, the family telegraphs and the windup-completion line-of-sight and validity rechecks are as before.
+- **No escalation:** HP, per-hit damage, budgets and caps are unchanged; the smoke suite pins the tables.
+
+**Double jump** (`MOVEMENT.airJumpSpeed` 5, `airJumps` 1)
+
+- **The press:** a fresh Space or Jump-bar press while airborne and past coyote time. Held keys and key repeats never press, and the press is spent, so it never also buffers a landing jump.
+- **The impulse:** it sets `vy` to −5 (the ground jump is −8). Run speed, firing and grenades carry on.
+- **Recharge:** only on a confirmed landing (`onGround` with `vy ≥ 0`). A ladder grab or step-off, a wall contact, pause/resume or a scene handoff never recharges it. `enterStage` resets it.
+- **Kept rules:** ground buffering, coyote time, crouch clearance (no jump without standing room) and ladder rules are unchanged.
+- **Feedback:** a cyan thruster ring at the feet.
+- **Sound events:** `jump-ground` and `jump-air` are dispatched as `commando-sfx` events and logged in `jumpEvents`. The air jump plays the jump cue pitched up until it gets its own sound.
+
+**Gates against the double jump**
+
+- **Closed doors and seals:** these now rise 160 units above the doorway (or up to the solid overhead), via `SpaceStation.gateSolid`. Only the doorway is drawn (`solid.vis`).
+- **Gaps found and closed:** before this, a double jump could clear two gaps: the Station upper-gantry→scuttle-console connector at the world top, and the Desert dunes→terrace barrier from a crate.
+- **The probe:** node-checks rebuilds each mission's movement graph with `airJumpProbe`, which adds air-jump edges and a wider collision window. Every gate must still block, and ground rise plus air rise must stay under one deck (< 132).
+- **The original jump suffices:** the playthrough bot never double-jumps, so every required route is still proven with the original jump.
+- **In the browser:** the `airjump` smoke group runs and double-jumps at every encounter seal of all four missions from both floors.
+
+**Before/after** (first-clear, `--rng=1`, desktop; the baseline is the previous commit)
+
+| Run | Before: time · kills · damage · deaths | After: time · kills · damage · deaths |
+|---|---|---|
+| Station, service crawlway | 6:29 · 119 · 12 · 0 | 6:31 · 125 · 8 · 0 |
+| Station, cargo catwalk | — | 5:54 · 104 · 11 · 0 |
+| CyberCity, utility tunnel | 5:24 · 75 · 0 · 0 | 5:26 · 79 · 0 · 0 |
+| CyberCity, neon roof | 5:24 · — · 0 · 0 | 5:25 · 78 · 0 · 0 |
+| Jungle, ravine floor | 8:12 · 43 · 213 · 1 (1 timeout release) | 7:53 · 36 · 216 · 2 (no releases) |
+| Jungle, canopy | 6:05 · 62 · 185 · 1 | 6:07 · 63 · 200 · 1 |
+| Desert, lower tunnel | 5:31 · 100 · 8 · 0 | 5:43 · 103 · 0 · 0 |
+| Desert, pillared gallery | 6:53 · 91 · 8 · 0 | 7:04 · 93 · 16 · 0 |
+| FIREFIGHT Jungle, seed 1 | 3:00 · 33 · 0 · 0 | 3:15 · 33 · 0 · 0 |
+
+No emergency lock releases occurred after the change.
+
+**Variance:** runs vary by a few seconds under machine load, and the baseline does too. In one of five loaded CyberCity utility-tunnel runs, the bot stalled in the impound; three later runs, alone and under load, cleared in about 5:26–5:31.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
