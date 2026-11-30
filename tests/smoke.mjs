@@ -725,6 +725,141 @@ const GROUPS = {
     }
   },
 
+  // ------------------------------------------- kill quotas on authored gates
+  async quota() {
+    const QH = `window.feet = (x, y) => { player.x = x; player.y = y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
+      window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // Into a gate room (x on its floor), the supplemental spawner off, the player unhurt and armed.
+      window.Q = {
+        enter(stage, roomId, x) { campaignAt(stage); spawnCooldown = 1e9; player.invulnTimer = 1e9; player.reserveAmmo.pistol = 999; const r = layout.rooms.find(o => o.id === roomId); window.__room = r; Q.place(x); return r; },
+        // On the room's floor; with no x given, the spot farthest from the set's entries (spawns keep their distance).
+        place(x) { const r = __room; const set = (r.encounters || []).find(s => s.quota && s.steps.includes(story.data.steps[story.step].id));
+          if (x == null) { let best = -1; for (let px = r.x0 + 40; px < r.x1 - 72; px += 20) { const reg = layout.regions.find(g => Math.abs(g.y - r.floor) < 1 && g.x0 <= px && g.x1 >= px + 32); if (!reg) continue; const d = Math.min(...set.entries.map(([ex, ey]) => Math.hypot(ex - px, ey - r.floor))); if (d > best) { best = d; x = px; } } }
+          feet(x, r.floor); window.__x = x; },
+        // Past the 2.5 s "sealed" alert, so the lane shows the gate's own line.
+        settle() { Q.pump(160); },
+        g: () => gateProgress(__room.id),
+        key: () => quotaSet(__room.id, story.data.steps[story.step].id).key,
+        st: () => encounterState[Q.key()],
+        // Run the room, spawning without the cadence's waits.
+        pump(n = 1, hold = true) { for (let i = 0; i < n; i++) { const st = encounterState[Q.key()]; if (st && st.next > 0) st.next = 0; player.health = 100; if (hold) { player.x = __x; player.vx = 0; } updateGame(STEP_MS); } },
+        alive: () => enemies.filter(e => e.encounter === Q.key()),
+        // One credited kill through the shared defeat path.
+        killOne() { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; if (!e) return false; damageEnemy(e, 999, 'rifle', 1); Q.pump(); return true; },
+        view: () => ({ g: Q.g(), locks: story.locks.map(l => l.id), secured: roomSecured(__room.id), status: statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent })
+      };
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(QH);
+    // The CyberCity and Jungle families' sheets, loaded before their rooms are run.
+    await g.ev(`warmStageArt('cyber'); warmStageArt('jungle'); 1`);
+    await g.page.waitForFunction(() => window.__ev(`['cybercity-police', 'cybercity-thug', 'jungle-dark-elf', 'jungle-dinosaur'].every(t => expansionArt[t])`), null, { timeout: 20000 }).catch(() => {});
+    // ---- Exact threshold, with the doors, the clear rule and the status lane agreeing at every step.
+    const ex = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); const T = Q.g().target; const seen = [];
+      while (Q.g().kills < T - 1 && seen.length < 60) { if (!Q.killOne()) break; const v = Q.view(); seen.push([v.g.kills, v.g.state, v.locks.length, v.secured, v.status]); }
+      const before = Q.view(); Q.killOne(); const after = Q.view(); Q.pump(3); const later = Q.view();
+      return { T, id: before.g.id, before, after, later, agree: seen.every(([k, st, locks, sec, status]) => st === 'active' && locks > 0 && sec && status === 'ELIMINATE HOSTILES · ' + k + ' / ' + T), n: seen.length, spawnsAfter: (Q.pump(200), Q.st().spawned) - Q.st().spawned }; })()`);
+    check('quota exact threshold: Station quarantine (stable id station/quarantine-deck, 18 on Normal) holds its locks, its clear rule and an ELIMINATE HOSTILES · k / 18 counter at every kill up to 17; the 18th opens all three at once and confirms', ex.id === 'station/quarantine-deck' && ex.T === 18 && ex.agree && ex.n === 17 && ex.before.g.state === 'active' && ex.before.locks.length > 0 && ex.after.g.state === 'met' && ex.after.locks.length === 0 && !ex.after.secured && /clear · 18 \/ 18/.test(ex.after.status), JSON.stringify({ ...ex, before: ex.before.g, after: ex.after }));
+    // ---- Multi-enemy grenade: three of the set in one blast, credited once each; hitting the dead again adds nothing.
+    const gr = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); for (let i = 0; i < 400 && Q.alive().length < 3; i++) Q.pump();
+      const three = Q.alive().slice(0, 3); three.forEach((e, i) => { e.x = 1300 + i * 14; e.y = __room.floor - e.height; e.health = 1; e.vx = 0; });
+      const k0 = Q.g().kills; grenades.push({ x: 1314, y: __room.floor - 10, width: 7, height: 7, vx: 0, vy: 0, fuse: 1, resting: true, bounces: 0, id: 990 });
+      updateGame(STEP_MS); updateGame(STEP_MS); const k1 = Q.g().kills;
+      for (const e of three) damageEnemy(e, 999, 'rifle', 1); for (const e of three) creditDefeat(e);
+      return { k0, k1, k2: Q.g().kills, gone: three.every(e => !enemies.includes(e)), credited: three.every(e => e.credited) }; })()`);
+    check('quota grenade: one blast killing three of the set credits exactly three; further hits and credits on the dead add nothing', gr.k1 - gr.k0 === 3 && gr.k2 === gr.k1 && gr.gone && gr.credited, JSON.stringify(gr));
+    // ---- Non-eligible and out-of-room defeats don't count.
+    const ne = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump();
+      const k0 = Q.g().kills;
+      // A stray from the supplemental spawner (no encounter), killed in the room.
+      spawnEnemy({ type: 'zombie', points: [{ x: 1500, y: __room.floor, region: regionAt(Q.alive()[0]).id, room: 'x' }] }); const stray = enemies.at(-1); stray.encounter = undefined; damageEnemy(stray, 999, 'rifle', 1);
+      // One of the set, chased out of the room and killed there.
+      const e = Q.alive()[0]; e.x = __room.x1 + 300; damageEnemy(e, 999, 'rifle', 1);
+      return { k0, k1: Q.g().kills, outside: Q.st().outside || 0 }; })()`);
+    check('quota eligibility: a stray enemy outside the set and a set enemy killed outside its room are not credited (the out-of-room loss is recorded)', ne.k1 === ne.k0 && ne.outside === 1, JSON.stringify(ne));
+    // ---- Despawn gives the slot back (bounded); the true count never moves.
+    const ds = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); const out = [];
+      for (let r = 0; r < 5; r++) { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; const left = Q.st().left; const k = Q.g().kills;
+        e.offRoute = true; e.offRouteTimer = 5000; e.x = __room.x1 + 2000; Q.pump(1); out.push({ despawned: !enemies.includes(e), left: Q.st().left - left, kills: Q.g().kills - k }); }
+      return { out, requeued: Q.st().requeued, lost: Q.st().lost || 0 }; })()`);
+    // (Each tick refills a free slot at once, so a returned slot shows as no net change in what is left; a lost one as one fewer.)
+    check('quota despawn: a despawned set enemy is not credited and gives its slot back (three times per set, then the slot is lost and recorded)', ds.out.every(o => o.despawned && o.kills === 0) && ds.requeued === 3 && ds.lost === 2 && ds.out.slice(0, 3).every(o => o.left === 0) && ds.out.slice(3).every(o => o.left === -1), JSON.stringify(ds));
+    // ---- Every lane blocked: spawns give up, the gate degrades and releases with its true count and the reason.
+    const bl = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne(); const k = Q.g().kills;
+      const real = spawnEnemy; spawnEnemy = () => false; for (const e of Q.alive()) damageEnemy(e, 999, 'rifle', 1); const kk = Q.g().kills; Q.st().left = Math.min(Q.st().left, 2);
+      let t = 0; for (; t < 60 * 30 && Q.g().state === 'active'; t++) Q.pump(); spawnEnemy = real; Q.pump(1);
+      const v = Q.view(); return { k, kk, t: Math.round(t / 60), g: v.g, locks: v.locks, status: v.status, skipped: Q.st().skipped }; })()`);
+    check('quota blocked lanes: spawns that never happen degrade the gate; it releases ("no more hostiles are coming") with the true count, never a full one, and the doors open', bl.g.state === 'released' && bl.g.why === 'short' && bl.g.kills === bl.kk && bl.g.kills < bl.g.target && !bl.locks.length && /released: no more hostiles are coming · \d+ \/ 18/.test(bl.status) && bl.skipped >= 2, JSON.stringify(bl));
+    // ---- Out of ammo: released, says why, keeps the count.
+    const am = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne(); Q.killOne(); const k = Q.g().kills;
+      for (const w of WEAPON_KEYS) { player.ammoInClip[w] = 0; player.reserveAmmo[w] = 0; } player.grenades = 0; Q.pump(2);
+      const v = Q.view(); return { k, g: v.g, locks: v.locks, status: v.status, lock: encounterState['lock:quarantine-deck:recover'] }; })()`);
+    check('quota out of ammo: the gate releases ("you are out of ammo") with the true count; doors open; the lock records why', am.g.state === 'released' && am.g.why === 'no ammo' && am.g.kills === am.k && !am.locks.length && /out of ammo · 3 \/ 18/.test(am.status) && am.lock.state === 'done', JSON.stringify(am));
+    // ---- Difficulty: targets scale with the budget, ordered, never above it; the gate opens at exactly its target on each.
+    const df = await g.ev(`(() => { const out = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; Q.enter('station', 'quarantine-deck', 1150); Q.pump(5);
+        const T = Q.g().target; let k = 0; while (Q.g().kills < T - 1 && k++ < 80) Q.killOne(); const held = Q.g().state; Q.killOne(); out[d] = { T, held, open: Q.g().state, budget: Math.round(24 * ENCOUNTER_SCALE[d]) }; }
+      SETTINGS.difficulty = 'normal';
+      const all = {}; for (const d of ['easy', 'normal', 'hard']) { SETTINGS.difficulty = d; for (const m of Object.values(window.SpaceMissions)) for (const r of m.rooms) for (const set of r.encounters || []) if (set.quota) (all[set.quota.id + ':' + set.steps] ||= {})[d] = [quotaTarget(set), Math.round(set.budget * ENCOUNTER_SCALE[d])]; }
+      SETTINGS.difficulty = 'normal'; return { out, all }; })()`);
+    const allOk = Object.values(df.all).every(v => v.easy[0] <= v.normal[0] && v.normal[0] <= v.hard[0] && ['easy', 'normal', 'hard'].every(d => v[d][0] <= v[d][1] && v[d][0] >= 3));
+    check('quota difficulty: Easy < Normal < Hard targets (quarantine 14 / 18 / 23), each opening at exactly its target; all 23 quotas stay within their scaled budget', df.out.easy.T === 14 && df.out.normal.T === 18 && df.out.hard.T === 23 && ['easy', 'normal', 'hard'].every(d => df.out[d].held === 'active' && df.out[d].open === 'met') && Object.keys(df.all).length === 23 && allOk, JSON.stringify(df.out));
+    // ---- Leaving and re-entering: one contextual counter, never stale; a met gate never re-seals.
+    const re = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne();
+      const inside = Q.view().status; feet(600, 528); Q.pump(2, false); const outside = statusBox.hidden ? null : statusBox.querySelector('.status-text').textContent;
+      feet(1150, __room.floor); Q.pump(2); const back = Q.view(); while (Q.g().state === 'active') Q.killOne(); Q.pump(5);
+      feet(600, 528); Q.pump(30, false); feet(1150, __room.floor); Q.pump(120); const again = Q.view();
+      return { inside, outside, back: back.status, met: again.g.state, locks: again.locks, counter: /ELIMINATE/.test(again.status || '') }; })()`);
+    check('quota re-entry: the counter shows only inside the room (none outside, the same true count on return); a met gate stays open with no counter or new seal', /ELIMINATE HOSTILES · 2 \/ 18/.test(re.inside) && !/ELIMINATE/.test(re.outside || '') && /ELIMINATE HOSTILES · 2 \/ 18/.test(re.back) && re.met === 'met' && !re.locks.length && !re.counter, JSON.stringify(re));
+    // ---- A lock never closes on the player standing in its doorway.
+    const dw = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); const c = layout.connectors.find(c => c.id === 'quarantine-crawlway'); feet(c.at[0] - 20, __room.floor); window.__x = player.x;
+      let held = false; for (let i = 0; i < 200 && !Q.alive().length; i++) { Q.pump(); if (story.locks.some(l => l.id === c.id)) held = true; } Q.pump(20);
+      return { held, alive: Q.alive().length, gate: Q.g().state }; })()`);
+    check('quota locks: a lock never seals on the player standing in its doorway (the gate still counts)', !dw.held && dw.alive > 0 && dw.gate === 'active', JSON.stringify(dw));
+    // ---- Objectives and exits: a clearOf console and exit wait on the same gate; the timed escape has no quota.
+    const ob = await g.ev(`(() => { const out = {};
+      // CyberCity: the impound terminal waits on the impound gate.
+      Q.enter('cyber', 'impound'); Q.pump(5); out.terminal = { gate: Q.g().id, locked: anchorSecured('terminal'), near: activeAnchors().includes('terminal') };
+      while (Q.g().state === 'active') if (!Q.killOne()) break; out.terminal.after = anchorSecured('terminal'); out.terminal.state = Q.g().state;
+      // Jungle: the hauler exit waits on the freight gantry gate during the hauler step.
+      campaignAt('jungle'); story.step = story.data.steps.findIndex(s => s.id === 'hauler'); beginStep(); syncDoors(true); window.__room = layout.rooms.find(o => o.id === 'freight-gantry'); Q.place(); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      Q.pump(5); out.exit = { gate: Q.g() && Q.g().id, open: storyExitOpen() }; let k = 0; while (Q.g().state === 'active' && k++ < 60) Q.killOne(); out.exit.after = storyExitOpen(); out.exit.state = Q.g().state;
+      // Station: the timed escape step has no quota anywhere, and its encounters never hold the shuttle.
+      campaignAt('station'); story.step = story.data.steps.findIndex(s => s.timer); beginStep(); out.escape = layout.rooms.filter(r => gateProgress(r.id)).length;
+      return out; })()`);
+    check('quota objectives: the impound terminal stays locked out until the impound gate opens; the Jungle exit waits on the freight gantry gate; the timed escape has no quota', ob.terminal.gate === 'cyber/impound' && ob.terminal.locked && ob.terminal.after === false && ob.exit.gate === 'jungle/freight-gantry' && ob.exit.open === false && ob.exit.after === true && ob.escape === 0, JSON.stringify(ob));
+    // ---- Checkpoint retry: unfinished gates reset deterministically; gates behind the checkpoint are derived as cleared (old saves too).
+    const cp = await g.ev(`(() => { const run = tagged => { campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: { stage: 'jungle', seed: 2024, loadout: defaultLoadout(), elapsed: 0,
+          checkpoint: { step: 0, at: 'annex-door', done: [], fired: ['mast', 'annex'], loadout: defaultLoadout(), elapsed: 0, ...(tagged ? { layout: 'jungle@' + window.SpaceMissions.jungle.version } : {}) } } };
+        saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true);
+        const states = Object.fromEntries(['crash-basin', 'ravine-floor', 'relay-perimeter'].map(id => [id, gateProgress(id)?.state + '/' + (gateProgress(id)?.why || '')]));
+        return { at: sessionEntry.checkpoint && sessionEntry.checkpoint.at, states }; };
+      const a = run(true), b = run(false);
+      // Partial progress, then a checkpoint retry: the unfinished gate starts from zero.
+      window.__room = layout.rooms.find(o => o.id === 'relay-perimeter'); Q.place(); story.fired.add('elves'); spawnCooldown = 1e9; player.invulnTimer = 1e9;
+      Q.pump(5); Q.killOne(); Q.killOne(); const mid = Q.g().kills; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); retryCheckpoint(); if (scene) closeScene(true);
+      return { a, b, mid, after: gateProgress('relay-perimeter'), lockAfter: encounterState['lock:relay-perimeter:relay'] || null }; })()`);
+    check('quota checkpoint: resuming at the annex door (current or untagged old save) derives the basin and ravine gates as cleared, leaves the perimeter fresh; a retry mid-fight resets its count to zero', cp.a.at === 'annex-door' && cp.b.at === 'annex-door' && cp.a.states['crash-basin'] === 'released/restored' && cp.a.states['ravine-floor'] === 'released/restored' && cp.a.states['relay-perimeter'].startsWith('idle') && JSON.stringify(cp.a.states) === JSON.stringify(cp.b.states) && cp.mid === 2 && cp.after.kills === 0 && cp.after.state === 'idle' && !cp.lockAfter, JSON.stringify(cp));
+    // ---- FIREFIGHT and Quickplay keep their own rules: no gate, no credit, no quota line.
+    const ff = await g.ev(`(() => { campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; startFirefight('station', 3); for (let i = 0; i < 60 * 8 && !enemies.length; i++) updateGame(STEP_MS);
+      const e = enemies[0]; if (e) damageEnemy(e, 999, 'rifle', 1); for (let i = 0; i < 10; i++) updateGame(STEP_MS);
+      syncStoryHud(); const out = { killed: !!e, gates: (layout.rooms || []).filter(r => gateProgress(r.id)).length, quotaKeys: Object.keys(encounterState).filter(k => k.startsWith('gate:')).length, label: objectivePanel.querySelector('.objective-label').textContent, quotaLine: /ELIMINATE/.test(statusBox.querySelector('.status-text').textContent) && !statusBox.hidden };
+      startQuickplay('cyber'); for (let i = 0; i < 60; i++) updateGame(STEP_MS); out.quick = { story: !!story, gates: Object.keys(encounterState).filter(k => k.startsWith('gate:')).length };
+      return out; })()`);
+    check('quota isolation: FIREFIGHT kills credit no gate and show no quota line (its wave tracker stays); Quickplay has no gates', ff.killed && ff.gates === 0 && ff.quotaKeys === 0 && ff.label === 'FIREFIGHT' && !ff.quotaLine && !ff.quick.story && ff.quick.gates === 0, JSON.stringify(ff));
+    check('quota: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing art: a gate whose families can't deploy releases ("no hostiles could deploy") at 0, never a full count.
+    {
+      const m = await page({ films: false, block: ['**/expansion-enemies/*.webp'] });
+      await m.ev(HELPERS); await m.ev(QH);
+      await m.ev(`Q.enter('jungle', 'crash-basin'); 1`);
+      await m.page.waitForFunction(() => window.__ev(`expansionFailed['jungle-dinosaur'] && expansionFailed['jungle-dark-elf']`), null, { timeout: 15000 }).catch(() => {});
+      const r = await m.ev(`(() => { Q.pump(120); const v = Q.view(); return { g: v.g, locks: v.locks, st: Q.st() }; })()`);
+      check('quota missing art: with both Jungle sheets gone the basin spawns nobody; its gate never seals and reports 0 / target, never met', r.g && r.g.kills === 0 && r.g.state !== 'met' && !r.locks.length && r.st.reduced, JSON.stringify(r));
+      await m.close();
+    }
+  },
+
   // ------------------------------------------- combat behaviours and the kill economy
   async combat() {
     // Seeded Math.random for every page in this group: rolls repeat run to run.

@@ -24,8 +24,13 @@
  *               (STAGE_ENEMIES) whose sheets have loaded. If one family's
  *               sheet fails, the rest of the set stands in; a set left with
  *               nobody is spent quietly, so its lock never holds.
- *   encounters  { steps, budget, cap, every, roster, entries, after? }.
+ *   encounters  { steps, budget, cap, every, roster, entries, after?, quota? }.
  *               `after` holds a set until that story trigger has fired.
+ *               `quota: { id, kills }` (opt-in, on required gates only): the
+ *               room's gate opens once `kills` credited defeats of this set
+ *               (Normal; scaled with the budget on Easy and Hard, never above
+ *               it) are made inside the room. The id is stable: tests and the
+ *               status lane name the gate by it.
  *   anchors     story anchors and checkpoint marks (named by a trigger's
  *               `checkpoint` in story.js).
  *   foreground  [x, y, w, h, sprite?]: a sprite from the stage's objects
@@ -83,7 +88,7 @@
         shade: [[804, 402, 436, 126, 0.25]],
         foreground: [[1120, 248, 16, 140], [1480, 402, 14, 126]],
         encounters: [
-          { steps: ['recover'], budget: 24, cap: 3, every: 2400, roster: { 'breach-infantry': 1 }, entries: [[870, L0], [1450, L0], [1760, L0], [1520, L1], [1820, L1]] },
+          { quota: { id: 'station/quarantine-deck', kills: 18 }, steps: ['recover'], budget: 24, cap: 3, every: 2400, roster: { 'breach-infantry': 1 }, entries: [[870, L0], [1450, L0], [1760, L0], [1520, L1], [1820, L1]] },
           { steps: ['escape'], budget: 4, cap: 3, every: 1500, roster: { 'breach-infantry': 2, 'ravel-scout': 1 }, entries: [[870, L0], [1450, L0], [1760, L0]] }
         ]
       },
@@ -93,7 +98,7 @@
         solids: [['slab', 1900, 468, 1220]],
         shade: [[1900, 482, 1220, 46, 0.45]],
         encounters: [
-          { steps: ['recover'], budget: 27, cap: 3, every: 2600, roster: { 'breach-infantry': 2, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] },
+          { quota: { id: 'station/service-crawlway', kills: 20 }, steps: ['recover'], budget: 27, cap: 3, every: 2600, roster: { 'breach-infantry': 2, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] },
           { steps: ['escape'], budget: 3, cap: 2, every: 1600, roster: { 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2120, L0], [2520, L0], [2900, L0]] }
         ]
       },
@@ -109,7 +114,7 @@
         glass: [[1960, 120, 1100, 110]],
         foreground: [[2240, L2, 10, 150], [2880, 260, 12, 128]],
         encounters: [
-          { steps: ['recover'], budget: 27, cap: 3, every: 2500, roster: { sentry: 1, 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2000, 468], [2700, 468], [2320, L1], [2700, L1], [2450, L2]] }
+          { quota: { id: 'station/cargo-catwalk', kills: 20 }, steps: ['recover'], budget: 27, cap: 3, every: 2500, roster: { sentry: 1, 'breach-infantry': 1, 'phase-echo': 1 }, entries: [[2000, 468], [2700, 468], [2320, L1], [2700, L1], [2450, L2]] }
         ]
       },
       {
@@ -127,7 +132,7 @@
         glass: [[3150, 262, 700, 112]],
         // The lockdown breaks once the drive is out: the bay fills after the discovery, not before.
         encounters: [
-          { steps: ['scuttle'], budget: 31, cap: 3, every: 2600, roster: { 'phase-echo': 2, sentry: 1 }, entries: [[3300, L1], [3720, L1]] }
+          { quota: { id: 'station/observation-bay', kills: 23 }, steps: ['scuttle'], budget: 31, cap: 3, every: 2600, roster: { 'phase-echo': 2, sentry: 1 }, entries: [[3300, L1], [3720, L1]] }
         ]
       },
       {
@@ -170,7 +175,7 @@
         solids: [['slab', 4800, L3, 1250]],
         ladders: [[4900, L3, L2]],
         encounters: [
-          { steps: ['scuttle'], budget: 24, cap: 3, every: 2400, roster: { 'ravel-scout': 2, 'phase-echo': 1 }, entries: [[5060, L3], [5240, L3]] }
+          { quota: { id: 'station/upper-gantry', kills: 18 }, steps: ['scuttle'], budget: 24, cap: 3, every: 2400, roster: { 'ravel-scout': 2, 'phase-echo': 1 }, entries: [[5060, L3], [5240, L3]] }
         ]
       },
       {
@@ -179,7 +184,7 @@
         anchors: { scuttle: [5700, L3] },
         glass: [[5340, 10, 660, 80]],
         encounters: [
-          { steps: ['scuttle'], budget: 17, cap: 2, every: 2600, roster: { 'phase-echo': 1, 'ravel-scout': 1 }, entries: [[5450, L3], [5950, L3]] }
+          { quota: { id: 'station/scuttle-console', kills: 13 }, steps: ['scuttle'], budget: 17, cap: 2, every: 2600, roster: { 'phase-echo': 1, 'ravel-scout': 1 }, entries: [[5450, L3], [5950, L3]] }
         ]
       }
     ],
@@ -257,7 +262,7 @@
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
-          { steps: ['relay'], budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
         ]
       },
       {
@@ -270,7 +275,7 @@
         zones: { ravine: [1310, 0, 1500, L0] },
         foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
         encounters: [
-          { steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
+          { quota: { id: 'jungle/ravine-floor', kills: 11 }, steps: ['relay'], budget: 15, cap: 2, every: 3400, roster: { dinosaur: 1 }, entries: [[2100, L0], [2240, L0], [2700, L0], [2880, L0]] }
         ]
       },
       {
@@ -307,7 +312,7 @@
         supplies: [['health', 4150, L0, 20]],
         foreground: [[4300, 300, 70, 120, 'hanging-vines']],
         encounters: [
-          { steps: ['relay'], after: 'elves', budget: 17, cap: 2, every: 2800, roster: { ranger: 1 }, entries: [[4500, 480], [4860, 480], [5020, L0]] }
+          { quota: { id: 'jungle/relay-perimeter', kills: 13 }, steps: ['relay'], after: 'elves', budget: 17, cap: 2, every: 2800, roster: { ranger: 1 }, entries: [[4500, 480], [4860, 480], [5020, L0]] }
         ]
       },
       {
@@ -331,7 +336,7 @@
         ladders: [[6040, L1, L0], [6300, L2, L1]],
         supplies: [['health', 6100, L0, 15]],
         encounters: [
-          { steps: ['hauler'], budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
+          { quota: { id: 'jungle/freight-gantry', kills: 13 }, steps: ['hauler'], budget: 17, cap: 2, every: 2200, roster: { ranger: 2, dinosaur: 1 }, entries: [[6220, L1], [6420, L2], [6500, L0], [6560, L2], [5980, L0]] }
         ]
       }
     ],
@@ -387,7 +392,7 @@
         zones: { scan: [280, 0, 620, L0] },
         foreground: [[560, 300, 70, 34, 'neon-fixture']],
         encounters: [
-          { steps: ['terminal'], budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
         ]
       },
       {
@@ -401,7 +406,7 @@
         anchors: { fork: [2340, L0] },
         shade: [[1274, 262, 1026, 266, 0.12]],
         encounters: [
-          { steps: ['terminal'], budget: 20, cap: 2, every: 2800, roster: { thug: 1 }, entries: [[1750, L0], [1950, L0], [1550, L0]] }
+          { quota: { id: 'cyber/toll-alley', kills: 15 }, steps: ['terminal'], budget: 20, cap: 2, every: 2800, roster: { thug: 1 }, entries: [[1750, L0], [1950, L0], [1550, L0]] }
         ]
       },
       {
@@ -413,7 +418,7 @@
         supplies: [['ammo', 'pistol', 2800, L0]],
         shade: [[2324, 454, 1476, 74, 0.32]],
         encounters: [
-          { steps: ['terminal'], budget: 24, cap: 2, every: 2700, roster: { thug: 2, police: 1 }, entries: [[2900, L0], [3250, L0], [3650, L0]] }
+          { quota: { id: 'cyber/utility-tunnel', kills: 18 }, steps: ['terminal'], budget: 24, cap: 2, every: 2700, roster: { thug: 2, police: 1 }, entries: [[2900, L0], [3250, L0], [3650, L0]] }
         ]
       },
       {
@@ -426,7 +431,7 @@
         supplies: [['ammo', 'rifle', 3400, L2], ['health', 3480, L2, 20]],
         foreground: [[2700, 340, 80, 38, 'neon-fixture'], [3500, 330, 80, 40, 'cables-and-pipes']],
         encounters: [
-          { steps: ['terminal'], budget: 20, cap: 2, every: 3000, roster: { police: 1 }, entries: [[2700, L1], [3060, L2], [3600, L1]] }
+          { quota: { id: 'cyber/neon-roof', kills: 15 }, steps: ['terminal'], budget: 20, cap: 2, every: 3000, roster: { police: 1 }, entries: [[2700, L1], [3060, L2], [3600, L1]] }
         ]
       },
       {
@@ -443,9 +448,9 @@
         supplies: [['health', 4100, L1, 20], ['ammo', 'pistol', 4500, L0]],
         glass: [[4520, 40, 600, 120]],
         encounters: [
-          { steps: ['terminal'], budget: 24, cap: 3, every: 2400, roster: { police: 2, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] },
+          { quota: { id: 'cyber/impound', kills: 18 }, steps: ['terminal'], budget: 24, cap: 3, every: 2400, roster: { police: 2, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] },
           // The response team, once the gate is open.
-          { steps: ['courier'], budget: 20, cap: 3, every: 2000, roster: { police: 1, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] }
+          { quota: { id: 'cyber/impound', kills: 15 }, steps: ['courier'], budget: 20, cap: 3, every: 2000, roster: { police: 1, thug: 1 }, entries: [[4250, L1], [4800, L2], [5100, L2], [4500, L0], [5100, L0]] }
         ]
       },
       {
@@ -455,7 +460,7 @@
         solids: [['catwalk', 5300, L2, 260], ['crate', 5800, L0, 41, 30], ['barricade', 6150, L0, 64, 26]],
         foreground: [[6000, 300, 80, 38, 'neon-fixture']],
         encounters: [
-          { steps: ['courier'], budget: 20, cap: 3, every: 2200, roster: { police: 1, thug: 1 }, entries: [[5700, L0], [6050, L0], [6350, L0], [5450, L2]] }
+          { quota: { id: 'cyber/courier-berth', kills: 15 }, steps: ['courier'], budget: 20, cap: 3, every: 2200, roster: { police: 1, thug: 1 }, entries: [[5700, L0], [6050, L0], [6350, L0], [5450, L2]] }
         ]
       }
     ],
@@ -513,7 +518,7 @@
         supplies: [['ammo', 'pistol', 250, L0]],
         zones: { arrival: [240, 0, 640, L0] },
         encounters: [
-          { steps: ['power'], budget: 17, cap: 2, every: 3200, roster: { ranger: 1 }, entries: [[640, 488], [1150, 482], [1430, L0]] }
+          { quota: { id: 'desert/dunes', kills: 13 }, steps: ['power'], budget: 17, cap: 2, every: 3200, roster: { ranger: 1 }, entries: [[640, 488], [1150, 482], [1430, L0]] }
         ]
       },
       {
@@ -525,7 +530,7 @@
         supplies: [['health', 1640, 482, 15]],
         zones: { terrace: [1500, 0, 1560, L0], 'threshold-elf': [2350, 0, 2590, L1] },
         encounters: [
-          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[1820, 436], [2300, L1], [2540, L1]] }
+          { quota: { id: 'desert/terrace', kills: 15 }, steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[1820, 436], [2300, L1], [2540, L1]] }
         ]
       },
       {
@@ -550,7 +555,7 @@
         anchors: { 'terminal-a': [4560, L0] },
         shade: [[2600, 402, 2100, 126, 0.3]],
         encounters: [
-          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3200, L0], [3900, L0], [4380, L0]] }
+          { quota: { id: 'desert/lower-tunnel', kills: 15 }, steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3200, L0], [3900, L0], [4380, L0]] }
         ]
       },
       {
@@ -563,7 +568,7 @@
         anchors: { 'terminal-b': [4560, L2] },
         foreground: [[3440, 122, 26, 126], [3840, 122, 26, 126], [4200, 122, 26, 126]],
         encounters: [
-          { steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3720, L2], [4100, L2], [4440, L2]] }
+          { quota: { id: 'desert/pillared-gallery', kills: 15 }, steps: ['power'], budget: 20, cap: 2, every: 2900, roster: { ranger: 1 }, entries: [[3720, L2], [4100, L2], [4440, L2]] }
         ]
       },
       {
@@ -584,7 +589,7 @@
         anchors: { archive: [5250, L1] },
         glass: [[4900, 150, 800, 70]],
         encounters: [
-          { steps: ['activate'], budget: 14, cap: 3, every: 2600, roster: { ranger: 1 }, entries: [[4760, L1], [5740, L1], [4860, L2], [5520, L2]] },
+          { quota: { id: 'desert/archive', kills: 10 }, steps: ['activate'], budget: 14, cap: 3, every: 2600, roster: { ranger: 1 }, entries: [[4760, L1], [5740, L1], [4860, L2], [5520, L2]] },
           { steps: ['uplink'], budget: 12, cap: 3, every: 1900, roster: { ranger: 1 }, entries: [[4860, L2], [5520, L2], [4760, L1], [5740, L1]] }
         ]
       },
@@ -606,7 +611,7 @@
         enemies: ['ranger'],
         solids: [['block', 5800, L0, 256, 140], ['block', 6056, L0, 200, 92], ['block', 6256, L0, 200, 46], ['barricade', 6620, L0, 68, 26]],
         encounters: [
-          { steps: ['extract'], budget: 20, cap: 3, every: 2000, roster: { ranger: 1 }, entries: [[6100, 436], [6300, 482], [6560, L0], [6760, L0]] }
+          { quota: { id: 'desert/extraction-passage', kills: 15 }, steps: ['extract'], budget: 20, cap: 3, every: 2000, roster: { ranger: 1 }, entries: [[6100, 436], [6300, 482], [6560, L0], [6760, L0]] }
         ]
       }
     ],

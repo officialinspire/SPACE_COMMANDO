@@ -239,6 +239,30 @@ Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle ru
 
 **Evidence:** all of this is automated (the smoke `combat` group and the bots above). No human has played the new behaviors yet. Touch and keyboard counterplay rely on existing moves (step back, crouch behind cover, change deck, jump) and the timings above, not on a new input.
 
+## Kill quotas
+
+Required gates carry an opt-in `quota: { id, kills }` on their encounter set in `missions.js`. These are rooms whose connectors lock for an untimed step, or whose clear a console (`clearOf`) or the exit waits on: 23 gates across the four missions. Optional rooms, the hold-step archive uplink and the timed Station escape have none. FIREFIGHT keeps its wave tracker, and Quickplay keeps its rules.
+
+- **Target:** about 75% of the room's spawn budget on Normal, scaled with the budget on Easy (×0.8) and Hard (×1.25) and never above it. Station quarantine is 14 / 18 / 23 of 19 / 24 / 30. The node checks hold every target between 50% and 85% of its scaled budget and at least 3. They also require a quota on every untimed locked room.
+- **One query:** `gateProgress(room)` drives the room's doors, the consoles and exit that wait on it, and the status lane. While the player is in the room, the lane shows `ELIMINATE HOSTILES · k / T`. The count updates quietly, without an announcement. On the last kill it shows `<gate> clear · T / T`. One gate shows at a time, and the line leaves with the player.
+- **Credit:** only through `damageEnemy`'s defeat path, once per enemy, for an enemy of that set standing in its room. Bullets and grenades count the same, one each. Strays from other spawners, defeats outside the room and despawns never count.
+- **Despawns:** a despawned set enemy gives its slot back, up to 3 times per set; after that the slot is lost and recorded.
+- **Once met:** the set sends nobody more, and the gate never re-seals.
+- **Degraded and failsafe:** when blocked lanes, lost slots or missing art leave fewer hostiles to come than the target needs, the gate opens once everything left is dealt with. The existing failsafes still apply: out of ammo, the lock-time limit, and leaving by an unsealed way (that one opens only the doors). A release says why (`<gate> released: you are out of ammo · 3 / 18`) and keeps the true count. It never shows an unearned `T / T`.
+- **Checkpoints:** gate state isn't saved. On a resume, current or old untagged saves alike, a quota room wholly behind the checkpoint with no unfinished objective waiting on it counts as cleared and stays quiet. Every other gate of the step starts from zero, and so does a retry.
+
+**Measured** (`playthrough.mjs --profile=first-clear --rng=1`, before → after this pass). Rooms now end at their quota rather than their whole budget, so Normal runs are shorter:
+
+| Run | Before | After |
+| --- | --- | --- |
+| Station crawlway / catwalk | 8:05 / 8:11 | 6:38 / 6:09 |
+| CyberCity tunnel / roof | 6:34 / 6:23 | 5:24 / 5:24 |
+| Ruins tunnel / gallery | 6:56 / 8:04 | 5:31 / 6:55 |
+
+- **Normal:** end gold stayed above 400 on Station, CyberCity and the Ruins, and every gate opened on its quota. There were no "no ammo" releases, and one Jungle ravine timeout, as in the last pass.
+- **Hard Station:** 6 route runs over 3 seeds on each side. The first-clear bot's pistol starvation happens in 2 of 6 either way: it buys 5-gold pistol rounds instead of saving for the rifle. Emergency releases went from 15 to 11 in total.
+- **Pacing:** these quotas take the missions further below their 15-minute design budget. Raising `kills` toward 85% of each budget is the lever, if human play shows that's needed.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -349,6 +373,15 @@ Station, CyberCity and the Ruins repeat exactly with the same `--rng`. Jungle ru
   - Without its own enemies' sheets, the jungle fields nobody rather than Station enemies.
   - A stage film that is skipped, missing or stalled reaches the docking scene exactly once.
   - Pausing freezes the clock, the countdown and grenade fuses; keeps the same (ducked) music track; and stops combat and story cues.
+- **Kill quotas (`--only=quota`):**
+  - **Threshold:** the gate holds its locks, its clear rule and its counter at every kill up to T−1 and opens all three on the T-th. Easy, Normal and Hard each open at exactly their target, and all 23 targets stay within their budgets.
+  - **Credit:** a three-enemy grenade credits exactly three. Hits on the dead, strays and out-of-room defeats add nothing.
+  - **Despawns:** a despawn gives its slot back three times, then the slot is lost.
+  - **Failsafes:** blocked lanes degrade the gate to a release with the true count. Running out of ammo releases with the reason. Missing art never seals and never shows met.
+  - **Rooms:** re-entry shows the same count and no stale counter outside the room. No lock closes on a player in its doorway.
+  - **Objectives:** the impound terminal and the Jungle exit wait on their gates, and the timed escape has no quota.
+  - **Checkpoints:** a resume derives the gates behind it as cleared, for current and old saves alike, and a retry resets the unfinished gate to zero.
+  - **Isolation:** FIREFIGHT and Quickplay have no gates.
 - **Combat behaviors and the kill economy (`--only=combat`), with a seeded `Math.random`:**
   - **Economy:** expected gold and usable ammo per kill against the old roll, for every family, loadout and difficulty. Easy ≥ Normal ≥ Hard, health drops are unchanged, and no ammo is rolled beyond the next purchase.
   - **Defeat path:** bullet and grenade kills share one path, and the callout names exactly what spawned.

@@ -2505,9 +2505,15 @@
     // silently; a key is announced at most once per `quiet` window.
     const statusState = { current: null, pending: null, said: new Map() };
     const statusLog = [];
-    function showStatus(key, text, { critical = false, ms = 4500, quiet = 12000 } = {}) {
+    function showStatus(key, text, { critical = false, ms = 4500, quiet = 12000, silentUpdate = false } = {}) {
       const cur = statusState.current;
       if (cur && cur.key === key && cur.text === text) { cur.left = Math.max(cur.left, ms); return; }
+      // A counter ticking over: new text in place, no announcement, no entrance.
+      if (silentUpdate && cur && cur.key === key && cur.critical === critical) {
+        cur.text = text; cur.left = Math.max(cur.left, ms);
+        statusBox.querySelector('.status-text').textContent = text;
+        return;
+      }
       const note = { key, text, critical, left: ms };
       if (cur && cur.critical && !critical && cur.key !== key) { statusState.pending = note; return; }
       statusState.current = note;
@@ -2535,6 +2541,10 @@
       const next = statusState.pending;
       statusState.pending = null;
       if (next) showStatus(next.key, next.text, { critical: next.critical, ms: next.left });
+    }
+    function hideStatus(key) {
+      if (statusState.current?.key === key) { statusState.current.left = 0; updateStatus(0); }
+      if (statusState.pending?.key === key) statusState.pending = null;
     }
     function clearStatus() {
       statusState.current = statusState.pending = null;
@@ -2728,6 +2738,9 @@
           player.x = at.x;
           player.y = at.y - player.height;
           snapCamera();
+          // Gate state is derived, not saved: rooms behind the checkpoint
+          // with nothing left to do count as cleared (older saves too).
+          restoreGates(at.x);
         }
       }
       syncDoors(true);
@@ -2800,6 +2813,10 @@
     // The same rule for an authored exit (`clearOf` on the mission's exit).
     function roomSecured(room, step = story?.data.steps[story.step]) {
       if (!room || !layout.authored || !step) return false;
+      // A quota room: secured from its first spawn until its gate opens.
+      const gate = gateProgress(room, step.id);
+      // (Before that, entered with hostiles still to come, as for any room.)
+      if (gate) return gate.state === 'active' || (gate.state === 'idle' && Boolean(encounterState[gate.key]) && (gate.left > 0 || gate.alive > 0));
       const def = layout.rooms.find(r => r.id === room);
       // As with room locks, the lockout lifts after the room's lock limit from the
       // first spawn, or when the player has nothing left to fight with.
@@ -4054,7 +4071,7 @@
       const room = roomAt(player.x + player.width / 2, player.y + player.height);
       const stepId = story?.data.steps[story.step]?.id;
       if (!stepId) return;
-      if (!room) { syncLocks(null, stepId); return; }
+      if (!room) { updateGates(null, stepId); syncLocks(null, stepId); return; }
       const roster = window.SpaceMissions[layout.mission].roster;
       const rate = story.data.steps[story.step]?.spawnRate || 1;
       const maxEnemies = SETTINGS.difficulty === 'easy' ? 6 : (SETTINGS.difficulty === 'hard' ? 10 : 8);
@@ -4065,12 +4082,14 @@
         // appearance waits for their confrontation).
         if (set.after && !story.fired.has(set.after)) return;
         const key = `${room.id}#${i}`;
-        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime };
+        const st = encounterState[key] ||= { left: Math.round(set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1)), next: 900, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0 };
+        // A quota gate that has opened (met or released) sends nobody more.
+        if (set.quota && gateProgress(room.id, stepId)?.open) return;
         st.next -= dt * rate;
         if (st.left <= 0 || st.next > 0) return;
         // A budget that can't find a fair entry for 6 s gives up one spawn,
-        // so a locked room always clears.
-        if (st.stalled > 6000) { st.left--; st.stalled = 0; return; }
+        // so a locked room always clears (a quota gate then degrades).
+        if (st.stalled > 6000) { st.left--; st.skipped = (st.skipped || 0) + 1; st.stalled = 0; return; }
         const alive = enemies.filter(e => e.encounter === key).length;
         if (alive >= set.cap || enemies.length >= maxEnemies) { st.next = 300; return; }
         // The room's allowlist (roster ids) narrows the stage's; a family
@@ -4103,6 +4122,7 @@
           st.stalled = 0;
         } else { st.next = 350; st.stalled += 350; }
       });
+      updateGates(room, stepId);
       syncLocks(room, stepId);
     }
 
@@ -4122,6 +4142,118 @@
       const work = (room?.encounters || []).filter(set => set.steps.includes(stepId)).reduce((sum, set) => sum + set.budget * scale * set.every / (step?.spawnRate || 1), 0);
       return Math.max(LOCK_MAX_MS, work * 1.5 + 30000);
     }
+    // ---------------------------------------------------------------------
+    // Kill quotas (opt-in `quota: { id, kills }` on an authored encounter
+    // set). One query, gateProgress(), answers for the room's doors, the
+    // consoles and exit that wait on the room (`clearOf`) and the status
+    // lane, so they can never disagree.
+    //   active    the set has spawned and its target isn't met
+    //   met       credited defeats reached the target
+    //   released  a failsafe opened it early: `why` says which, and the true
+    //             count stays as it was (never shown as met)
+    //   degraded  fewer hostiles can still arrive than the target needs
+    //             (blocked lanes, missing art, lost slots): it opens once
+    //             everything that can come has been dealt with
+    // Credit: only through the shared defeat path (damageEnemy), once per
+    // enemy, for an enemy of this set standing in the room. A despawned
+    // enemy gives its slot back (at most QUOTA_REQUEUE times per set).
+    const QUOTA_REQUEUE = 3;
+    function quotaTarget(set) {
+      const scale = ENCOUNTER_SCALE[SETTINGS.difficulty] || 1;
+      const budget = Math.round(set.budget * scale);
+      return Math.max(1, Math.min(budget, Math.round(set.quota.kills * scale)));
+    }
+    // The quota set of a room for a step, if any.
+    function quotaSet(roomId, stepId) {
+      const room = layout.rooms?.find(r => r.id === roomId);
+      const i = (room?.encounters || []).findIndex(set => set.quota && set.steps.includes(stepId));
+      return i < 0 ? null : { room, set: room.encounters[i], key: `${roomId}#${i}` };
+    }
+    const QUOTA_WHY = { timeout: 'the fight ran long', 'no ammo': 'you are out of ammo', short: 'no more hostiles are coming', 'no art': 'no hostiles could deploy', restored: 'cleared before this checkpoint' };
+    function gateProgress(roomId, stepId = story?.data.steps[story.step]?.id) {
+      const q = roomId && stepId && layout.authored ? quotaSet(roomId, stepId) : null;
+      if (!q) return null;
+      const st = encounterState[q.key];
+      const gate = encounterState[`gate:${q.set.quota.id}:${stepId}`] || {};
+      const target = quotaTarget(q.set);
+      const kills = st?.kills || 0;
+      const alive = enemies.filter(e => e.encounter === q.key).length;
+      const left = st ? Math.max(0, st.left) : Math.round(q.set.budget * (ENCOUNTER_SCALE[SETTINGS.difficulty] || 1));
+      const met = kills >= target;
+      const state = met ? 'met' : gate.state === 'released' ? 'released' : st?.spawned > 0 ? 'active' : 'idle';
+      const lockConn = layout.connectors.find(c => c.lock?.room === roomId && c.lock.steps.includes(stepId));
+      return { id: q.set.quota.id, key: q.key, room: roomId, step: stepId, target, kills, alive, left, state, why: met ? 'quota' : gate.why || null,
+        degraded: !met && kills + alive + left < target, open: met || gate.state === 'released',
+        label: q.set.quota.label || lockConn?.lock.label || q.room.label };
+    }
+    // A defeat through damageEnemy: credited once, to its own set, inside its room.
+    function creditDefeat(e) {
+      if (!e.encounter || e.credited) return false;
+      const st = encounterState[e.encounter];
+      if (!st) return false;
+      const roomId = e.encounter.slice(0, e.encounter.lastIndexOf('#'));
+      if (roomAt(e.x + e.width / 2, e.y + e.height)?.id !== roomId) { st.outside = (st.outside || 0) + 1; return false; }
+      e.credited = true;
+      st.kills = (st.kills || 0) + 1;
+      return true;
+    }
+    // An encounter enemy removed without a defeat (despawned off route or far behind).
+    function releaseEncounterSlot(e) {
+      const st = e.encounter && encounterState[e.encounter];
+      if (!st || e.defeated) return;
+      if ((st.requeued || 0) < QUOTA_REQUEUE) { st.left++; st.requeued = (st.requeued || 0) + 1; }
+      else st.lost = (st.lost || 0) + 1;
+    }
+    // Gate transitions for the current step, and the one contextual counter
+    // in the status lane: the gate of the room the player stands in.
+    function updateGates(room, stepId) {
+      let shown = null;
+      for (const r of layout.rooms || []) {
+        const g = gateProgress(r.id, stepId);
+        if (!g) continue;
+        const gk = `gate:${g.id}:${stepId}`;
+        const gate = encounterState[gk] ||= { state: 'idle' };
+        const st = encounterState[g.key];
+        if (gate.state === 'idle' && g.state === 'active') { gate.state = 'active'; gate.since = elapsedTime; }
+        if (gate.state === 'active') {
+          let why = null;
+          if (g.state === 'met') why = 'quota';
+          else if (playerOutOfAmmo()) why = 'no ammo';
+          else if (elapsedTime - (st?.startedAt ?? elapsedTime) > lockLimit(r, stepId)) why = 'timeout';
+          else if (g.degraded && g.left === 0 && g.alive === 0) why = st?.reduced ? 'no art' : 'short';
+          if (why) {
+            gate.state = why === 'quota' ? 'met' : 'released';
+            gate.why = why;
+            gate.at = elapsedTime;
+            gate.kills = g.kills;
+            if (room?.id === r.id) {
+              if (why === 'quota') showStatus('quota', `${g.label} clear · ${g.kills} / ${g.target} eliminated`, { ms: 3500 });
+              else showStatus('quota', `${g.label} released: ${QUOTA_WHY[why]} · ${g.kills} / ${g.target}`, { ms: 5000 });
+            }
+          }
+        }
+        if (room?.id === r.id && gate.state === 'active') shown = gateProgress(r.id, stepId);
+      }
+      // Count updates are quiet; the first sight of a gate, and its result, are announced.
+      if (shown) showStatus('quota', `ELIMINATE HOSTILES · ${shown.kills} / ${shown.target}${shown.degraded ? ' · reinforcements thinning' : ''}`, { ms: 700, silentUpdate: true });
+      else if (statusState.current?.key === 'quota' && /^ELIMINATE/.test(statusState.current.text)) hideStatus('quota');
+    }
+    // After a checkpoint restore: a quota gate in a room wholly behind the
+    // checkpoint, with no unfinished objective waiting on it, counts as
+    // cleared (it stays quiet and never re-seals behind the player). Every
+    // other gate of the step starts fresh.
+    function restoreGates(checkpointX) {
+      const step = story?.data.steps[story.step];
+      if (!step || !layout.authored) return;
+      const waiting = new Set([...(step.anchors || [step.anchor]).filter(id => id && !story.done.has(id)).map(id => story.data.anchors[id]?.clearOf), step.type === 'reach' ? layout.exit?.clearOf : null].filter(Boolean));
+      for (const r of layout.rooms || []) {
+        const q = quotaSet(r.id, step.id);
+        if (!q || r.x1 > checkpointX || waiting.has(r.id)) continue;
+        encounterState[q.key] = { left: 0, next: Infinity, spawned: 0, stalled: 0, startedAt: elapsedTime, kills: 0, restored: true };
+        encounterState[`gate:${q.set.quota.id}:${step.id}`] = { state: 'released', why: 'restored', at: elapsedTime, kills: 0 };
+        encounterState[`lock:${r.id}:${step.id}`] = { state: 'done', why: 'restored', at: elapsedTime };
+      }
+    }
     function playerOutOfAmmo() {
       return player.grenades === 0 && WEAPON_KEYS.every(k => !player.ownedWeapons[k] || (player.ammoInClip[k] === 0 && player.reserveAmmo[k] === 0));
     }
@@ -4133,12 +4265,15 @@
         const lockKey = `lock:${lockRoom.id}:${stepId}`;
         const ls = encounterState[lockKey] ||= { state: 'idle', since: 0 };
         if (ls.state === 'done') continue;
-        const busy = (lockRoom.encounters || []).some((set, i) => {
+        // A quota room holds while its gate is active; any other room while its sets are under way.
+        const gate = gateProgress(lockRoom.id, stepId);
+        const busy = gate ? gate.state === 'active' : (lockRoom.encounters || []).some((set, i) => {
           if (!set.steps.includes(stepId)) return false;
           const key = `${lockRoom.id}#${i}`;
           const st = encounterState[key];
           return st && st.spawned > 0 && (st.left > 0 || enemies.some(e => e.encounter === key));
         });
+        if (gate && gate.open && ls.state === 'held') { ls.state = 'done'; ls.why = gate.why === 'quota' ? 'quota' : gate.why; ls.at = elapsedTime; continue; }
         const inside = room?.id === lockRoom.id;
         // Left by an unsealed way (a drop between catwalks, say): budgets only
         // run where the player is, so a lock behind them would never clear.
@@ -4168,8 +4303,10 @@
       const engaged = want.find(l => !story.locks.some(o => o.id === l.id));
       story.locks = want;
       syncDoors(true);
-      if (engaged) showStatus('lock', `${engaged.label}. Clear the room to open the doors.`, { critical: true, ms: 4500 });
-      else if (released && !want.length) showStatus('lock', 'Sector clear. Doors open.', { ms: 3000 });
+      // A quota room's own status line carries the count and the result.
+      const quotaRoom = room && gateProgress(room.id, stepId);
+      if (engaged) showStatus('lock', quotaRoom ? `${engaged.label} sealed · eliminate ${quotaRoom.target} hostiles` : `${engaged.label}. Clear the room to open the doors.`, { critical: true, ms: quotaRoom ? 2500 : 4500 });
+      else if (released && !want.length && !quotaRoom) showStatus('lock', 'Sector clear. Doors open.', { ms: 3000 });
       if (released && !want.length) {
         storySfx(STORY.DOOR_SFX);
         addFloatingText(player.x + player.width / 2, player.y - 10, 'SECTOR CLEAR', '#8adddf');
@@ -4453,6 +4590,7 @@
       }
       if (enemy.health > 0) return false;
       enemy.defeated = true;
+      creditDefeat(enemy);
       spawnParticles(enemy);
       // The drop callout names what actually spawned.
       const drop = spawnPickups(enemy);
@@ -5697,6 +5835,7 @@
         const far = playMode !== 'firefight' && (e.x + e.width < player.x - width * 2 || e.x > player.x + width * 3);
         if (far || e.offRouteTimer > 4000) {
           if (e.firefight != null) firefightRequeue(e);
+          else releaseEncounterSlot(e);
           enemies.splice(i, 1);
           continue;
         }
