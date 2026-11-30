@@ -287,6 +287,22 @@ This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
 - **Storage:** campaign saves, settings and FIREFIGHT records are untouched; an update is only a navigation.
 - **Older tabs:** pages from builds before the updater get it on their next normal reload. GitHub Pages serves HTML with a 10-minute cache.
 
+## Staged (in-engine) scenes
+
+A scene in `story.js` `SCENES` may name a `staged` script in `STAGED`. It then plays over the live room instead of as stills; Veo films and still scenes are unchanged.
+
+- **Beats:** small declarative steps: `reveal`, `frame` (the camera), `move` (walk to a mark), `turn`, `pose` (`idle` or `crouch`, optional hold), `say` (a caption, with a speaker marker over an actor or a mark) and `wait`.
+- **Marks:** room-local, as an anchor plus an offset or in from a room wall. Each is checked to be inside the scene's room and on a walkable floor there. A missing mark, or a missing Commando atlas, plays the scene's `frames` as stills, with the same lines and outcome.
+- **Actors:** presentation only. They are drawn with the player's sprite clips in place of the player, and never enter enemy AI, collision, drops or kill credit.
+- **Paused and clean:** the simulation is paused (combat, encounters and objective timers hold) and held inputs are cleared on entry. Next finishes the current line and plays the non-speaking beats up to the next one at once. Skip works as for any scene.
+- **Ending:** the scene hands back with the player where the actor stands and the camera snapped to it. Focus returns as for still scenes.
+- **Heard lines:** a full play marks every line heard. A skip replays only the essential lines it hadn't finished. Checkpoint resumes count a finished step's scene lines as heard, so gated anchors (the scuttle console's `after: 'analyst-pocket'`) still open, including for older saves.
+
+**Station pilot (`analyst-recovery`):** the recover step's `done` now opens this scene instead of speaking its five lines in play.
+
+- **Staging:** the Commando walks up to the remains in the observation bay, crouches for the drive and stands as the Fleet Commander answers. The analyst's line is captioned *Playback · Analyst · recovered log* with its PKT-06 signature, and a small REC tag sits over the remains.
+- **Unchanged:** objective IDs, the bay lock, the checkpoint at `analyst` (saved once, on close) and the scuttle step.
+
 ## What the browser suite covers
 
 - **Mounts:** `/` and `/SPACE_COMMANDO/` both boot through the real splash and intro.
@@ -413,6 +429,12 @@ This bumps the build (`YYYY.MM.DD.N`, UTC) and writes it to three places:
   - **Ranged attacks:** the Sentry's lane hold, brace and downtime, and a wasted brace when the lane is left. The Ravel Scout's volley spacing and damage, its reposition, and no volley from point-blank.
   - **Expansion families:** a whiff hold for the thug, the dinosaur's vulnerable landing (and a wall stopping its pounce), the Dark Elf's line-of-sight penalty, and police pushing in on a blocked lane.
   - **Limits:** the threat cap on each difficulty. Pause freezes a brace, and retry clears every attack. Damage steps are ordered by difficulty.
+- **Staged scenes (`--only=staged`):**
+  - **Normal completion:** paused simulation, walk, crouch and stand, the camera on actor and remains, five lines in order, the recording's Playback chip and REC marker. Handback at the kneel mark leaves the scuttle step next, the checkpoint saved once, the bay open, focus and inputs clean.
+  - **Next and Skip:** Next spam shows every line once. Skip plus Escape spam reaches the same outcome once, with each essential line replayed once.
+  - **Checkpoints:** a retry and an untagged old save count the scene's lines as heard.
+  - **Fallbacks:** a mark outside the room, or a missing Commando atlas, plays the still fallback with the same outcome.
+  - **Touch:** a move stick held into the scene, on a phone, is cleared and doesn't move the player after Skip.
 - **Check for update (`--only=updater`), on both mounts:**
   - **Up to date:** against the served marker, with the marker below the page's path, a cache-busting query, and every script and stylesheet loaded with `?v=<build>`.
   - **Could not check:** a missing marker (404), offline, a malformed marker, and a marker that never answers (8 s timeout).

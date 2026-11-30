@@ -2557,6 +2557,14 @@
       statusBox.hidden = true;
     }
 
+    // Every line a scene can speak: its frames' and its staged beats'.
+    function sceneLines(id) {
+      const data = STORY.SCENES[id];
+      if (!data) return [];
+      const staged = data.staged ? (STORY.STAGED?.[data.staged]?.beats || []).filter(b => b.do === 'say').map(b => b.line) : [];
+      return [...new Set([...data.frames.flatMap(f => f.lines), ...staged])];
+    }
+
     function lineFor(id) {
       return STORY.LINES[id] ? { id, ...STORY.LINES[id] } : { id, speaker: 'narration', text: String(id) };
     }
@@ -2735,7 +2743,7 @@
         checkpoint.fired.forEach(id => story.fired.add(id));
         // Lines behind the checkpoint count as heard, so gated anchors open.
         for (const step of data.steps.slice(0, checkpoint.step)) {
-          for (const id of [...(step.done?.lines || []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
+          for (const id of [...(step.done?.lines || []), ...(step.done?.scene ? sceneLines(step.done.scene) : []), ...(step.progress?.lines || []), ...(step.cues || []).flatMap(cue => cue.lines)]) story.heard.add(id);
         }
         for (const trigger of data.triggers) if (story.fired.has(trigger.id)) [...trigger.lines, ...(trigger.then || [])].forEach(id => story.heard.add(id));
         const at = storyPlan.anchors[checkpoint.at] || layout.anchors?.[checkpoint.at];
@@ -3073,20 +3081,198 @@
       resetGameplayInput();
       const beats = data.frames.flatMap((frame, f) => frame.lines.map(line => ({ frame: f, line })));
       const fromPlay = gameState === 'play';
-      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement };
+      // A staged scene plays in the engine when its art and every mark are
+      // there; otherwise its still frames play, as for any scene.
+      const stage = data.staged ? stagePlan(data.staged) : null;
+      scene = { id, data, beats, index: -1, left: 0, onDone, returnFocus: document.activeElement, stage, fallback: Boolean(data.staged && !stage) };
       gameState = 'scene';
       sceneTitle.textContent = data.title;
       reclaim(sceneLayer);
       sceneArt.removeAttribute('data-frame');
+      sceneLayer.classList.toggle('staged', Boolean(stage));
       sceneLayer.hidden = false;
       // Into a story scene from play: up from black (a film's own dip is
-      // already handing over when it opens one).
-      if (fromPlay && !curtainRun) dipCurtain('reveal');
+      // already handing over when it opens one). A staged scene stays in
+      // the room it was entered from: no dip.
+      if (fromPlay && !curtainRun && !stage) dipCurtain('reveal');
       gameContainer.inert = true;
       menuLayer.inert = true;
-      showBeat(0);
+      // A staged scene's caption stays hidden until its first line (no
+      // text left over from an earlier scene while the actor walks in).
+      sceneCaption.hidden = Boolean(stage);
+      if (stage) stageAdvance(0);
+      else showBeat(0);
       syncMenu();
       sceneNext.focus({ preventScroll: true });
+    }
+
+    // ---------------------------------------------------------------------
+    // Staged scenes (story.js STAGED): declarative beats played over the
+    // live room. The simulation is paused (gameState 'scene'), so enemies,
+    // projectiles, encounter and objective timers all hold; the actors are
+    // presentation only and never enter enemy AI, collision, drops or kill
+    // credit. The camera frames marks and actors, then snaps back to the
+    // player at the end.
+    const STAGE_WALK = 1.9;       // world units per 1/60 s, a deliberate walk
+    const STAGE_MOVE_MAX = 4000;  // a move that hasn't arrived by then snaps there
+    const stageLog = [];
+    function stageMark(def, spec) {
+      if (!spec || !layout.authored) return null;
+      const room = layout.rooms.find(r => r.id === def.room);
+      if (!room) return null;
+      let x, y;
+      if (spec.anchor) {
+        const a = storyPlan?.anchors[spec.anchor] || layout.anchors?.[spec.anchor];
+        if (!a) return null;
+        x = a.x + (spec.dx || 0); y = a.y;
+      } else if (spec.room) {
+        x = spec.room === 'right' ? room.x1 - 32 - (spec.dx || 0) : room.x0 + (spec.dx || 0); y = room.floor;
+      } else return null;
+      // Room-local and standable: inside the room, on a walkable floor there.
+      if (roomAt(x + 16, y)?.id !== room.id) return null;
+      if (!layout.regions.some(r => Math.abs(r.y - y) < 1 && x >= r.x0 - 0.5 && x + 32 <= r.x1 + 0.5)) return null;
+      return { x, y };
+    }
+    function stagePlan(id) {
+      const def = STORY.STAGED?.[id];
+      const fail = why => { stageLog.push({ id, fallback: why }); return null; };
+      if (!def) return fail('no staging');
+      if (!atlases.player || !clipFrame('player', 'idle') || !clipFrame('player', 'crouch')) return fail('actor art');
+      const marks = {};
+      for (const [name, spec] of Object.entries(def.marks)) {
+        marks[name] = stageMark(def, spec);
+        if (!marks[name]) return fail('mark ' + name);
+      }
+      // 'player': where the player stands, when that is in the room on its floor.
+      const here = { x: player.x, y: player.y + player.height };
+      const inRoom = roomAt(here.x + 16, here.y)?.id === def.room && layout.regions.some(r => Math.abs(r.y - here.y) < 1 && here.x >= r.x0 - 0.5 && here.x + 32 <= r.x1 + 0.5);
+      marks.player = inRoom ? here : null;
+      const actors = Object.fromEntries(Object.entries(def.actors).map(([name, a]) => [name, { ...a, x: 0, y: 0, facing: player.facing || 1, pose: 'idle', visible: false, t: 0 }]));
+      stageLog.push({ id, staged: true });
+      return { id, def, marks, actors, i: 0, t: 0, shown: -1, said: new Set(), marker: null, cam: null };
+    }
+    const stagePoint = (st, ref) => st.actors[ref] ? { x: st.actors[ref].x, y: st.actors[ref].y } : st.marks[ref];
+    // One beat. Returns true once it is finished.
+    function stageBeat(st, beat, ms) {
+      st.t += ms;
+      const actor = beat.actor && st.actors[beat.actor];
+      switch (beat.do) {
+        case 'reveal': {
+          const at = st.marks[beat.at] || st.marks[beat.or];
+          Object.assign(actor, { x: at.x, y: at.y, visible: true, pose: 'idle' });
+          return true;
+        }
+        case 'frame': { const p = stagePoint(st, beat.on); st.cam = { x: p.x + 16, y: p.y }; return true; }
+        case 'move': {
+          const to = st.marks[beat.to];
+          const dx = to.x - actor.x;
+          const step = STAGE_WALK * ms / (1000 / 60);
+          if (Math.abs(dx) <= step || st.t >= STAGE_MOVE_MAX) { actor.x = to.x; actor.y = to.y; actor.pose = 'idle'; return true; }
+          actor.facing = Math.sign(dx);
+          actor.x += Math.sign(dx) * step;
+          actor.pose = 'run';
+          return false;
+        }
+        case 'turn': {
+          const p = st.marks[beat.face];
+          actor.facing = beat.face === 'left' ? -1 : beat.face === 'right' ? 1 : (p && Math.sign(p.x - actor.x)) || actor.facing;
+          return true;
+        }
+        case 'pose': actor.pose = beat.pose; return !beat.hold || st.t >= beat.hold;
+        case 'wait': return st.t >= beat.ms;
+        case 'say': {
+          const index = st.i;
+          if (st.shown !== index) {
+            st.shown = index;
+            const line = lineFor(beat.line);
+            lineSfx(line, scene);
+            fillCaption(sceneCaption, line);
+            sceneCaption.hidden = false;
+            st.wait = lineDuration(line) + 700;
+            st.marker = beat.by ? { actor: beat.by } : beat.at ? { mark: beat.at, recording: true } : null;
+          }
+          if (st.t < st.wait) return false;
+          st.said.add(beat.line);
+          return true;
+        }
+        default: return true;
+      }
+    }
+    // Run beats until one is still under way. Next (`next`) finishes the
+    // line on screen, then plays every non-speaking beat up to the next
+    // line at once (walks arrive, holds end), and shows that line.
+    function stageAdvance(ms, next = false) {
+      const st = scene?.stage;
+      if (!st) return;
+      const beats = st.def.beats;
+      if (next) {
+        const beat = beats[st.i];
+        if (beat?.do === 'say' && st.shown === st.i) { st.said.add(beat.line); st.i++; st.t = 0; }
+        for (let guard = 0; guard < 64; guard++) {
+          const b = beats[st.i];
+          if (!b) { closeScene(false); return; }
+          if (b.do === 'say') { stageBeat(st, b, 0); break; }
+          stageBeat(st, b, Infinity);
+          st.i++; st.t = 0;
+        }
+      } else {
+        let budget = ms;
+        for (let guard = 0; guard < 64; guard++) {
+          const b = beats[st.i];
+          if (!b) { closeScene(false); return; }
+          if (!stageBeat(st, b, budget)) break;
+          st.i++; st.t = 0; budget = 0;
+        }
+      }
+      if (scene?.stage === st) sceneNext.textContent = beats.slice(st.i + 1).some(b => b.do === 'say') ? 'Next' : 'Continue';
+    }
+    // The camera eases onto the framed point; reduced motion cuts.
+    function stageCamera(ms) {
+      const st = scene?.stage;
+      if (!st?.cam) return;
+      const tx = clamp(st.cam.x - viewWidth / 2, 0, worldWidth - viewWidth);
+      // The floor sits at ~60% of the view: actor and remains stay above the caption.
+      const ty = clamp(st.cam.y - viewHeight * 0.6, 0, maxViewY);
+      const k = motionOff() ? 1 : 1 - Math.exp(-ms / 220);
+      camera.x += (tx - camera.x) * k;
+      camera.y += (ty - camera.y) * k;
+    }
+    function drawStageActors() {
+      const st = scene?.stage;
+      if (!st) return;
+      const key = player.weapon;
+      for (const a of Object.values(st.actors)) {
+        if (!a.visible) continue;
+        const get = (name, loop) => clipFrame('player', name, performance.now(), loop);
+        const frame = a.pose === 'crouch' ? get('crouch', true) : a.pose === 'run' ? ((key === 'rifle' && get('rifleRun', true)) || get('run', true)) : (get(key + 'Fire') || get('idle', true));
+        if (!drawSprite('player', frame, a.x + 16, a.y, a.facing, ACTOR_SCALE, 0)) {
+          ctx.fillStyle = '#0077ff';
+          ctx.fillRect(a.x, a.y - 32, 32, 32);
+        }
+      }
+      // A restrained speaker marker: a small chevron over the speaking actor,
+      // or a REC tag over the source of a recording.
+      const m = st.marker;
+      if (!m) return;
+      const p = m.actor ? st.actors[m.actor] : st.marks[m.mark];
+      if (!p || (m.actor && !p.visible)) return;
+      const x = p.x + 16, y = p.y - (m.actor ? 58 : 30);
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      if (m.recording) {
+        ctx.font = font(700, 8);
+        ctx.textAlign = 'center';
+        const w = ctx.measureText('REC').width + 12;
+        ctx.fillStyle = 'rgba(8,12,16,0.82)';
+        ctx.fillRect(x - w / 2, y - 9, w, 12);
+        ctx.fillStyle = '#7fe0c5';
+        ctx.beginPath(); ctx.arc(x - w / 2 + 5, y - 3, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillText('REC', x + 3, y);
+      } else {
+        ctx.fillStyle = '#f4c37b';
+        ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 4, y - 5); ctx.lineTo(x, y); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
     }
 
     // Missing story art falls back to an existing environment image.
@@ -3120,6 +3306,7 @@
 
     function advanceScene() {
       if (!scene) return;
+      if (scene.stage) { stageAdvance(0, true); return; }
       if (scene.index + 1 < scene.beats.length) showBeat(scene.index + 1);
       else closeScene(false);
     }
@@ -3129,6 +3316,7 @@
       scene = null;
       // Back to play: the scene fades fast over the live game.
       if (instant) { reclaim(sceneLayer, false); sceneLayer.hidden = true; } else fadeAway(sceneLayer, VEIL_MS.fast);
+      if (closed?.stage) sceneLayer.classList.remove('staged');
       gameContainer.inert = false;
       menuLayer.inert = false;
       return closed;
@@ -3141,11 +3329,24 @@
       const closed = closeSceneView();
       gameState = 'play';
       resetGameplayInput();
-      // Skipped: the scene's essential lines play first, before anything queued during it.
+      // A staged scene hands back where its actor stands (a checked,
+      // room-local floor spot), with the camera back on the player.
+      if (closed.stage) {
+        const a = Object.values(closed.stage.actors).find(x => x.visible);
+        if (a) { player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.facing = a.facing; player.isDucking = false; }
+        snapCamera();
+        camera.y = cameraTargetY();
+        // Every line it finished counts as heard (gated anchors open).
+        if (story) for (const id of closed.stage.said) story.heard.add(id);
+        if (!skipped && story) for (const b of closed.stage.def.beats) if (b.do === 'say') story.heard.add(b.line);
+      } else if (!skipped && story && closed.fallback) for (const id of sceneLines(closed.id)) story.heard.add(id);
+      stageLog.push({ id: closed.id, closed: skipped ? 'skip' : 'complete' });
+      // Skipped: the scene's essential lines play first, before anything
+      // queued during it (a staged scene's only those it hadn't finished).
       if (skipped && story) {
         const queued = story.queue;
         story.queue = [];
-        say(closed.data.essential || [], true);
+        say((closed.data.essential || []).filter(id => !closed.stage?.said.has(id)), true);
         story.queue.push(...queued);
       }
       const back = closed.returnFocus;
@@ -6828,10 +7029,11 @@
         ctx.fillStyle = '#fff0ce';
         ctx.fillRect(b.x + (b.vx > 0 ? b.width - 3 : 0), b.y + 1, 3, 2);
       });
-      // Draw player
+      // Draw player (a staged scene's actor stands in for it).
       const ppx = player.x;
       const { frame, kick } = playerSprite();
-      if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {
+      if (scene?.stage) drawStageActors();
+      else if (!drawSprite('player', frame, ppx + player.width / 2, player.y + player.height, player.facing, ACTOR_SCALE, kick)) {
         const frames = !player.onGround ? LEGACY.playerJump
           : Math.abs(player.vx) > 0.1 ? LEGACY.playerRun : LEGACY.playerIdle;
         const tile = frames[Math.floor(player.animTime / 110) % frames.length];
@@ -7673,8 +7875,11 @@
       if (gameState === 'cinematic' && film) updateFilm(now);
       if (gameState === 'play' && !playStarted) { playStarted = true; document.dispatchEvent(new Event('commando-play')); }
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
-        scene.left -= frameMs;
-        if (scene.left <= 0) advanceScene();
+        if (scene.stage) { stageAdvance(frameMs); stageCamera(frameMs); }
+        else {
+          scene.left -= frameMs;
+          if (scene.left <= 0) advanceScene();
+        }
       }
       syncStoryHud();
       updateCreditsRoll(now);

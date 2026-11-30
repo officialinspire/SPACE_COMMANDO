@@ -74,7 +74,9 @@ const HELPERS = `
   window.tick = (n, key) => { for (let i = 0; i < n && gameState === 'play'; i++) { if (key) keyboardKeys.set(key, 1); updateGame(STEP_MS); } if (key) keyboardKeys.delete(key); return gameState; };
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
-  window.use = id => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS); tick(3); };
+  // Interact at an anchor. The analyst's staged recovery scene is played through (Next) unless \`keep\` asks to leave it open.
+  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS);
+    if (!keep) { let guard = 0; while (scene && scene.stage && guard++ < 40) advanceScene(); } tick(3); };
   window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
   window.drive = () => { const seen = { timers: [], scenes: [], steps: [] }; let guard = 0;
@@ -724,6 +726,88 @@ const GROUPS = {
       check(`${label}: stage clear hides the controls`, await g.page.locator('#stick-move').isHidden() && (await P()).held === '');
       check(`${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
       await g.close();
+    }
+  },
+
+  // ------------------------------------------- staged (in-engine) scenes: the Station pilot
+  async staged() {
+    const SH = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids.slice(0, ids.indexOf(id) + 1); campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
+      // To the analyst with the bay quiet, counting checkpoint saves; returns once the recovery scene is open.
+      { const sv = saveCheckpoint; saveCheckpoint = at => { window.__saves++; return sv(at); }; }
+      window.toAnalyst = () => { campaignAt('station'); window.__saves = 0; use('analyst', true); return { gs: gameState, id: scene && scene.id, staged: !!(scene && scene.stage) }; };
+      // Drive the scene's own clock (the frame loop's work) in 100 ms steps.
+      window.drain = () => { for (let i = 0; i < 60 * 90 && (story.caption || story.queue.length) && gameState === 'play'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); } };
+      window.runScene = (maxMs = 60000, onStep) => { const seen = []; for (let t = 0; t < maxMs && scene && scene.stage; t += 100) { stageAdvance(100); stageCamera(100); if (onStep) onStep(seen); } return seen; };
+      window.outcome = () => ({ gs: gameState, scene: scene && scene.id, step: story.data.steps[story.step].id, saves: __saves, cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at, heardPocket: story.heard.has('analyst-pocket'), bayOpen: !story.closedDoors.some(d => d.id === 'bay-lock'),
+        px: Math.round(player.x), py: Math.round(player.y + player.height), focusInScene: sceneLayer.contains(document.activeElement), keys: keyboardKeys.size + touchKeys.size + pressedKeys.size, camOk: Math.abs(camera.x - cameraTargetX()) < 1, staged: sceneLayer.classList.contains('staged') });
+      1`;
+    const g = await page({ films: false });
+    await g.ev(HELPERS); await g.ev(SH);
+    // ---- Normal completion: the Commando walks up, kneels, hears the recording; the camera frames actor and room; same objective outcome.
+    const a = await g.ev(`(() => { const open = toAnalyst(); const enemiesBefore = JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])); const t0 = elapsedTime;
+      const st = scene.stage; const kneel = st.marks.kneel, remains = st.marks.remains; const log = { poses: new Set(), lines: [], marker: {}, inView: true, framed: false, mode: {} };
+      const firstCaption = sceneCaption.hidden; runScene(60000, () => { const c = st.actors.commando; log.poses.add(c.pose); if (sceneCaption.hidden) return; const line = sceneCaption.querySelector('.caption-text').textContent; const sp = sceneCaption.querySelector('.caption-speaker').textContent;
+        if (!log.lines.length || log.lines.at(-1) !== sp + ':' + line) { log.lines.push(sp + ':' + line); log.mode[sp] = sceneCaption.querySelector('.comms-mode').textContent; }
+        if (st.marker) log.marker[st.marker.actor || st.marker.mark] = st.marker.recording ? 'REC' : 'chevron';
+        if (c.visible && (c.x < camera.x || c.x + 32 > camera.x + viewWidth)) log.inView = false;
+        if (remains.x >= camera.x && remains.x + 32 <= camera.x + viewWidth && Math.abs(camera.x - clamp(kneel.x + 16 - viewWidth / 2, 0, worldWidth - viewWidth)) < 4) log.framed = true; });
+      return { open, firstCaption, kneel, poses: [...log.poses], lines: log.lines, marker: log.marker, mode: log.mode, inView: log.inView, framed: log.framed, out: outcome(), frozen: JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])) === enemiesBefore && elapsedTime === t0, actorsAsEnemies: enemies.some(e => e.presentation) }; })()`);
+    check('staged pilot: interacting with the remains opens the in-engine recovery scene (not a still) with the simulation paused', a.open.gs === 'scene' && a.open.id === 'analyst-recovery' && a.open.staged && a.frozen && !a.actorsAsEnemies, JSON.stringify(a.open));
+    check('staged pilot: the Commando walks up, crouches at the remains and stands again; the camera frames the bay with actor and remains in view throughout', a.poses.includes('run') && a.poses.includes('crouch') && a.poses.includes('idle') && a.inView && a.framed, JSON.stringify({ poses: a.poses, inView: a.inView, framed: a.framed }));
+    check('staged pilot: all five lines in order; the analyst is a recording (Playback, PKT-06 signature, a REC marker over the remains); the Commando\'s lines get a chevron', a.firstCaption && a.lines.length === 5 && /Found her/.test(a.lines[0]) && /Packet six/.test(a.lines[1]) && /left pocket/.test(a.lines[2]) && a.mode['Analyst · recovered log'] === 'Playback' && a.marker.remains === 'REC' && a.marker.commando === 'chevron', JSON.stringify({ lines: a.lines, mode: a.mode, marker: a.marker }));
+    check('staged pilot: completion hands back in play at the kneel mark, camera on the player, focus out of the scene, inputs clear; scuttle is next, the checkpoint saved once, the bay lock open, the pocket line heard', a.out.gs === 'play' && !a.out.scene && a.out.step === 'scuttle' && a.out.saves === 1 && a.out.cp === 'analyst' && a.out.heardPocket && a.out.bayOpen && a.out.px === a.kneel.x && a.out.camOk && !a.out.focusInScene && a.out.keys === 0 && !a.out.staged, JSON.stringify(a.out));
+    // ---- Next spam: every line still shown once, same outcome.
+    const n = await g.ev(`(() => { toAnalyst(); const lines = []; for (let i = 0; i < 30 && scene; i++) { advanceScene(); if (scene) lines.push(sceneCaption.querySelector('.caption-text').textContent); } return { distinct: new Set(lines).size, out: outcome() }; })()`);
+    check('staged Next: pressing Next through the scene shows each line, then the same outcome (scuttle, one checkpoint, pocket heard)', n.distinct === 5 && n.out.step === 'scuttle' && n.out.saves === 1 && n.out.heardPocket && n.out.gs === 'play', JSON.stringify(n));
+    // ---- Rapid Skip: real presses, Escape spam; the same outcome exactly once and the essential lines replayed once.
+    await g.ev(`toAnalyst(); 1`);
+    await g.page.click('#scene-skip').catch(() => {});
+    for (let i = 0; i < 4; i++) { await g.page.keyboard.press('Escape'); await wait(20); await g.ev(`if (gameState === 'menu') handleMenuInput({ key: 'Escape' }); 1`); }
+    const k = await g.ev(`(() => { const queued = story.queue.map(l => l.id).concat(story.caption ? [story.caption.line.id] : []); const out = outcome(); const essential = STORY.SCENES['analyst-recovery'].essential;
+      drain(); return { out, counts: essential.map(id => queued.filter(x => x === id).length), heardAfter: story.heard.has('analyst-pocket'), scuttleReady: activeAnchors().includes('scuttle') || anchorSecured('scuttle') || story.heard.has('analyst-pocket') }; })()`);
+    check('staged Skip spam: Skip then Escape ×4 reaches the same outcome exactly once (scuttle, one checkpoint, bay open, focus and inputs clean); each essential line replays once; the scuttle prerequisite is heard after', k.out.gs === 'play' && k.out.step === 'scuttle' && k.out.saves === 1 && k.out.bayOpen && !k.out.focusInScene && k.out.keys === 0 && k.out.camOk && k.counts.every(c => c === 1) && k.heardAfter, JSON.stringify(k));
+    // ---- Checkpoint retry after the scene: resumes at the analyst on scuttle, no replay, the prerequisite counted as heard.
+    const r = await g.ev(`(() => { toAnalyst(); runScene(); player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); retryCheckpoint(); if (window.commandoFilm.open()) finishFilm('t');
+      return { gs: gameState, scene: scene && scene.id, step: story.data.steps[story.step].id, pocket: story.heard.has('analyst-pocket'), at: sessionEntry.checkpoint.at }; })()`);
+    check('staged checkpoint retry: back at the analyst on the scuttle step, the scene not replayed, its lines counted as heard (the console prerequisite holds)', r.gs === 'play' && !r.scene && r.step === 'scuttle' && r.pocket && r.at === 'analyst', JSON.stringify(r));
+    // An older save resuming past the recovery counts the scene's lines too.
+    const o = await g.ev(`(() => { campaign = { unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 2024, loadout: defaultLoadout(), elapsed: 0, checkpoint: { step: 1, at: 'analyst', done: ['analyst'], fired: ['corridor', 'breach', 'packet'], loadout: defaultLoadout(), elapsed: 0 } } };
+      saveCampaign(campaign); continueCampaign(); if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); return { step: story.data.steps[story.step].id, pocket: story.heard.has('analyst-pocket') }; })()`);
+    check('staged old save: an untagged checkpoint past the recovery resumes on scuttle with the scene\'s lines heard', o.step === 'scuttle' && o.pocket, JSON.stringify(o));
+    // ---- A missing mark (off the room's floor): the still fallback plays, with the same outcome.
+    const m = await g.ev(`(() => { const marks = STORY.STAGED['analyst-recovery'].marks; const keep = marks.approach; marks.approach = { anchor: 'analyst', dx: -2600 };
+      const open = toAnalyst(); const art = sceneArt.hidden ? null : sceneArt.dataset.frame; let i = 0; while (scene && i++ < 20) advanceScene(); marks.approach = keep;
+      return { open, art, log: stageLog.filter(x => x.fallback).at(-1), out: outcome() }; })()`);
+    check('staged missing mark: a mark outside the room falls back to the still scene (readable art, same lines) and the same outcome', m.open.gs === 'scene' && !m.open.staged && /distant\.webp|orbital-breach/.test(m.art || '') && m.log && /mark approach/.test(m.log.fallback) && m.out.step === 'scuttle' && m.out.saves === 1 && m.out.heardPocket, JSON.stringify(m));
+    check('staged: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Missing actor art: the player atlas blocked → the still fallback.
+    {
+      const b = await page({ films: false, block: ['**/assets/sprites/player*.webp', '**/assets/sprites/player*.png'] });
+      await b.ev(HELPERS); await b.ev(SH);
+      const r2 = await b.ev(`(() => { const open = toAnalyst(); const log = stageLog.filter(x => x.fallback).at(-1); let i = 0; while (scene && i++ < 20) advanceScene(); return { open, log, out: outcome(), atlas: !!atlases.player }; })()`);
+      check('staged missing art: without the Commando atlas the recovery plays as stills, reaching the same outcome', !r2.atlas && r2.open.gs === 'scene' && !r2.open.staged && r2.log && r2.log.fallback === 'actor art' && r2.out.step === 'scuttle' && r2.out.heardPocket && r2.out.saves === 1, JSON.stringify(r2));
+      await b.close();
+    }
+    // ---- Held touch inputs on a phone: a stick held into the scene is dropped, never moves the actor or the player, and needs a fresh press after.
+    {
+      const t0 = await page({ device: 'Pixel 5', viewport: { width: 844, height: 390 }, films: false });
+      await t0.ev(HELPERS); await t0.ev(SH);
+      const t = await touch(t0);
+      await t0.ev(`campaignAt('station'); window.__saves = 0; tp('analyst'); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; 1`);
+      await wait(300);
+      await t.down(1, await t.at('#stick-move', 0.85)); await wait(120);
+      const held = await t0.ev(`[...touchKeys.keys()].join()`);
+      await t0.ev(`pressedKeys.add('e'); updateGame(STEP_MS); 1`);
+      const during = await t0.ev(`({ gs: gameState, keys: touchKeys.size + keyboardKeys.size, x: player.x, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x) })`);
+      await wait(1500);
+      const later = await t0.ev(`({ keys: touchKeys.size, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x), visibleControls: getComputedStyle(document.getElementById('mobile-controls')).display !== 'none' })`);
+      await t0.page.locator('#scene-skip').tap(); await wait(400);
+      const after = await t0.ev(`(() => { const x = player.x; for (let i = 0; i < 30; i++) updateGame(STEP_MS); return { gs: gameState, moved: Math.round(player.x - x), keys: [...touchKeys.keys()].join() }; })()`);
+      await t.up(1);
+      check('staged held touch: a move stick held into the scene is cleared on entry, hidden controls take no input during it, and after Skip the still-held stick does not move the player until pressed again', held === 'ArrowRight' && during.gs === 'scene' && during.keys === 0 && !later.visibleControls && later.keys === 0 && after.gs === 'play' && after.moved === 0, JSON.stringify({ held, during, later, after }));
+      check('staged touch: no console errors', !t0.errors.length, t0.errors.join(' | '));
+      await t0.close();
     }
   },
 

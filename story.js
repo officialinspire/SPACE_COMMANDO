@@ -134,6 +134,10 @@
   // image used when the still is missing. The stills carry the visuals, so
   // captions are dialogue, not description. `essential` lines replay as
   // radio captions after Skip so no instruction or reveal is lost.
+  //
+  // Staged scenes play in the engine instead, over the live room: `staged`
+  // names the room, its marks and the beats (see STAGED below). If the
+  // actor art or a mark is missing, the scene's `frames` play as stills.
   const SCENES = {
     docking: {
       title: 'Docking',
@@ -166,6 +170,60 @@
       ],
       music: 'reveal',
       essential: ['archive-architect', 'archive-operator', 'archive-program']
+    },
+    // The analyst's remains: the Commando walks up, kneels for the drive and
+    // hears her recording, framed in the observation bay itself.
+    'analyst-recovery': {
+      title: 'Observation bay',
+      staged: 'analyst-recovery',
+      // Fallback stills, should the actor art or a mark be unavailable.
+      frames: [
+        { art: 'assets/station/distant.webp', fallback: 'assets/ui/orbital-breach.webp', lines: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-how', 'analyst-standard'] }
+      ],
+      essential: ['analyst-found', 'analyst-log', 'analyst-pocket']
+    }
+  };
+
+  // Staged (in-engine) scenes. A scene names one authored `room`; every mark
+  // is local to it: `{ anchor, dx }` (an anchor's floor spot, shifted) or
+  // `{ room: 'left'|'right', dx }` (in from that wall, on the room's floor).
+  // A mark that falls outside the room or off its floor makes the scene
+  // play its still `frames` instead, so no route or checkpoint can strand
+  // an actor offscreen. Actors are presentation only: drawn with the
+  // player's sprite clips, never seen by enemies, collision or drops.
+  //   reveal { actor, at }             show the actor at a mark ('player': where the player stands, if in the room)
+  //   frame  { on }                    ease the camera onto a mark or actor
+  //   move   { actor, to }             walk to a mark (Next finishes it)
+  //   turn   { actor, face }           face a mark, or 'left' / 'right'
+  //   pose   { actor, pose, hold? }    'idle' or 'crouch', optionally waiting `hold` ms
+  //   say    { line, by? , at? }       a caption; the marker sits over the actor `by` or the mark `at`
+  //   wait   { ms }
+  // The scene ends after its last beat, handing control back with the
+  // player where the actor stands.
+  const STAGED = {
+    'analyst-recovery': {
+      room: 'observation-bay',
+      marks: {
+        entry: { room: 'left', dx: 90 },
+        approach: { anchor: 'analyst', dx: -92 },
+        kneel: { anchor: 'analyst', dx: -30 },
+        remains: { anchor: 'analyst', dx: 0 }
+      },
+      actors: { commando: { sprite: 'player' } },
+      beats: [
+        { do: 'reveal', actor: 'commando', at: 'player', or: 'entry' },
+        { do: 'frame', on: 'kneel' },
+        { do: 'move', actor: 'commando', to: 'approach' },
+        { do: 'say', line: 'analyst-found', by: 'commando' },
+        { do: 'move', actor: 'commando', to: 'kneel' },
+        { do: 'turn', actor: 'commando', face: 'remains' },
+        { do: 'pose', actor: 'commando', pose: 'crouch', hold: 450 },
+        { do: 'say', line: 'analyst-log', at: 'remains' },
+        { do: 'say', line: 'analyst-pocket' },
+        { do: 'pose', actor: 'commando', pose: 'idle', hold: 300 },
+        { do: 'say', line: 'analyst-how', by: 'commando' },
+        { do: 'say', line: 'analyst-standard' }
+      ]
     }
   };
 
@@ -226,8 +284,9 @@
         { id: 'dock-seal', chunk: 3, connector: 'service-gate', until: ['scuttle'], label: 'Service shortcut' }
       ],
       steps: [
+        // The recovery is a staged scene: its beats speak the five lines.
         { id: 'recover', type: 'interact', anchors: ['analyst'], text: 'Find the analyst in the observation bay.',
-          done: { lines: ['analyst-found', 'analyst-log', 'analyst-pocket', 'analyst-how', 'analyst-standard'], duck: true }, checkpoint: true },
+          done: { scene: 'analyst-recovery', duck: true }, checkpoint: true },
         { id: 'scuttle', type: 'interact', anchors: ['scuttle'], text: 'Arm the self-destruct on the upper deck.',
           done: { lines: ['scuttle-arm', 'scuttle-time'], duck: true, urgent: true, sfx: [['station-alarm', 0]] }, checkpoint: true },
         { id: 'escape', type: 'reach', text: 'Reach the emergency shuttle.', timer: 75, meter: 'Self-destruct', spawnRate: 1.35,
@@ -366,5 +425,5 @@
     desert: ['jungle-dark-elf', 'robot']
   };
 
-  root.SpaceStory = { SPEAKERS, LINES, SCENES, STAGES, SFX, DOOR_SFX, FILMS, ENEMIES };
+  root.SpaceStory = { SPEAKERS, LINES, SCENES, STAGED, STAGES, SFX, DOOR_SFX, FILMS, ENEMIES };
 })(typeof window !== 'undefined' ? window : globalThis);

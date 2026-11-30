@@ -1203,3 +1203,14 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .update-status[data-state="available"] { color: var(--amber); }
 .update-status[data-state="current"], .update-status[data-state="updated"] { color: var(--cyan); }
 .update-status[data-state="error"], .update-status[data-state="propagating"] { color: #f0b48a; }
+
+/* ------------------------------------------------ staged (in-engine) scenes
+   The live room shows through: no still, a light letterbox top and bottom,
+   the caption and Next / Skip as for any scene. */
+.story-scene.staged { background: transparent; }
+.story-scene.staged .scene-art { display: none; }
+.story-scene.staged::before { background: linear-gradient(#000c 0, #0000 9%, #0000 82%, #000b 100%); }
+.story-scene.staged::after { inset: 70% 0 0; background: linear-gradient(#04050700, #040507b0 75%); }
+/* The channel word (Radio, Playback, Signal, Voice) on scene captions too. */
+.scene-caption .comms-mode { background: none; display: inline-block; margin-right: .5em; font: 700 .68em/1.5 var(--data); letter-spacing: .12em; text-transform: uppercase; padding: 0 .45em; border-radius: 2px; color: var(--faction); box-shadow: inset 0 0 0 1px var(--faction); vertical-align: .15em; }
+.scene-caption .comms-mode:empty { display: none; }
