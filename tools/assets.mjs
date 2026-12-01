@@ -69,6 +69,10 @@ export function inventory() {
   for (const name of ['player', 'enemies', 'pickups']) add('boot', 'assets/sprites/' + sprites[name].image);
   const icons = json('assets/ui/weapon-icons/manifest.json');
   add('boot', 'assets/ui/weapon-icons/' + icons.image);
+  const awardDir = 'assets/ui/achievements/runtime/';
+  add('boot', awardDir + 'manifest.json');
+  add('boot', awardDir + 'commando.webp');
+  for (const sheet of Object.values(json(awardDir + 'manifest.json').sheets)) add('boot', awardDir + sheet.file);
   add('boot', 'assets/sprites/squad-leader/' + json('assets/sprites/squad-leader/manifest.json').sheet);
   for (const m of index.matchAll(/'(assets\/ui\/[\w-]+\.webp)'/g)) add('boot', m[1]);
   add('boot', /new URL\('([\w-]+\.png)', document\.baseURI\)\);\n  const atlases/.exec(index)?.[1] || 'space-commando-sprite-sheet.png');

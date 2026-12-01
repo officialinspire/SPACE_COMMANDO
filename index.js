@@ -1718,6 +1718,8 @@
             gameState = 'settings';
           } else if (startMenuSelection === 3) {
             openCredits('start');
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Service Record')) {
+            gameState = 'record';
           } else if (startMenuSelection === START_OPTIONS.indexOf('Change Profile')) {
             gameState = 'profiles';
           }
@@ -2405,8 +2407,7 @@
           if (id === 'station' && !campaign.entry && !retry) {
             record.campaignRun = { id: crypto.randomUUID?.() || String(Date.now()), expected: id, low: rank, high: rank };
           }
-          if (record.missionDifficulty?.stage !== id) record.missionDifficulty = { stage: id, low: rank };
-          trackCampaignDifficulty();
+          if (record.missionDifficulty?.stage !== id) record.missionDifficulty = { stage: id, low: checkpoint ? 0 : rank };
         }
         campaign.entry = sessionEntry;
         saveCampaign(campaign);
@@ -10688,13 +10689,14 @@
       parent.append(back);
     }
 
-    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Change Profile'];
+    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Service Record', 'Change Profile'];
 
     function selectProfile(slot) {
       if (!slot || !profiles.slots.includes(slot)) return;
       preparing = null;
       if (awardTimer !== null) flushAwards();
       awardQueue = new Map();
+      lastAwardToast = -Infinity;
       resetRunState();
       playMode = 'campaign';
       ff = null;
@@ -10734,7 +10736,7 @@
         b.addEventListener('click', action);
         return b;
       };
-      let index = Math.max(0, profiles.slots.indexOf(activeProfile));
+      let index = Math.max(0, activeProfile ? profiles.slots.indexOf(activeProfile) : profiles.slots.findIndex(Boolean));
       function edit(slot, remove = false) {
         const dialog = element('dialog', 'profile-dialog');
         const heading = element('h3', '', remove ? `Delete ${slot.name}?` : slot ? 'Rename profile' : 'Create profile');
@@ -10812,6 +10814,163 @@
       slots.children[index].focus({ preventScroll: true });
     }
 
+    const awardPath = 'assets/ui/achievements/runtime/';
+    const awardManifest = awardPath + 'manifest.json';
+    let awardArt;
+    function loadAwardArt() {
+      return awardArt ||= fetch(versioned(awardManifest)).then(async response => {
+        if (!response.ok) return null;
+        const manifest = await response.json();
+        if (manifest.version !== 1) return null;
+        const sheets = {};
+        await Promise.allSettled(Object.entries(manifest.sheets).map(async ([key, { file }]) => {
+          const { image, ready } = loadSpriteImage(versioned(awardPath + file));
+          await ready;
+          sheets[key] = image;
+        }));
+        return { manifest, sheets };
+      }).catch(() => null);
+    }
+
+    function awardSprite(entry, tier, frameKind = 'awards') {
+      const wrap = element('span', 'record-sprite');
+      wrap.setAttribute('aria-hidden', 'true');
+      wrap.classList.toggle('record-medal', entry.type === 'medal');
+      const fallback = frameKind === 'awards' ? entry.type === 'medal' ? '◆' : '▰' : entry.id.startsWith('star') ? '★' : '❧';
+      wrap.append(element('span', 'record-symbol', fallback));
+      if (frameKind === 'awards' && tier) {
+        const devices = element('span', 'record-devices');
+        const shape = entry.type === 'medal' ? 'oak' : 'star';
+        for (const name of awards.tierNames.slice(0, tier)) {
+          const id = `${shape}-${name.toLowerCase()}`;
+          const device = awardSprite({ id }, 0, 'devices');
+          device.dataset.metal = name.toLowerCase();
+          devices.append(device);
+        }
+        wrap.append(devices);
+      }
+      loadAwardArt().then(data => {
+        const frame = data?.manifest[frameKind]?.[entry.id];
+        if (!wrap.isConnected || !frame) return;
+        const [key, x, y, w, h] = frame;
+        const image = data.sheets[key];
+        if (!image || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > image.width || y + h > image.height) return;
+        const canvas = element('canvas', 'record-sprite-image');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(image, x, y, w, h, 0, 0, w, h);
+        wrap.firstElementChild.replaceWith(canvas);
+      });
+      return wrap;
+    }
+
+    function buildServiceRecord(panel) {
+      const record = activeProfile.awards;
+      const totals = awards.metrics(record, campaign, firefightBests);
+      const title = element('p', 'record-summary', `${activeProfile.name} · ${Object.values(record.earned).filter(t => t.length).length}/${awards.catalog.length} awards earned`);
+      const categories = ['All', ...new Set(awards.catalog.map(a => a.category))];
+      const filters = element('div', 'record-filters');
+      filters.setAttribute('role', 'group');
+      filters.setAttribute('aria-label', 'Achievement categories');
+      const grid = element('div', 'record-rack');
+      grid.setAttribute('aria-label', 'Awards');
+      const footer = element('div', 'record-footer');
+      const count = element('span', 'record-page');
+      count.setAttribute('aria-live', 'polite');
+      const portrait = element('img', 'record-portrait');
+      portrait.src = versioned(awardPath + 'commando.webp').href;
+      portrait.alt = 'The Commando';
+      portrait.addEventListener('error', () => { portrait.hidden = true; });
+      const body = element('div', 'record-body');
+      const showButton = (parent, label, action) => {
+        const b = element('button', 'system-button', label);
+        b.type = 'button';
+        b.addEventListener('click', action);
+        parent.append(b);
+        return b;
+      };
+      let category = 'All', page = 0;
+      function inspect(entry) {
+        const detail = element('dialog', 'profile-dialog record-detail');
+        const heading = element('h3', '', entry.title);
+        const earned = record.earned[entry.id] || [];
+        const progress = totals[entry.id] || 0;
+        const next = entry.thresholds[earned.length];
+        detail.setAttribute('aria-label', entry.title);
+        detail.append(heading, awardSprite(entry, earned.length), element('p', 'record-criterion', entry.criterion),
+          element('p', 'record-progress', next === undefined ? 'All three tiers earned' :
+            `${progress.toLocaleString()} / ${next.toLocaleString()} toward ${awards.tierNames[earned.length]}`));
+        const tiers = element('ul', 'record-tiers');
+        entry.thresholds.forEach((n, i) => {
+          const label = i >= earned.length ? 'Locked' : earned[i] ? `Earned ${earned[i]}` : 'Earned';
+          tiers.append(element('li', '', `${awards.tierNames[i]} · ${n.toLocaleString()} · ${label}`));
+        });
+        detail.append(tiers);
+        showButton(detail, 'Close', () => detail.close());
+        detail.addEventListener('close', () => detail.remove(), { once: true });
+        panel.append(detail);
+        detail.showModal();
+        detail.querySelector('button').focus();
+        uiCue('confirm');
+      }
+      function render() {
+        const entries = category === 'All' ? awards.catalog : awards.catalog.filter(a => a.category === category);
+        const pageSize = 4;
+        const pages = Math.ceil(entries.length / pageSize);
+        page = clamp(page, 0, pages - 1);
+        for (const chip of filters.children) chip.setAttribute('aria-pressed', String(chip.textContent === category));
+        grid.replaceChildren();
+        for (const entry of entries.slice(page * pageSize, (page + 1) * pageSize)) {
+          const tier = record.earned[entry.id]?.length || 0;
+          const card = showButton(grid, '', () => inspect(entry));
+          card.classList.add('record-award');
+          card.dataset.tier = String(tier);
+          card.setAttribute('aria-label', `${entry.title}. ${awards.tierNames[tier - 1] || 'Locked'}`);
+          card.append(awardSprite(entry, tier), element('span', 'record-award-name', entry.title),
+            element('small', 'record-award-state', awards.tierNames[tier - 1] || 'Locked'));
+        }
+        count.textContent = `${page + 1} / ${pages}`;
+        previous.setAttribute('aria-disabled', String(page === 0));
+        next.setAttribute('aria-disabled', String(page === pages - 1));
+      }
+      for (const name of categories) showButton(filters, name, () => {
+        category = name; page = 0; uiCue('tick'); render();
+      });
+      showButton(footer, 'Back', () => { gameState = 'start'; syncMenu(); });
+      const previous = showButton(footer, '‹ Previous', () => { if (page > 0) { page--; uiCue('tick'); render(); } });
+      footer.append(count);
+      const next = showButton(footer, 'Next ›', () => { if (next.getAttribute('aria-disabled') !== 'true') { page++; uiCue('tick'); render(); } });
+      body.append(portrait, grid);
+      panel.append(title, filters, body, footer);
+      render();
+      filters.firstElementChild.focus({ preventScroll: true });
+    }
+
+    let awardToast = null;
+    let lastAwardToast = -Infinity;
+    function syncAwardToast(now) {
+      const safe = document.body.dataset.boot === 'ready' && (gameState === 'gameover' ||
+        (gameState === 'play' && playMode === 'firefight' && ff?.phase === 'intermission'));
+      if (awardToast && (!safe || now - lastAwardToast > 3500)) {
+        awardToast.remove();
+        awardToast = null;
+      }
+      if (!safe || awardToast || !awardQueue.size || now - lastAwardToast < 3800) return;
+      const [id, tier] = awardQueue.entries().next().value;
+      awardQueue.delete(id);
+      lastAwardToast = now;
+      awardToast = element('div', 'record-toast');
+      const label = element('span', '', `Award earned · ${awards.byId[id].title} · ${awards.tierNames[tier - 1]}`);
+      label.setAttribute('role', 'status');
+      const dismiss = element('button', 'system-button', '×');
+      dismiss.type = 'button';
+      dismiss.setAttribute('aria-label', 'Dismiss award notification');
+      dismiss.addEventListener('click', () => { awardToast?.remove(); awardToast = null; });
+      awardToast.append(label, dismiss);
+      document.body.append(awardToast);
+      uiCue('confirm');
+    }
+
     function buildMenu(mode) {
       menuRows = [];
       menuView = null;
@@ -10836,6 +10995,13 @@
         panel.append(heading);
         menuLayer.append(panel);
         buildProfiles(panel);
+        return;
+      }
+      if (mode === 'record' && activeProfile) {
+        panel.classList.add('record-panel');
+        panel.append(heading);
+        menuLayer.append(panel);
+        buildServiceRecord(panel);
         return;
       }
       menuLayer.append(panel);
@@ -11001,7 +11167,10 @@
         const report = [...panel.querySelectorAll('.gameover-story, .gameover-summary, .gameover-card')];
         if (report.length) setupViews(panel, { tabs: [{ label: 'Report', items: report }], label: 'Report', pagerBefore: options });
       }
-      if (mode === 'start') panel.append(element('p', 'profile-active', activeProfile?.name || ''));
+      if (mode === 'start') {
+        panel.append(element('p', 'profile-active', activeProfile?.name || ''));
+        if (storageNotice) panel.append(element('p', 'profile-notice', storageNotice));
+      }
       if (mode === 'start' && !isMobile) {
         panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
@@ -11108,6 +11277,7 @@
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);
       syncArenaBed();
+      syncAwardToast(now);
       drawGame();
       requestAnimationFrame(loop);
     }

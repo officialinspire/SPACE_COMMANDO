@@ -374,6 +374,8 @@ window.__bot = (opts) => {
     if (phone || portrait || short) await page.tap('#launch-game'); else await page.click('#launch-game');
     await page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
     await page.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready' && window.__ev('artReady'));
+    await page.getByRole('button', { name: 'Create profile', exact: true }).click();
+    await page.getByRole('button', { name: 'Save profile', exact: true }).click();
     const ev = s => page.evaluate(x => window.__ev(x), s);
     await ev(`SETTINGS.difficulty = '${difficulty}'; 1`);
     if (soundOff) await ev(`SETTINGS.sfxLevel = 0; SETTINGS.sfx = false; applySfxLevel(); stopEffects(); SETTINGS.musicLevel = 0; SETTINGS.audio = false; 1`);

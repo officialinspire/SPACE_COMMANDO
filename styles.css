@@ -1368,3 +1368,59 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 @media (orientation: landscape) and (max-height: 440px) {
   .profile-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Service Record. The portrait and award rack share one viewport. */
+.record-panel { width: min(100%, 820px); background: linear-gradient(120deg, #14212e, #0b141e 65%); }
+.record-summary { margin: 0 0 9px; color: #d7b37c; font-weight: 700; overflow-wrap: anywhere; }
+.record-filters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+.record-filters .system-button { min-width: 0; min-height: 44px; padding: 3px 1px; }
+.record-filters [aria-pressed="true"] { border-color: #e1af64; color: #ffdc9e; background: #223744; }
+.record-body { display: grid; grid-template-columns: minmax(85px, 0.75fr) minmax(0, 2fr); gap: 12px; margin: 8px 0; }
+.record-portrait { display: block; width: 100%; height: 184px; object-fit: cover; object-position: center 27%; border: 1px solid #425b6e; border-radius: 4px; }
+.record-rack { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.record-award { min-width: 0; min-height: 78px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1px; padding: 3px; text-align: center; background: linear-gradient(0deg, #131f2a, #1e3440); }
+.record-award[data-tier="0"] .record-sprite { filter: grayscale(0.8); opacity: 0.64; }
+.record-award-name { font-size: .84rem; line-height: 1.05; overflow-wrap: anywhere; }
+.record-award-state { color: #aed8dc; font-size: .71rem; line-height: 1; }
+.record-award[data-tier="0"] .record-award-state { color: #b6c7d5; }
+.record-sprite { width: 67px; height: 49px; display: inline-grid; place-items: center; position: relative; }
+.record-sprite-image { display: block; max-width: 100%; max-height: 100%; height: auto; width: auto; object-fit: contain; }
+.record-symbol { font-size: 1.6rem; color: #c2b693; }
+.record-devices { position: absolute; display: flex; flex-shrink: 0; justify-content: center; gap: 1px; bottom: -3px; left: 0; right: 0; }
+.record-medal > .record-devices { bottom: auto; top: 2px; }
+.record-devices .record-sprite { width: 12px; height: 12px; }
+.record-devices .record-symbol { font-size: 11px; line-height: 12px; }
+[data-metal="bronze"] .record-symbol { color: #d18a5d; }
+[data-metal="silver"] .record-symbol { color: #f2f4fb; }
+[data-metal="gold"] .record-symbol { color: #f6cf60; }
+.record-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto minmax(0, 1fr); align-items: center; gap: 6px; }
+.record-footer .system-button { min-height: 44px; padding-inline: 4px; }
+.record-page { padding-inline: 4px; color: #c6d5e0; white-space: nowrap; }
+.record-detail > .record-sprite { width: 150px; height: 76px; }
+.record-detail p { margin: 6px 0; }
+.record-tiers { margin: 5px 0 10px; padding-left: 1.15rem; }
+.record-detail .system-button { min-height: 44px; }
+.record-toast { position: fixed; z-index: 120; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); max-width: min(440px, calc(100% - 16px)); display: flex; align-items: center; gap: 8px; padding: 5px 8px; background: #142432; color: #fff2c8; border: 1px solid #ba9256; font-weight: 700; }
+.record-toast button { min-width: 44px; min-height: 44px; }
+@media (max-width: 560px) {
+  .record-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .record-body { grid-template-columns: minmax(63px, 0.65fr) minmax(0, 2fr); gap: 5px; }
+}
+@media (orientation: landscape) and (max-height: 440px) {
+  .record-panel h2 { margin: 0 0 4px; }
+  .record-summary, .record-body { margin: 5px 0; }
+  .record-filters { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .record-portrait { height: 112px; }
+  .record-rack { grid-template-columns: repeat(4, minmax(0, 1fr)); align-content: center; }
+  .record-award { min-height: 91px; }
+  .record-award .record-sprite:not(.record-devices .record-sprite) { width: min(57px, 100%); height: 40px; }
+  .record-detail { padding-block: 6px; }
+  .record-detail > .record-sprite { height: 54px; }
+  .record-tiers { margin-block: 2px 4px; }
+}
+
+@media (orientation: landscape) and (max-height: 460px) {
+  .title-art .menu-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .title-art .menu-options .menu-row { margin: 0; min-height: 44px; }
+  .title-art .menu-hint { display: none; }
+}

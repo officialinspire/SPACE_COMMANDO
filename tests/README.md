@@ -71,6 +71,16 @@ The browser suite changes nothing on disk. It adds one test hook to the copy of 
 
 - `playthrough.mjs` plays every branch of the stage's mission unless `--route=` names one (a `branches` id in missions.js). Each run takes 2–6 minutes. `--profile=first-clear` gives the handicapped bot (see the file header), `--portrait` or `--phone` emulate a Pixel 5 in portrait or landscape, and `--save=old` resumes a pre-authored checkpoint. A run fails if it doesn't clear, logs a script error, meets an enemy off the stage's registry entry, or meets a spawn outside an authored encounter. Add `--debug` for the bot's room trail and the final encounter state.
 
+## Local profiles and Service Record
+
+Run `node tests/service-record.mjs` for the 50-award catalog, all 150 tier
+boundaries, the 56 artwork mappings, and profile-store protections.
+
+Run `node tests/smoke.mjs --only=serviceRecord,saves,checkpoint,pwa,pwaupdate` for
+the profile picker, migration, award UI, profile isolation, and offline/update
+coverage. The profile picker appears after the intro. Existing saves import
+into the first slot, which must be selected before play.
+
 ## Custom FIREFIGHT playtest
 
 Open [SPACE COMMANDO](https://officialinspire.github.io/SPACE_COMMANDO/) or run

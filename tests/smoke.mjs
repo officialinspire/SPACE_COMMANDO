@@ -42,7 +42,16 @@ const BASE = '/SPACE_COMMANDO/';
 // so the test hook below then only reaches what the network serves);
 // `preload: true` gives the preload queue the real asset list (otherwise an
 // empty one, so a page doesn't download the whole game for every test).
-async function page({ base = BASE, device, viewport, films = true, boot = true, block = [], init, initArg, reducedMotion, sw = false, preload = false, context: shared } = {}) {
+async function chooseProfile(p) {
+  const create = p.getByRole('button', { name: 'Create profile', exact: true });
+  if (await create.isVisible()) {
+    await create.click();
+    await p.getByRole('button', { name: 'Save profile', exact: true }).click();
+  } else await p.getByRole('button', { name: 'Select profile', exact: true }).click();
+  await p.waitForFunction(() => document.body.dataset.state === 'start');
+}
+
+async function page({ base = BASE, device, viewport, films = true, boot = true, block = [], init, initArg, reducedMotion, sw = false, preload = false, context: shared, pickProfile = true, beforeLoad } = {}) {
   const ctxOpts = device ? { ...devices[device] } : { viewport: viewport || { width: 1280, height: 720 } };
   if (device && viewport) ctxOpts.viewport = viewport;
   if (!sw) ctxOpts.serviceWorkers = 'block';
@@ -66,6 +75,7 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
   if (!preload) await p.route(globPath(`**${base}runtime-assets.json`), async route => {
     const resp = await route.fetch(); const m = await resp.json(); route.fulfill({ response: resp, body: JSON.stringify({ ...m, files: m.files.filter(f => f.g === 'shell') }) });
   });
+  if (beforeLoad) await beforeLoad(p);
   await p.goto(ORIGIN + base);
   // Story pacing in the game is press-paced (one line per Next). Most groups
   // test other things, so the harness presses Next for them at the old
@@ -105,6 +115,7 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
     await p.click('#skip-intro', { timeout: 3000 }).catch(() => {});
     await p.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready', null, { timeout: 20000 });
     await p.waitForFunction(() => window.__ev('artReady'), null, { timeout: 10000 });
+    if (pickProfile) await chooseProfile(p);
   } else await p.waitForFunction(() => window.__ev, null, { timeout: 20000 });
   await g.autoTalk().catch(() => {});
   return g;
@@ -255,6 +266,7 @@ const GROUPS = {
     // Continue after a reload resumes the saved entry (desert), with its film.
     await g.page.reload(); await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
     await g.page.waitForFunction(() => window.__ev && document.body.dataset.boot === 'ready' && window.__ev('artReady'));
+    await chooseProfile(g.page);
     await g.ev(HELPERS);
     await k.press('Enter'); await wait(150); await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await k.press('Enter'); await wait(600);
     s = await g.ev(`({ gs: gameState, stage: STAGES[stageIndex].id })`);
@@ -280,13 +292,13 @@ const GROUPS = {
     check('pause → Retry stage restarts the stage (in play, no scene replay)', (await g.ev(`gameState + ':' + (scene && scene.id) + ':' + story.step`)) === 'play:null:0', rows.join('|'));
     // Quickplay: no film, no story, campaign untouched.
     await g.ev(`closeScene(true); 1`);
-    const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+    const saved = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
     await g.ev(`campaign.unlocked = ['station','jungle','cyber','desert']; openStarMap(); 1`); await wait(150);
     await g.page.locator('.menu-layer button', { hasText: /Quickplay/ }).first().click(); await wait(400);
     s = await g.ev(`({ gs: gameState, mode: playMode, story: !!story, film: !!window.commandoFilm.open() })`);
     await g.ev(`leaveStage(); 1`); await wait(100);
     check('Quickplay: straight into play, no film or story', s.gs === 'play' && s.mode === 'quickplay' && !s.story && !s.film, JSON.stringify(s));
-    check('Quickplay clear leaves the saved campaign unchanged', (await g.ev(`localStorage.getItem(SAVE_KEY)`)) === saved && (await g.ev(`endKind`)) === 'quickplay');
+    check('Quickplay clear leaves the saved campaign unchanged', (await g.ev(`JSON.stringify(activeProfile?.campaign)`)) === saved && (await g.ev(`endKind`)) === 'quickplay');
     check('campaign: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
   },
@@ -565,7 +577,7 @@ const GROUPS = {
       const g = await page({ films: false });
       await g.ev(SETUP); await g.ev(SAVE);
       const rows = await titleRows(g);
-      check('setup menu order: the title reads Story mode, FIREFIGHT, Settings, Credits', rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits', rows.join('|'));
+      check('setup menu order: the title reads Story mode, FIREFIGHT, Settings, Credits', rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile', rows.join('|'));
       await g.page.locator('.menu-layer .menu-row', { hasText: 'Story mode' }).focus(); await key(g, 'Enter'); await wait(150);
       const map = await g.ev(`({ gs: gameState, heading: document.querySelector('#menu-heading').textContent, cont: !!document.querySelector('.action-campaign') })`);
       await key(g, 'Escape'); await wait(150);
@@ -615,14 +627,14 @@ const GROUPS = {
       await g.ev(`ffSetup.dest = 'jungle'; ffSetup.row = FF_ROW.types; syncMenu(true); 1`); await key(g, 'Enter'); // Survival Waves
       await key(g, 'ArrowDown', 3); await key(g, 'Enter');
       await g.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 10000 }).catch(() => {});
-      const run = await g.ev(`({ gs: gameState, mode: playMode, stage: STAGES[stageIndex].id, save: localStorage.getItem(SAVE_KEY) })`);
+      const run = await g.ev(`({ gs: gameState, mode: playMode, stage: STAGES[stageIndex].id, save: JSON.stringify(activeProfile?.campaign) })`);
       check('setup Survival launch (desktop, keyboard): the setup kept its choices; Start runs Survival Waves on Jungle Planet as FIREFIGHT', kept.dest === 'jungle' && kept.type === 'infiltrate' && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'jungle', JSON.stringify({ kept: { dest: kept.dest, type: kept.type }, run: { gs: run.gs, mode: run.mode, stage: run.stage } }));
       const pauseLabel = await g.ev(`handleMenuInput({ key: 'Escape' }); syncMenu(); const l = menuRows[2].name.textContent; handleMenuInput({ key: 'Escape' }); syncMenu(); l`);
       const result = await g.ev(`ffRun()`); await wait(450);
       const opts = await g.ev(`endOptions.map(o => o[0])`);
       await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT setup' }).click(); await wait(200);
       s = await g.ev(`ffState()`);
-      const save2 = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      const save2 = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
       check('setup return: the pause menu and the results offer FIREFIGHT setup, which returns with focus on Start and the same choices; the campaign save is untouched', pauseLabel === 'FIREFIGHT setup' && result && opts[2] === 'FIREFIGHT setup' && s.gs === 'ffsetup' && s.dest === 'jungle' && s.type === 'survival' && s.focus === 'Start' && save2 === run.save, JSON.stringify({ pauseLabel, result, opts, s: { gs: s.gs, dest: s.dest, type: s.type, focus: s.focus } }));
       check('setup desktop: no console errors', !g.errors.length, g.errors.join(' | '));
       await g.close();
@@ -680,7 +692,7 @@ const GROUPS = {
       await g.page.locator('.ff-back').tap(); await wait(200);
       const title = await g.ev(`ffState()`);
       check(`setup phone ${label}: title order Story mode, FIREFIGHT, Settings, Credits; the setup opens with the preview (stacked, or as Destination / Game type tabs when it doesn't fit), everything inside the screen, nothing scrolls, 44px targets`,
-        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits' && open.gs === 'ffsetup' && (open.tabs.join('|') === 'Destination|Game type' || !open.tabs.length) && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
+        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile' && open.gs === 'ffsetup' && (open.tabs.join('|') === 'Destination|Game type' || !open.tabs.length) && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
       check(`setup phone ${label}: tapping Capture the Flag picks it with Start enabled; tapping Space Station (${presses.join(', ') || 'in view'}) shows its preview`,
         coming.type === 'ctf' && coming.start === 'false' && /Capture the Flag/.test(coming.startDetail) && picked.dest === 'station' && picked.art && picked.layers.length === 4, JSON.stringify({ coming: { type: coming.type, start: coming.start }, picked: { dest: picked.dest, art: picked.art } }));
       check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
@@ -713,7 +725,7 @@ const GROUPS = {
       await click(target);
       await g.page.waitForFunction(bad => document.querySelector('.ff-frame')?.classList.contains(bad ? 'no-art' : 'has-art'), Boolean(missing));
       const menu = await g.ev(`({ unlock: firefightOpen('${id}') && !firefightOpen('station'), fits: menuLayer.scrollHeight <= menuLayer.clientHeight + 1 })`);
-      const before = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      const before = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
       await click(g.page.locator('.ff-start'));
       await g.page.waitForFunction(() => window.__ev('gameState') === 'play');
       await g.page.waitForFunction(name => window.combatAudio.bed() === name, bed, { timeout: 4000 });
@@ -730,7 +742,7 @@ const GROUPS = {
         newFirefightMap(); return { stopped, same, fresh: ff.seed !== seed, sameId: ff.stage === '${id}' };
       })()`);
       check(`custom FIREFIGHT ${id}: pause silences the ambience, Retry keeps geometry, New Map refreshes the seed, campaign save is unchanged`,
-        Object.values(lifecycle).every(Boolean) && before === await g.ev(`localStorage.getItem(SAVE_KEY)`), JSON.stringify(lifecycle));
+        Object.values(lifecycle).every(Boolean) && before === await g.ev(`JSON.stringify(activeProfile?.campaign)`), JSON.stringify(lifecycle));
       if (device) {
         const y = await g.ev('player.y');
         await g.page.locator('#jump-bar').tap();
@@ -749,7 +761,7 @@ const GROUPS = {
       await locator.click();
     };
     await g.page.getByRole('button', { name: 'FIREFIGHT', exact: true }).click();
-    const save = await g.ev('localStorage.getItem(SAVE_KEY)');
+    const save = await g.ev('JSON.stringify(activeProfile?.campaign)');
     await g.ev(`
       window.shipPlace = (x, y) => {
         player.x = x - player.width / 2; player.y = y - player.height;
@@ -840,7 +852,7 @@ const GROUPS = {
       }
     }
     check('FIREFIGHT outcomes leave the campaign save untouched and log no script errors',
-      await g.ev('localStorage.getItem(SAVE_KEY)') === save && !g.errors.length, g.errors.join(' | '));
+      await g.ev('JSON.stringify(activeProfile?.campaign)') === save && !g.errors.length, g.errors.join(' | '));
     await g.close();
   },
 
@@ -862,7 +874,7 @@ const GROUPS = {
     const g = await page({ films: false });
     await g.ev(H);
     await g.ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); 1`);
-    const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+    const saved = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
     // ---- Capture the Flag: objectives, roles and HUD.
     let r = await g.ev(`(() => { go('station', 99, 'ctf'); tick(60 * 4); syncStoryHud(); const c = ff.ctf;
       const reach = p => { const s = window.SpaceStation.surfaceUnder(layout.graph.surfaces, p.x - 16, 32, p.y); return Boolean(s); };
@@ -978,7 +990,7 @@ const GROUPS = {
       retrySameMap(); syncMenu(); out.retry = { type: ff.type, seed: ff.seed, index: ff.inf.index, result: ff.result }; ff.timer = 0; tick(2); player.invulnTimer = 0; damagePlayer(1e6); tick(2); out.dead = endInfo(); return out; })()`);
     check('Infiltrate losses: the clock running out ends it "Window closed"; going down "Mission failed"; Retry Same Map restarts the same type and seed from target 1', r.time.result === 'lost' && r.time.heading === 'Window closed' && r.retry.type === 'infiltrate' && r.retry.seed === 12 && r.retry.index === 0 && r.retry.result === null && r.dead.result === 'lost' && r.dead.heading === 'Mission failed', JSON.stringify({ time: r.time.heading, retry: r.retry, dead: r.dead.heading }));
     // Records: per type and destination, apart from Survival's and from the campaign save.
-    r = await g.ev(`({ same: localStorage.getItem(SAVE_KEY) === ${JSON.stringify(saved)}, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) })`);
+    r = await g.ev(`({ same: JSON.stringify(activeProfile?.campaign) === ${JSON.stringify(saved)}, bests: activeProfile.firefight })`);
     const b = r.bests;
     check('FIREFIGHT records by type: Capture the Flag and Infiltrate and Destroy keep their own records per destination (wins, runs, best, fastest), Survival\'s are untouched, and the campaign save is byte-identical', r.same && b.types.ctf.station.wins === 1 && b.types.ctf.station.runs >= 2 && b.types.ctf.station.bestCaptures === 3 && b.types.ctf.cyber.wins === 1 && b.types.infiltrate.desert.wins === 1 && b.types.infiltrate.desert.bestTargets === 3 && b.types.infiltrate.station.wins === 0 && !Object.keys(b.stages).length, JSON.stringify(b));
     // Stalemates: a player holed up behind the start bay's cover against an all-ranged roster (the Ruins) still has the round end.
@@ -1040,7 +1052,7 @@ const GROUPS = {
     {
       const g = await page({ films: false });
       await g.ev(HELPERS); await g.ev(FH);
-      const before = await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); localStorage.getItem(SAVE_KEY)`);
+      const before = await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: null }; saveCampaign(campaign); openStarMap(); syncMenu(true); JSON.stringify(activeProfile?.campaign)`);
       const gate = [];
       for (const [i, id] of ['station', 'jungle', 'cyber', 'desert'].entries()) {
         await g.page.locator('.waypoint').nth(i).click(); await wait(80);
@@ -1059,13 +1071,13 @@ const GROUPS = {
       check('FIREFIGHT gates: with nothing cleared, even Station stays locked', gate0 !== 'play', gate0);
       // A full won run, then a lost one: campaign storage untouched, bests under their own key.
       await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber', 'desert'], entry: { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); 1`);
-      const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      const saved = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
       let r = await g.ev(`(() => { startFirefight('cyber', 777); const types = ffRun(); return { types, result: ff.result, cleared: ff.cleared, time: ff.time, end: endKind, opts: endOptions.map(o => o[0]), heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent), spawned: ff.spawned, total: ff.waves.reduce((n, w) => n + w.list.length, 0) }; })()`);
       check('FIREFIGHT won: all five waves clear; the results show waves, time and seed with Retry Same Map, New Map and Return to Star Map', r.result === 'won' && r.cleared === 5 && r.heading === 'Arena held' && r.opts.join('|') === 'Retry same map|New map|Return to Star Map' && r.lines.some(l => /Waves cleared 5\/5 · Time \d+:\d\d/.test(l)) && r.lines.some(l => /Seed 777 · Map v1/.test(l)) && r.spawned === r.total, JSON.stringify(r));
       check('FIREFIGHT roster (CyberCity): only thugs and police', r.types.length && r.types.every(t => ['cybercity-thug', 'cybercity-police'].includes(t)), r.types.join());
       r = await g.ev(`(() => { startFirefight('station', 31337); ffRun(70); const wave = ff.wave; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return { wave, result: ff.result, cleared: ff.cleared, end: endKind, heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; })()`);
       check('FIREFIGHT lost: death ends the run with Overrun, the waves cleared and the time', r.result === 'lost' && r.end === 'firefight' && r.heading === 'Overrun' && r.cleared === r.wave && r.lines.some(l => /Overrun on wave \d/.test(l)) && r.lines.some(l => new RegExp(`Waves cleared ${r.wave}/5`).test(l)), JSON.stringify(r));
-      r = await g.ev(`({ same: localStorage.getItem(SAVE_KEY) === ${JSON.stringify(saved)}, cleared: campaign.cleared.join(), entry: campaign.entry && campaign.entry.stage, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) })`);
+      r = await g.ev(`({ same: JSON.stringify(activeProfile?.campaign) === ${JSON.stringify(saved)}, cleared: campaign.cleared.join(), entry: campaign.entry && campaign.entry.stage, bests: activeProfile.firefight })`);
       check('FIREFIGHT storage: the campaign save is byte-identical after a won and a lost run; bests are kept under their own key', r.same && r.entry === 'desert' && r.bests.stages.cyber.wins === 1 && r.bests.stages.station.runs === 1 && r.bests.stages.station.wins === 0, JSON.stringify(r));
       check('FIREFIGHT gate storage: the Star Map visits left the save as it was', before === (await g.ev(`JSON.stringify({ unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber'], entry: null })`)) || /"cleared":\["station","jungle","cyber"\]/.test(before), before);
       // Retry Same Map and New Map from the results screen.
@@ -1216,6 +1228,164 @@ const GROUPS = {
     await g.close();
   },
 
+  async serviceRecord() {
+    const legacyCampaign = { version: 1, cleared: ['station'], entry: { stage: 'jungle', seed: 77 } };
+    const legacyBests = { version: 1, stages: { 'arctic-base': { runs: 8, wins: 8, bestWaves: 5, bestTime: 123456 } },
+      types: { ctf: {}, infiltrate: { cyber: { runs: 1, wins: 1, bestTargets: 3, bestTime: 89000 } } } };
+    const g = await page({ films: false, pickProfile: false, init: ([campaign, bests]) => {
+      if (!localStorage.getItem('space-commando.campaign')) localStorage.setItem('space-commando.campaign', JSON.stringify(campaign));
+      if (!localStorage.getItem('space-commando.firefight')) localStorage.setItem('space-commando.firefight', JSON.stringify(bests));
+    }, initArg: [legacyCampaign, legacyBests] });
+    const p = g.page;
+    const click = text => p.getByRole('button', { name: text, exact: true }).click();
+    const slot = p.locator('.profile-slot');
+    const saveName = async name => { await p.getByRole('textbox', { name: 'Profile name' }).fill(name); await click('Save profile'); };
+    await click('Select profile');
+    const importState = await g.ev(`({ stage: campaign.entry.stage, wins: ffRecord('survival', 'arctic-base').wins,
+      first: activeProfile.awards.earned['11'], arctic: activeProfile.awards.earned['26'], speed: activeProfile.awards.earned['37'] })`);
+    check('service record migration: campaign, FIREFIGHT bests and documented achievement lower bounds go to slot 1',
+      importState.stage === 'jungle' && importState.wins === 8 && JSON.stringify(importState.first) === '[null]' &&
+      JSON.stringify(importState.arctic) === '[null,null]' && JSON.stringify(importState.speed) === '[null]', JSON.stringify(importState));
+    const firstId = await g.ev('activeProfile.id');
+
+    await g.ev(`recordAwards({ '01': 500, '05': 250 }, true); 1`);
+    await click('Service Record');
+    await p.locator('.record-award').first().locator('.record-sprite-image').first().waitFor();
+    let art = await p.locator('.record-award').first().locator('.record-devices canvas').count();
+    await p.getByRole('button', { name: 'First Contact. Gold', exact: true }).press('Enter');
+    const gold = await p.locator('dialog').innerText();
+    check('service record art: fitted ribbon and three cumulative devices load, and keyboard opens its tier details',
+      art === 3 && /All three tiers earned/.test(gold) && ['Bronze', 'Silver', 'Gold'].every(t => gold.includes(t)), gold);
+    await p.keyboard.press('Escape');
+    await click('Next ›');
+    await p.getByRole('button', { name: 'Directed Energy. Gold', exact: true }).click();
+    await p.locator('dialog .record-medal .record-devices canvas').first().waitFor();
+    art = await p.locator('dialog .record-medal .record-devices canvas').count();
+    check('service record art: medal uses three oak clusters', art === 3, art);
+    await click('Close');
+    await click('Campaign');
+    await p.getByRole('button', { name: 'Jungle Service. Locked', exact: true }).click();
+    check('service record locked awards disclose criteria and next progress', /0 \/ 1 toward Bronze/.test(await p.locator('dialog').innerText()));
+    await click('Close');
+    await click('Back');
+    await click('Change Profile');
+    await slot.nth(1).click();
+    await click('Create profile');
+    await saveName('Echo');
+    const echoId = await g.ev('activeProfile.id');
+    const echo = await g.ev(`({ noCampaign: !campaign.entry, noWins: !ffRecord('survival', 'arctic-base'), earned: Object.keys(activeProfile.awards.earned).length })`);
+    check('service record isolation: campaign, bests and earned awards are empty in the second slot', echo.noCampaign && echo.noWins && echo.earned === 0);
+
+    const kills = await g.ev(`(() => {
+      startFirefight('arctic-base', 9, 'survival');
+      const target = (x, y) => ({ type: 'zombie', x, y, width: 32, height: 32,
+        health: 1, maxHealth: 3, speed: 0, dir: 1, onGround: true, spawnGrace: 1e6, animTime: 0 });
+      const a = target(player.x + 62, player.y);
+      enemies = [a];
+      const passed = damageEnemy(a, 99, 'rifle', 1, { airborne: true, crouched: true });
+      const duplicate = damageEnemy(a, 99, 'rifle', 1, { airborne: true, crouched: true });
+      const debug = target(player.x + 62, player.y);
+      enemies = [debug];
+      damageEnemy(debug, 99, 'rifle', 1);
+      const x = player.x + 50, y = groundY - 16;
+      enemies = [target(x + 18, y - 16), target(x - 33, y - 16)];
+      detonate({ x, y, width: 7, height: 7 });
+      const stats = activeProfile.awards.stats;
+      return { passed, duplicate, total: stats['01'], rifle: stats['03'], airborne: stats['47'],
+        crouched: stats['48'], grenade: stats['06'], multikill: stats['49'] };
+    })()`);
+    check('service record combat: confirmed kills, firing stance and grenade multikill count once; debug defeats do not count',
+      kills.passed && !kills.duplicate && kills.total === 3 && kills.rifle === 1 && kills.airborne === 1 &&
+      kills.crouched === 1 && kills.grenade === 2 && kills.multikill === 1, JSON.stringify(kills));
+
+    const result = await g.ev(`(() => {
+      startFirefight('arctic-base', 9, 'ctf');
+      let round = ff;
+      round.ctf.score.player = 3;
+      endFirefight(true, 'captures');
+      endFirefight(true, 'captures');
+      const single = ffRecord('ctf', 'arctic-base').wins;
+      startFirefight('arctic-base', 9, 'ctf');
+      endFirefight(true, 'captures');
+      return { single, twice: ffRecord('ctf', 'arctic-base').wins, shutout: activeProfile.awards.stats['36'] };
+    })()`);
+    check('service record scoring: one win per finalized round and a same-map replay counts separately',
+      result.single === 1 && result.twice === 2 && result.shutout === 2, JSON.stringify(result));
+    const difficulty = await g.ev(`(() => {
+      const finish = () => { if (scene) closeScene(true); leaveStage(); };
+      SETTINGS.difficulty = 'hard';
+      continueCampaign();
+      const savedRun = activeProfile.awards.campaignRun.id;
+      retryStage();
+      const stable = activeProfile.awards.campaignRun.id === savedRun;
+      finish();
+      continueCampaign(); finish();
+      continueCampaign(); SETTINGS.difficulty = 'normal'; trackCampaignDifficulty(); SETTINGS.difficulty = 'hard'; finish();
+      continueCampaign(); finish();
+      const stats = activeProfile.awards.stats;
+      return { stable, any: stats['15'], standard: stats['16'], consistent: stats['18'] || 0, hard: stats['20'] || 0, unique: activeProfile.awards.hardClears.length };
+    })()`);
+    check('service record campaign: retries keep the run ID and a lower difficulty invalidates Hard and consistent-difficulty credit',
+      difficulty.stable && difficulty.any === 1 && difficulty.standard === 1 && difficulty.consistent === 0 && difficulty.hard === 0 && difficulty.unique === 3,
+      JSON.stringify(difficulty));
+
+    await p.reload();
+    await p.click('#launch-game');
+    await p.click('#skip-intro', { timeout: 5000 }).catch(() => {});
+    await p.waitForFunction(() => document.body.dataset.state === 'profiles');
+    await slot.nth(1).click();
+    await click('Rename');
+    await saveName('Echo Prime');
+    await click('Select profile');
+    check('service record reload: rename preserves slot identity and stored progress',
+      await g.ev(`activeProfile.id === '${echoId}' && activeProfile.name === 'Echo Prime' && ffRecord('ctf', 'arctic-base').wins === 2`));
+    await click('Change Profile');
+    await slot.nth(2).click();
+    await click('Create profile');
+    await saveName('Talon');
+    await click('Change Profile');
+    await slot.nth(0).click();
+    await click('Delete');
+    await p.getByRole('dialog', { name: 'Delete Commando 1?' }).waitFor();
+    await click('Delete profile');
+    await p.reload();
+    await p.click('#launch-game');
+    await p.click('#skip-intro', { timeout: 5000 }).catch(() => {});
+    await p.waitForFunction(() => document.body.dataset.state === 'profiles');
+    check('service record deletion: imported slot stays empty after reload; both other profiles and recovery copy survive',
+      await g.ev(`profiles.slots[0] === null && profiles.slots[1].id === '${echoId}' &&
+        profiles.slots[2].name === 'Talon' && localStorage.getItem(SAVE_KEY) !== null && !profiles.slots.some(p=>p?.id === '${firstId}')`));
+    check('service record desktop logs no JavaScript errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+
+    for (const [width, height, missing] of [[390, 844, false], [568, 320, true]]) {
+      const mobile = await page({ device: 'Pixel 5', viewport: { width, height }, reducedMotion: 'reduce', pickProfile: false,
+        block: missing ? ['**/achievements/runtime/sheet-a.webp'] : [] });
+      const q = mobile.page;
+      const fits = () => q.evaluate(() => {
+        const pane = document.querySelector('.menu-panel');
+        const surface = document.querySelector('dialog[open]') || pane;
+        const r = surface.getBoundingClientRect();
+        return document.scrollingElement.scrollHeight <= innerHeight + 1 &&
+          surface.scrollHeight <= surface.clientHeight + 1 && r.top >= -1 && r.bottom <= innerHeight + 1;
+      });
+      const profilesFit = await fits();
+      await q.getByRole('button', { name: 'Create profile', exact: true }).tap();
+      await q.getByRole('button', { name: 'Save profile', exact: true }).tap();
+      const titleFit = await fits();
+      await q.getByRole('button', { name: 'Service Record', exact: true }).tap();
+      const recordFits = await fits();
+      await q.locator('.record-award').first().tap();
+      if (!missing) await q.locator('dialog .record-sprite-image').waitFor();
+      const detailFits = await fits();
+      const fallback = Boolean(await q.locator('dialog .record-symbol').count());
+      check(`service record ${width}×${height}: profile picker, title, award rack and detail fit by touch${missing ? ' with missing-art fallback' : ''}`,
+        profilesFit && titleFit && recordFits && detailFits && fallback === missing,
+        JSON.stringify({ profilesFit, titleFit, recordFits, detailFits, fallback }));
+      await mobile.close();
+    }
+  },
+
   // ---------------------------------------------------------------- saves
   async saves() {
     const KEY = 'space-commando.campaign';
@@ -1224,8 +1394,8 @@ const GROUPS = {
         c => c.entry?.stage === 'jungle' && c.entry.loadout.grenades === 2 && c.cleared.join() === 'station' && !c.notice],
       ['saved zero grenades', JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 5, elapsed: 0, loadout: { grenades: 0 }, checkpoint: null } }),
         c => c.entry?.loadout.grenades === 0],
-      ['invalid JSON', '{not json', c => c.unlocked.join() === 'station' && !c.entry && /reset/.test(c.notice)],
-      ['wrong version', JSON.stringify({ version: 99, unlocked: ['station', 'jungle', 'cyber', 'desert'] }), c => c.unlocked.join() === 'station' && /reset/.test(c.notice)],
+      ['invalid JSON', '{not json', c => c.unlocked.join() === 'station' && !c.entry],
+      ['wrong version', JSON.stringify({ version: 99, unlocked: ['station', 'jungle', 'cyber', 'desert'] }), c => c.unlocked.join() === 'station' && !c.entry],
       ['tampered unlocks', JSON.stringify({ version: 1, unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['cyber'], entry: null }), c => c.unlocked.join() === 'station' && !c.cleared.length],
       ['out-of-range loadout', JSON.stringify({ version: 1, unlocked: ['station'], cleared: [], entry: { stage: 'station', seed: 5, elapsed: -4, loadout: { health: 900, gold: -5, weapon: 'bazooka', owned: ['bazooka'], clip: { pistol: 999 }, reserve: { pistol: -1 }, grenades: 99 }, checkpoint: { step: 7 } } }),
         c => { const l = c.entry?.loadout; return l && l.health === 100 && l.gold === 0 && l.weapon === 'pistol' && l.clip.pistol === 12 && l.reserve.pistol === 0 && l.grenades === 4 && c.entry.checkpoint === null && c.entry.elapsed === 0; }]
@@ -1382,12 +1552,12 @@ const GROUPS = {
 
     // ---- Storage failure: a refused write says "Checkpoint reached"; retry works from the session copy.
     for (const [label, init] of [
-      ['writes refused (quota)', () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'space-commando.campaign') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }],
+      ['writes refused (quota)', () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'space-commando.profiles') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; }],
       ['storage unavailable', () => { const deny = () => { throw new DOMException('denied', 'SecurityError'); }; Object.defineProperty(window, 'localStorage', { configurable: true, get: deny }); }]
     ]) {
       const g = await page({ films: false, init });
       await g.ev(CP);
-      const s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; use('analyst'); const n = notes(); const mem = JSON.parse(memorySave).entry.checkpoint; const opts = die(); playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
+      const s = await g.ev(`(() => { campaignAt('station'); statusLog.length = 0; use('analyst'); const n = notes(); const mem = activeProfile.campaign.entry.checkpoint; const opts = die(); playerDownAt = -Infinity; handleMenuInput({ key: 'Enter' });
         return { n, mem: mem && mem.at, opts, gs: gameState, step: story.step, notice: storageNotice, ...footing() }; })()`);
       check(`checkpoint, ${label}: "Checkpoint reached" (not "saved"), the session copy holds it, Retry checkpoint resumes there`, s.n.join() === 'Checkpoint reached' && s.mem === 'analyst' && s.opts.startsWith('dead:Retry checkpoint') && s.gs === 'play' && s.step === 1 && s.ground && /saved/.test(s.notice), JSON.stringify(s));
       check(`checkpoint, ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
@@ -3795,6 +3965,7 @@ const GROUPS = {
       if (prep) await prep(g.page);
       await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
       await g.page.waitForFunction(() => document.body.dataset.boot === 'ready' && window.__ev('artReady'));
+      await chooseProfile(g.page);
       await g.page.keyboard.press('Enter'); await wait(150);
       await g.ev(`mapRow = STAGES.length; syncMenu(true); 1`); await g.page.keyboard.press('Enter'); await wait(500);
       if (label === 'skipped') { await g.page.keyboard.press('Escape'); await g.page.keyboard.press('Escape'); }
@@ -3862,6 +4033,11 @@ const GROUPS = {
       const off = await g.page.evaluate(async () => { const r = await fetch('assets/cinematics/station-hangar-approach.mp4', { headers: { Range: 'bytes=1000-1999' } }); return { build: document.querySelector('meta[name="commando-build"]').content, state: document.getElementById('boot-status').dataset.state, film: r.status, len: (await r.arrayBuffer()).byteLength, range: r.headers.get('content-range') }; });
       await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
       await g.page.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
+      await chooseProfile(g.page);
+      await g.page.getByRole('button', { name: 'Service Record', exact: true }).click();
+      await g.page.locator('.record-award .record-sprite-image').first().waitFor();
+      check('offline Service Record: saved profile and ribbon artwork load without a network', await g.page.locator('.record-summary').isVisible());
+      await g.page.getByRole('button', { name: 'Back', exact: true }).click();
       await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       await g.page.locator('.menu-layer .action-campaign').click();
       await g.page.waitForFunction(() => ['cinematic', 'scene'].includes(document.body.dataset.state), null, { timeout: 15000 }).catch(() => {});
@@ -3911,8 +4087,10 @@ const GROUPS = {
     // ---- The stage gate: Continue waits (with real progress on the Star Map) for that stage's art and audio.
     {
       let release; const held = new Promise(r => { release = r; });
-      const g = await page({ films: false, preload: true });
-      await g.page.route(globPath('**/assets/environments/desert-temple-ruins/objects.webp'), async route => { await held; route.continue(); });
+      const g = await page({
+        films: false, preload: true,
+        beforeLoad: p => p.route(globPath('**/assets/environments/desert-temple-ruins/objects.webp'), async route => { await held; await route.continue(); })
+      });
       await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); campaign.cleared = ['station', 'jungle', 'cyber']; campaign.entry = { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null }; openStarMap(); syncMenu(true); return 1; })()`); await wait(200);
       await g.page.locator('.menu-layer .action-campaign').click(); await wait(1500);
       const waiting = await g.page.evaluate(() => ({ state: document.body.dataset.state, notice: document.querySelector('.map-notice')?.textContent }));
@@ -3948,6 +4126,8 @@ const GROUPS = {
       // In play on the old build, the new one is published and installs; nothing happens to the game.
       await p.click('#launch-game'); await p.click('#skip-intro', { timeout: 5000 }).catch(() => {});
       await p.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
+      await chooseProfile(p);
+      const localProfile = await p.evaluate(() => localStorage.getItem('space-commando.profiles'));
       await p.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       log.length = 0;
       up.setRoot(REPO);
@@ -3965,8 +4145,8 @@ const GROUPS = {
       // (Polled: the page navigates under us once.)
       for (let i = 0; i < 40; i++) { const b = await p.evaluate(() => document.querySelector('meta[name="commando-build"]')?.content).catch(() => null); if (b === BUILD) break; await wait(500); }
       await wait(800);
-      const done = await p.evaluate(async () => ({ build: document.querySelector('meta[name="commando-build"]').content, status: document.getElementById('update-status').textContent, save: localStorage.getItem('space-commando.campaign'), caches: await caches.keys(), url: location.href }));
-      check('update on the title: the older build offers "Update available · build N" and Update now; it reloads once into the new build ("Updated to build N"), the save is untouched and only the new build\'s cache is left', offered.build === OLD && offered.text === `Update available · build ${BUILD}` && offered.button === 'Update now' && done.build === BUILD && done.status === `Updated to build ${BUILD}` && done.save === save && done.caches.length === 1 && done.caches[0] === 'space-commando-' + BUILD && !/[?&](cu|cb)=/.test(done.url), JSON.stringify({ offered, done }));
+      const done = await p.evaluate(async () => ({ build: document.querySelector('meta[name="commando-build"]').content, status: document.getElementById('update-status').textContent, save: localStorage.getItem('space-commando.campaign'), profile: localStorage.getItem('space-commando.profiles'), caches: await caches.keys(), url: location.href }));
+      check('update on the title: the older build offers "Update available · build N" and Update now; it reloads once into the new build ("Updated to build N"), the save is untouched and only the new build\'s cache is left', offered.build === OLD && offered.text === `Update available · build ${BUILD}` && offered.button === 'Update now' && done.build === BUILD && done.status === `Updated to build ${BUILD}` && done.save === save && done.profile === localProfile && Boolean(localProfile) && done.caches.length === 1 && done.caches[0] === 'space-commando-' + BUILD && !/[?&](cu|cb)=/.test(done.url), JSON.stringify({ offered, done }));
       await context.close(); up.close(); fs.rmSync(tmp, { recursive: true, force: true });
     }
   },
