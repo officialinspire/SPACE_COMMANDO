@@ -546,7 +546,7 @@ const GROUPS = {
       await key(g, 'ArrowDown'); await key(g, 'Enter'); await wait(250);
       let s = await g.ev(`ffState()`);
       check('setup open: FIREFIGHT opens its setup screen on the furthest open destination (focus there), Survival Waves chosen, both views at once on desktop, nothing scrolls', s.gs === 'ffsetup' && s.heading === 'FIREFIGHT' && s.dest === 'jungle' && /Jungle Planet/.test(s.focus || '') && s.type === 'survival' && !s.tabs.length && s.fits && s.shownInside, JSON.stringify(s));
-      check('setup game types: Survival Waves, Capture the Flag, Infiltrate and Destroy; the last two say Coming in the next pass', s.types.map(t => t[0]).join('|') === 'Survival Waves|Capture the Flag|Infiltrate and Destroy' && s.types[0][2] === 'true' && /waves/.test(s.types[0][1]) && s.types.slice(1).every(t => t[1] === 'Coming in the next pass'), JSON.stringify(s.types));
+      check('setup game types: Survival Waves (5 waves), Capture the Flag (first to 3) and Infiltrate and Destroy (3 targets), all playable; Survival chosen', s.types.map(t => t[0]).join('|') === 'Survival Waves|Capture the Flag|Infiltrate and Destroy' && s.types[0][2] === 'true' && /waves/.test(s.types[0][1]) && s.types[1][1] === 'First to 3' && s.types[2][1] === '3 targets' && !s.types.some(t => /next pass/.test(t[1])), JSON.stringify(s.types));
       // Every destination's preview, by moving onto it.
       const previews = {};
       await key(g, 'ArrowUp'); // Space Station
@@ -567,18 +567,16 @@ const GROUPS = {
       await g.ev(`ffSetup.row = FF_ROW.start; syncMenu(true); 1`); await key(g, 'Enter'); await wait(150);
       s = await g.ev(`ffState()`);
       check('setup locked Start: Enter on a disabled Start stays on the setup screen', s.gs === 'ffsetup' && s.dest === 'desert', JSON.stringify(s));
-      // Game types: walking past them changes nothing; Enter on one picks it; a coming type disables Start.
+      // Game types: walking past them changes nothing; Enter on one picks it and Start names it.
       await g.ev(`ffSetup.row = 1; ffSetup.dest = 'jungle'; syncMenu(true); 1`); // Jungle
       await key(g, 'ArrowDown', 3); // → CyberCity, Ruins, Survival Waves
       await key(g, 'ArrowDown', 3); // → Capture the Flag, Infiltrate, Start
       s = await g.ev(`ffState()`);
       const walked = { type: s.type, row: s.row, dest: s.dest };
-      await g.ev(`ffSetup.dest = 'jungle'; syncMenu(); 1`); // (an open destination, so only the type blocks Start)
+      await g.ev(`ffSetup.dest = 'jungle'; syncMenu(); 1`); // (an open destination)
       await key(g, 'ArrowUp'); await key(g, 'Enter'); await wait(100); // pick Infiltrate and Destroy
-      const coming = await g.ev(`ffState()`);
-      await key(g, 'ArrowDown'); await key(g, 'Enter'); await wait(150);
-      const after = await g.ev(`ffState()`);
-      check('setup coming types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, Start is disabled ("Coming in the next pass") and does nothing', walked.type === 'survival' && walked.row === 7 && walked.dest === 'desert' && coming.type === 'infiltrate' && coming.start === 'true' && coming.startDetail === 'Coming in the next pass' && /next pass/.test(coming.status) && after.gs === 'ffsetup', JSON.stringify({ walked, coming, after }));
+      const picked = await g.ev(`ffState()`);
+      check('setup types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, and Start is enabled for it ("Infiltrate and Destroy · Jungle Planet")', walked.type === 'survival' && walked.row === 7 && walked.dest === 'desert' && picked.type === 'infiltrate' && picked.start === 'false' && picked.startDetail === 'Infiltrate and Destroy · Jungle Planet' && /Infiltrate and Destroy on Jungle Planet/.test(picked.status), JSON.stringify({ walked, picked }));
       // Back (Escape) returns focus to FIREFIGHT on the title; the choices are kept.
       await key(g, 'Escape'); await wait(150);
       const back2 = await g.ev(`ffState()`);
@@ -630,19 +628,16 @@ const GROUPS = {
       await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).tap(); await wait(300);
       await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
       const open = await g.ev(`ffState()`);
-      // Game type tab: a coming type disables Start; Survival enables it again.
+      // Game type tab: Capture the Flag is playable (Start names it); then back to Survival.
       const typeTab = g.page.locator('.menu-layer .menu-tab', { hasText: 'Game type' });
-      await typeTab.tap(); await wait(120);
+      if (await typeTab.isVisible()) { await typeTab.tap(); await wait(120); }
       const ctf = g.page.locator('.ff-type', { hasText: 'Capture the Flag' });
       await reveal(g, ctf); await ctf.tap(); await wait(100);
       const coming = await g.ev(`ffState()`);
-      // (A disabled Start is aria-disabled, which Playwright won't tap unforced.)
-      await g.page.locator('.ff-start').tap({ force: true }); await wait(150);
-      const stay = await g.ev(`gameState`);
       const surv = g.page.locator('.ff-type', { hasText: 'Survival Waves' });
       await reveal(g, surv); await surv.tap(); await wait(100);
       // Destination tab: tap Space Station (paging if needed); the preview follows.
-      await g.page.locator('.menu-layer .menu-tab', { hasText: 'Destination' }).tap(); await wait(120);
+      { const t = g.page.locator('.menu-layer .menu-tab', { hasText: 'Destination' }); if (await t.isVisible()) { await t.tap(); await wait(120); } }
       const station = g.page.locator('.ff-dest', { hasText: 'Space Station' });
       const presses = await reveal(g, station); await station.tap(); await wait(150);
       await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
@@ -656,14 +651,164 @@ const GROUPS = {
       const back = await g.ev(`ffState()`);
       await g.page.locator('.ff-back').tap(); await wait(200);
       const title = await g.ev(`ffState()`);
-      check(`setup phone ${label}: title order Story mode, FIREFIGHT, Settings, Credits; the setup opens as Destination / Game type tabs with the preview, everything inside the screen, nothing scrolls, 44px targets`,
-        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits' && open.gs === 'ffsetup' && open.tabs.join('|') === 'Destination|Game type' && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
-      check(`setup phone ${label}: tapping Capture the Flag disables Start (Coming in the next pass, a tap does nothing); tapping Space Station (${presses.join(', ') || 'in view'}) shows its preview`,
-        coming.type === 'ctf' && coming.start === 'true' && stay === 'ffsetup' && picked.dest === 'station' && picked.art && picked.layers.length === 4, JSON.stringify({ coming: { type: coming.type, start: coming.start }, stay, picked: { dest: picked.dest, art: picked.art } }));
+      check(`setup phone ${label}: title order Story mode, FIREFIGHT, Settings, Credits; the setup opens with the preview (stacked, or as Destination / Game type tabs when it doesn't fit), everything inside the screen, nothing scrolls, 44px targets`,
+        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits' && open.gs === 'ffsetup' && (open.tabs.join('|') === 'Destination|Game type' || !open.tabs.length) && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
+      check(`setup phone ${label}: tapping Capture the Flag picks it with Start enabled; tapping Space Station (${presses.join(', ') || 'in view'}) shows its preview`,
+        coming.type === 'ctf' && coming.start === 'false' && /Capture the Flag/.test(coming.startDetail) && picked.dest === 'station' && picked.art && picked.layers.length === 4, JSON.stringify({ coming: { type: coming.type, start: coming.start }, picked: { dest: picked.dest, art: picked.art } }));
       check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
         startBox && startBox.height >= 44 && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'station' && back.gs === 'ffsetup' && back.focus === 'Start' && title.gs === 'start' && title.focus === 'FIREFIGHT', JSON.stringify({ run, back: { gs: back.gs, focus: back.focus }, title: { gs: title.gs, focus: title.focus } }));
       check(`setup phone ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
       await g.close();
+    }
+  },
+
+  // ------------------------------------------- Capture the Flag, Infiltrate and Destroy
+  // Both share FIREFIGHT's arena, spawn director and round lifecycle; each
+  // has its own objectives, rules, HUD and results. Driven through the
+  // game's own state (teleports stand in for walking).
+  async ffmodes() {
+    const H = `
+      window.tick = (n = 1) => { for (let i = 0; i < n && gameState === 'play'; i++) updateGame(STEP_MS); };
+      window.toPoint = p => { player.x = p.x - player.width / 2; player.y = p.y - player.height; player.vx = 0; player.vy = 0; player.onGround = true; player.isClimbing = false; };
+      window.godMode = () => { player.health = 100; player.invulnTimer = 1e9; };
+      window.calm = () => { enemies.length = 0; };
+      window.go = (stage, seed, type) => { campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; startFirefight(stage, seed, type); syncMenu(); ff.timer = 0; tick(2); return ff.phase; };
+      window.hud = () => ({ label: document.querySelector('.objective-label')?.textContent, title: objectiveText.textContent, meta: objectiveMeta.textContent, tag: ffHudTag(), use: !interactButton.hidden });
+      window.endInfo = () => { syncMenu(); return { result: ff.result, reason: ff.reason, end: endKind, gs: gameState, heading: document.querySelector('#menu-heading')?.textContent, opts: endOptions.map(o => o[0]), lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; };
+      window.geo = () => JSON.stringify([layout.solids.map(o => [o.type, o.x, o.y, o.width, o.height]), layout.ladders.map(l => [l.x, l.top, l.bottom])]);
+      1`;
+    const g = await page({ films: false });
+    await g.ev(H);
+    await g.ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); 1`);
+    const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+    // ---- Capture the Flag: objectives, roles and HUD.
+    let r = await g.ev(`(() => { go('station', 99, 'ctf'); tick(60 * 4); syncStoryHud(); const c = ff.ctf;
+      const reach = p => { const s = window.SpaceStation.surfaceUnder(layout.graph.surfaces, p.x - 16, 32, p.y); return Boolean(s); };
+      return { type: ff.type, phase: ff.phase, bases: [c.playerBase.x, c.enemyBase.x], dist: Math.abs(c.playerBase.x - c.enemyBase.x), onSurfaces: [c.playerBase, c.enemyBase, ...c.posts].every(reach),
+        defenders: enemies.filter(e => e.ffRole === 'defender').map(e => Math.abs(e.x + e.width / 2 - e.ffPost.x)), raiderGoal: enemies.filter(e => e.ffRole === 'raider').map(e => e.ffGoal && Math.round(e.ffGoal.x)), flagX: c.flags.player.x, hud: hud() }; })()`);
+    check('CTF setup: bases at least 900 apart on reachable surfaces, defenders spawned at and holding their posts, raiders heading for your flag; HUD shows the score, both flags and the clock', r.type === 'ctf' && r.phase === 'active' && r.dist >= 900 && r.onSurfaces && r.defenders.length >= 2 && r.defenders.every(d => d < 80) && r.raiderGoal.every(x => x === r.flagX) && r.hud.label === 'Capture the Flag' && /You 0 – 0 Raiders · first to 3/.test(r.hud.title) && /Their flag: at their base/.test(r.hud.meta) && /Your flag: home/.test(r.hud.meta) && /left/.test(r.hud.meta) && r.hud.tag === 'FLAGS 0–0', JSON.stringify(r));
+    // Your flag must be home to score; recovering it by touch sends it home.
+    r = await g.ev(`(() => { godMode(); calm(); const c = ff.ctf, F = c.flags; toPoint(F.enemy); tick(2); const carried = F.enemy.carrier === 'player';
+      F.player.state = 'dropped'; F.player.x = c.playerBase.x + 300; F.player.y = c.playerBase.y; F.player.droppedAt = ff.time;
+      toPoint(c.playerBase); tick(2); const blocked = c.score.player; const hint = statusBox.textContent;
+      toPoint(F.player); tick(2); const recovered = F.player.state; toPoint(c.playerBase); tick(2);
+      return { carried, blocked, hint, recovered, score: c.score.player, enemyFlag: F.enemy.state }; })()`);
+    check('CTF capture rule: carrying their flag to your base scores only while your own flag is home ("must be home"); touching your dropped flag sends it home; then the capture counts and their flag resets', r.carried && r.blocked === 0 && /must be home/.test(r.hint) && r.recovered === 'home' && r.score === 1 && r.enemyFlag === 'home', JSON.stringify(r));
+    // Drop rule: 40 damage while carrying drops their flag; it is picked up again by touch; left alone it returns after 20 s.
+    r = await g.ev(`(() => { calm(); const c = ff.ctf, F = c.flags; player.invulnTimer = 0; player.health = 100; toPoint(F.enemy); tick(2);
+      player.invulnTimer = 0; damagePlayer(25); player.invulnTimer = 0; damagePlayer(25); const dropped = F.enemy.state; const dx = F.enemy.x;
+      player.health = 100; godMode(); toPoint(F.enemy); tick(2); const again = F.enemy.carrier === 'player';
+      player.invulnTimer = 0; damagePlayer(45); godMode(); toPoint({ x: F.enemy.x + 400, y: c.playerBase.y }); tick(1); const t0 = ff.time; while (F.enemy.state === 'dropped' && ff.time - t0 < 25000) { calm(); tick(30); }
+      return { dropped, again, returned: F.enemy.state, after: Math.round(ff.time - t0), home: F.enemy.x === c.enemyBase.x }; })()`);
+    check('CTF drop and return: 40 damage while carrying drops their flag where you stand; touching it picks it up again; a dropped flag left alone goes home after 20 s', r.dropped === 'dropped' && r.again && r.returned === 'home' && r.home && r.after >= 19000 && r.after <= 21000, JSON.stringify(r));
+    // Raiders: one takes your flag, is downed and drops it; you return it by touch. Three raider captures lose the round.
+    r = await g.ev(`(() => { calm(); godMode(); const c = ff.ctf, F = c.flags; const side = c.playerBase.x > c.enemyBase.x ? 1 : -1; toPoint({ x: c.enemyBase.x + side * 200, y: c.playerBase.y });
+      const a = spawnRole('raider', [{ x: c.playerBase.x + (c.playerBase.x > c.enemyBase.x ? -400 : 400), y: c.playerBase.y }]) ;
+      if (!a) return { spawned: false };
+      a.x = F.player.x - a.width / 2; a.y = a.baseY = F.player.y - a.height - (a.type === 'ghost' ? 22 : 0); tick(1); const stolen = F.player.carrier === a; const hud1 = (syncStoryHud(), hud());
+      damageEnemy(a, 99, 'rifle', 1); tick(2); const dropped = F.player.state;
+      toPoint(F.player); tick(2); const back = F.player.state;
+      const caps = [];
+      for (let k = 0; k < 3 && !ff.result; k++) { calm(); const b = spawnRole('raider', [{ x: c.playerBase.x + (c.playerBase.x > c.enemyBase.x ? -400 : 400), y: c.playerBase.y }]); toPoint({ x: c.enemyBase.x + side * 200, y: c.playerBase.y });
+        if (!b) { caps.push('nospawn'); continue; } b.x = F.player.x - b.width / 2; b.y = b.baseY = F.player.y - b.height - (b.type === 'ghost' ? 22 : 0); tick(1); b.x = c.enemyBase.x - b.width / 2; b.y = b.baseY = c.enemyBase.y - b.height - (b.type === 'ghost' ? 22 : 0); tick(1); caps.push(c.score.enemy); }
+      return { spawned: true, stolen, hud1, dropped, back, caps, ...endInfo() }; })()`);
+    check('CTF raiders: a raider takes your flag (HUD: "stolen"); downed, it drops it; your touch sends it home', r.spawned && r.stolen && /Your flag: stolen/.test(r.hud1.meta) && r.dropped === 'dropped' && r.back === 'home', JSON.stringify(r));
+    check('CTF loss: three raider captures end the round "Flag lost", with the score, Retry same map, New map and Return to Star Map', r.result === 'lost' && r.reason === 'captures' && r.heading === 'Flag lost' && r.lines.some(l => /Captures 1–3/.test(l)) && r.opts.join('|') === 'Retry same map|New map|Return to Star Map', JSON.stringify(r));
+    // Retry Same Map keeps the map, type and seed; New Map keeps the type with a new seed.
+    r = await g.ev(`(() => { const g1 = geo(), o1 = JSON.stringify(ff.obj); retrySameMap(); const same = { type: ff.type, seed: ff.seed, geo: geo() === g1, obj: JSON.stringify(ff.obj) === o1, score: ff.ctf.score.player + ff.ctf.score.enemy };
+      newFirefightMap(); const fresh = { type: ff.type, seed: ff.seed, geo: geo() !== g1 }; return { same, fresh }; })()`);
+    check('CTF Retry Same Map: same type, seed, arena and objectives, score reset; New Map: same type, new seed and arena', r.same.type === 'ctf' && r.same.seed === 99 && r.same.geo && r.same.obj && r.same.score === 0 && r.fresh.type === 'ctf' && r.fresh.seed !== 99 && r.fresh.geo, JSON.stringify(r));
+    // Win: three captures.
+    r = await g.ev(`(() => { go('station', 99, 'ctf'); godMode(); const c = ff.ctf; for (let k = 0; k < 3 && !ff.result; k++) { calm(); toPoint(c.flags.enemy); tick(2); toPoint(c.playerBase); tick(2); } return endInfo(); })()`);
+    check('CTF win: three captures end the round "Flags taken" with the score and the seed', r.result === 'won' && r.reason === 'captures' && r.heading === 'Flags taken' && r.lines.some(l => /Captures 3–0 · Time \d+:\d\d/.test(l)) && r.lines.some(l => /Capture the Flag · Seed 99 · Map v1/.test(l)), JSON.stringify(r));
+    // Time: ahead wins, level loses; death loses.
+    r = await g.ev(`(() => { const out = {}; go('cyber', 7, 'ctf'); godMode(); ff.ctf.score.player = 1; ff.time = FF.RULES.ctf.TIME_MS + FF.INTRO_MS - 5; tick(2); out.ahead = endInfo();
+      go('cyber', 7, 'ctf'); godMode(); ff.time = FF.RULES.ctf.TIME_MS + FF.INTRO_MS - 5; tick(2); out.level = endInfo();
+      go('cyber', 7, 'ctf'); player.invulnTimer = 0; damagePlayer(1e6); tick(2); out.dead = endInfo(); return out; })()`);
+    check('CTF time and death: ahead at time wins; level at time loses ("Time up"); going down loses ("Downed")', r.ahead.result === 'won' && r.ahead.reason === 'time' && r.level.result === 'lost' && r.level.heading === 'Time up' && r.dead.result === 'lost' && r.dead.heading === 'Downed' && r.dead.lines.some(l => /Downed on CyberCity/.test(l)), JSON.stringify({ ahead: r.ahead.heading, level: r.level.heading, dead: r.dead.heading }));
+    // Pause: the round clock and the flags stand still; Resume carries on.
+    await g.ev(`go('jungle', 3, 'ctf'); godMode(); 1`);
+    await g.page.keyboard.press('Escape'); await wait(100);
+    const p0 = await g.ev(`({ gs: gameState, t: ff.time })`); await wait(700);
+    const p1 = await g.ev(`({ gs: gameState, t: ff.time, label: menuRows[1]?.name.textContent })`);
+    await g.page.keyboard.press('Escape'); await wait(300);
+    const p2 = await g.ev(`({ gs: gameState, t: ff.time })`);
+    check('CTF pause: Escape pauses (Retry same map offered); the round clock stops; Escape resumes it', p0.gs === 'menu' && p1.t === p0.t && p1.label === 'Retry same map' && p2.gs === 'play' && p2.t > p1.t, JSON.stringify({ p0, p1, p2 }));
+    // ---- Infiltrate and Destroy.
+    r = await g.ev(`(() => { go('desert', 99, 'infiltrate'); tick(60 * 4); syncStoryHud(); const inf = ff.inf;
+      return { type: ff.type, targets: inf.targets.map(t => [t.x, t.y]), spacing: inf.targets.every((t, i) => !i || Math.abs(t.x - inf.targets[i - 1].x) >= 300), extract: [inf.extract.x, inf.extract.y],
+        guards: enemies.filter(e => e.ffRole === 'guard').map(e => Math.abs(e.x + e.width / 2 - e.ffPost.x)), hud: hud() }; })()`);
+    check('Infiltrate setup: three terminals spaced apart and an extraction point; guards at their posts; HUD shows the next target and "extraction locked"', r.type === 'infiltrate' && r.targets.length === 3 && r.spacing && r.guards.length >= 2 && r.guards.every(d => d < 80) && r.hud.label === 'Infiltrate and Destroy' && /Target 1 of 3/.test(r.hud.title) && /extraction locked/.test(r.hud.meta) && r.hud.tag === 'TARGET 1/3', JSON.stringify(r));
+    // Use only works at the next terminal; a hit or leaving interrupts and loses the progress.
+    r = await g.ev(`(() => { godMode(); calm(); const inf = ff.inf, R = FF.RULES.infiltrate, out = {};
+      toPoint(inf.targets[1]); tick(1); pressedKeys.add('e'); tick(1); out.wrong = inf.disabling;
+      toPoint(inf.targets[0]); tick(1); syncStoryHud(); out.prompt = hud();
+      pressedKeys.add('e'); tick(1); out.started = inf.disabling; tick(Math.round(R.DISABLE_MS / 2 / STEP_MS)); out.half = Math.round(inf.progress / R.DISABLE_MS * 100); syncStoryHud(); out.mid = hud();
+      player.invulnTimer = 0; damagePlayer(5); godMode(); out.hit = { disabling: inf.disabling, progress: inf.progress, interrupts: inf.interrupts, status: statusBox.textContent };
+      pressedKeys.add('e'); tick(1); tick(30); toPoint({ x: inf.targets[0].x + 200, y: inf.targets[0].y }); tick(1); out.left = { disabling: inf.disabling, progress: inf.progress, interrupts: inf.interrupts };
+      return out; })()`);
+    check('Infiltrate disable: Use at a later terminal does nothing; at the next one the Use prompt shows and starts a disable with a progress bar', !r.wrong && r.prompt.use && /Disable terminal/.test(r.prompt.meta) && r.started && r.half >= 45 && r.half <= 55 && /Disabling \d+%/.test(r.mid.meta), JSON.stringify(r));
+    check('Infiltrate interrupt: a hit stops the disable and its progress is lost; walking away does the same', !r.hit.disabling && r.hit.progress === 0 && r.hit.interrupts === 1 && /interrupted/.test(r.hit.status) && !r.left.disabling && r.left.progress === 0 && r.left.interrupts === 2, JSON.stringify(r));
+    // All three in order, extraction locked until then, then extraction wins.
+    r = await g.ev(`(() => { godMode(); const inf = ff.inf, R = FF.RULES.infiltrate, out = { steps: [] };
+      toPoint(inf.extract); calm(); tick(2); out.early = ff.result;
+      for (let i = 0; i < 3; i++) { calm(); toPoint(inf.targets[i]); tick(1); pressedKeys.add('e'); tick(1); tick(Math.ceil(R.DISABLE_MS / STEP_MS) + 2); out.steps.push([inf.index, inf.targets[i].done]); }
+      syncStoryHud(); out.hud = hud(); out.alarm = inf.alarm; calm(); toPoint(inf.extract); tick(2); return { ...out, ...endInfo() }; })()`);
+    check('Infiltrate win: extraction stays locked until all three terminals are down in order; then the HUD says "Extraction open" and reaching it wins ("Extracted")', r.early === null && r.steps.map(s => s.join(':')).join() === '1:true,2:true,3:true' && r.alarm && /Extraction open/.test(r.hud.title) && r.hud.tag === 'EXTRACT' && r.result === 'won' && r.heading === 'Extracted' && r.lines.some(l => /Targets 3\/3 · Time \d+:\d\d · Interruptions 2/.test(l)), JSON.stringify(r));
+    // Guards: hold posts; come for a player close by; after a disable its guards hunt.
+    r = await g.ev(`(() => { go('desert', 99, 'infiltrate'); godMode(); tick(60 * 3); const inf = ff.inf; const gs = () => enemies.filter(e => e.ffRole === 'guard');
+      const t0 = gs().filter(e => e.ffTarget === 0); toPoint(inf.targets[0]); tick(20); const engaged = t0.filter(e => enemies.includes(e) && !e.ffGoal).length;
+      toPoint({ x: inf.targets[0].x + (inf.targets[0].x > inf.extract.x ? 1600 : -1600), y: inf.targets[0].y }); tick(20); const holding = gs().filter(e => e.ffTarget === 0 && e.ffGoal).length;
+      return { n: t0.length, engaged, holding }; })()`);
+    check('Infiltrate guards: a terminal\'s guards leave their posts for a player close by and return to them when the player is far away', r.n >= 1 && r.engaged === r.n && r.holding >= 1, JSON.stringify(r));
+    // Losses: time and death; Retry Same Map keeps the type and seed.
+    r = await g.ev(`(() => { const out = {}; go('station', 12, 'infiltrate'); godMode(); ff.time = FF.RULES.infiltrate.TIME_MS + FF.INTRO_MS - 5; tick(2); out.time = endInfo();
+      retrySameMap(); syncMenu(); out.retry = { type: ff.type, seed: ff.seed, index: ff.inf.index, result: ff.result }; ff.timer = 0; tick(2); player.invulnTimer = 0; damagePlayer(1e6); tick(2); out.dead = endInfo(); return out; })()`);
+    check('Infiltrate losses: the clock running out ends it "Window closed"; going down "Mission failed"; Retry Same Map restarts the same type and seed from target 1', r.time.result === 'lost' && r.time.heading === 'Window closed' && r.retry.type === 'infiltrate' && r.retry.seed === 12 && r.retry.index === 0 && r.retry.result === null && r.dead.result === 'lost' && r.dead.heading === 'Mission failed', JSON.stringify({ time: r.time.heading, retry: r.retry, dead: r.dead.heading }));
+    // Records: per type and destination, apart from Survival's and from the campaign save.
+    r = await g.ev(`({ same: localStorage.getItem(SAVE_KEY) === ${JSON.stringify(saved)}, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) })`);
+    const b = r.bests;
+    check('FIREFIGHT records by type: Capture the Flag and Infiltrate and Destroy keep their own records per destination (wins, runs, best, fastest), Survival\'s are untouched, and the campaign save is byte-identical', r.same && b.types.ctf.station.wins === 1 && b.types.ctf.station.runs >= 2 && b.types.ctf.station.bestCaptures === 3 && b.types.ctf.cyber.wins === 1 && b.types.infiltrate.desert.wins === 1 && b.types.infiltrate.desert.bestTargets === 3 && b.types.infiltrate.station.wins === 0 && !Object.keys(b.stages).length, JSON.stringify(b));
+    check('FIREFIGHT modes: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+    // ---- Every mode on phones, by touch: setup → run → HUD in view → (a terminal by the Use button) → results → Retry same map.
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['landscape 844×390', { width: 844, height: 390 }]]) {
+      const m = await page({ films: false, device: 'Pixel 5', viewport });
+      await m.ev(H);
+      await m.ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); syncMenu(); 1`);
+      const res = [];
+      for (const [type, name] of [['survival', 'Survival Waves'], ['ctf', 'Capture the Flag'], ['infiltrate', 'Infiltrate and Destroy']]) {
+        await m.ev(`gameState = 'start'; startMenuSelection = 1; syncMenu(true); 1`); await wait(150);
+        await m.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).tap(); await wait(250);
+        { const t = m.page.locator('.menu-layer .menu-tab', { hasText: 'Game type' }); if (await t.isVisible()) { await t.tap(); await wait(120); } }
+        const row = m.page.locator('.ff-type', { hasText: name });
+        await reveal(m, row); await row.tap(); await wait(100);
+        await m.page.locator('.ff-start').tap();
+        await m.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 10000 }).catch(() => {});
+        await m.ev(`ff.timer = 0; godMode(); tick(2); 1`); await wait(200);
+        const inView = await m.page.evaluate(() => { const r = document.querySelector('.story-objective')?.getBoundingClientRect(); return Boolean(r && r.width > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5); });
+        const h = await m.ev(`hud()`);
+        let used = null;
+        if (type === 'infiltrate') {
+          await m.ev(`calm(); toPoint(ff.inf.targets[0]); tick(1); syncStoryHud(); 1`); await wait(150);
+          const btn = m.page.locator('#interact-btn');
+          const shown = await btn.isVisible();
+          if (shown) { await btn.tap(); await wait(120); }
+          used = await m.ev(`({ shown: ${shown}, disabling: ff.inf.disabling })`);
+        }
+        // Lose (down) and retry from the results by touch.
+        await m.ev(`player.invulnTimer = 0; damagePlayer(1e6); tick(2); syncMenu(); 1`); await wait(450);
+        await m.page.locator('.menu-layer .menu-row', { hasText: 'Retry same map' }).tap(); await wait(250);
+        const after = await m.ev(`({ gs: gameState, type: ff.type })`);
+        res.push({ type, mode: await m.ev(`playMode`), runType: after.type, gs: after.gs, inView, label: h.label, used });
+        await m.ev(`handleMenuInput({ key: 'Escape' }); syncMenu(); 1`); await wait(100);
+        await m.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT setup' }).tap(); await wait(200);
+        await m.page.locator('.ff-back').tap(); await wait(150);
+      }
+      check(`FIREFIGHT modes phone ${label}: all three types start from the setup screen by touch, show their own HUD inside the screen, and Retry same map keeps the type; the terminal is disabled with the on-screen Use button`,
+        res.every(x => x.runType === x.type && x.gs === 'play' && x.inView) && res[0].label === 'FIREFIGHT' && res[1].label === 'Capture the Flag' && res[2].label === 'Infiltrate and Destroy' && res[2].used?.shown && res[2].used?.disabling, JSON.stringify(res));
+      check(`FIREFIGHT modes phone ${label}: no console errors`, !m.errors.length, m.errors.join(' | '));
+      await m.close();
     }
   },
 

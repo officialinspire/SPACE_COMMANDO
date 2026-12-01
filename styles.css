@@ -1346,3 +1346,6 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .title-art .menu-row.primary { min-height: 48px; margin-bottom: 4px; }
   .title-art .menu-panel h1 { margin-bottom: 8px; }
 }
+/* Narrow screens never put the two setup columns side by side (they would
+   overlap); stacked, the fitter switches to Destination / Game type tabs. */
+@media (max-width: 700px) { .ff-body { grid-template-columns: 1fr; } }

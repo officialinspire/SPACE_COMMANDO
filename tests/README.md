@@ -198,11 +198,61 @@ The title lists **Story mode**, **FIREFIGHT**, Settings and Credits. Story mode 
 
 - **Destination:** the four destinations. Moving onto one previews it. A destination opens once its stage is cleared in the campaign, the same rule as the Star Map. A locked one says so on the preview ("Clear CyberCity in the campaign to open its arena.") and in the status line, and Start is disabled.
 - **Preview:** the destination's shipped art: the Station's four parallax plates stacked, and the planets' level backdrops. It is captioned "Representative of the <destination> arena", because the layout is seeded fresh each run. If the art fails to load, a labelled stand-in ("Jungle Planet · preview unavailable") takes its place and Start still works.
-- **Game type:** Survival Waves (the current FIREFIGHT mode), Capture the Flag and Infiltrate and Destroy. The last two are marked "Coming in the next pass", and Start stays disabled while one is chosen. A type is chosen with Enter or a tap, so walking past one never changes it.
+- **Game type:** Survival Waves (5 waves), Capture the Flag (first to 3) and Infiltrate and Destroy (3 targets), all playable. A type is chosen with Enter or a tap, so walking past one never changes it, and Start names the choice ("Infiltrate and Destroy · Jungle Planet").
 - **Start and Back** stay in the footer. Back (or Escape) returns to the title with focus on FIREFIGHT. A run started here offers **FIREFIGHT setup** on its pause menu and results screen, which returns with focus on Start and the same choices. A run started from the Star Map still offers Return to Star Map.
-- **No scrolling:** both views show at once on a wide screen. On a narrow one they become Destination and Game type tabs, and the destination rows page under a fixed preview. On a phone on its side, the preview sits beside the rows with a short caption.
+- **No scrolling:** both views show side by side on a wide screen and stacked on a narrow one when that fits. Otherwise they become Destination and Game type tabs, and the destination rows page under a fixed preview. On a phone on its side, the preview sits beside the rows with a short caption.
 
-**Browser suite (`--only=ffsetup`):** menu order and the Story mode path. On desktop, by keyboard: every destination's preview art loads and is captioned, locked destinations explain themselves and Start does nothing, coming types disable Start, Back restores focus, and Survival launches and returns from the results to setup with the campaign save untouched. The same checks run with the Jungle backdrop blocked. On phones (390×844 and 844×390), by touch: tabs, everything on screen with 44 px targets and nothing scrolling, a coming type, a destination pick, a Survival run, the return to setup, and Back.
+**Browser suite (`--only=ffsetup`):** menu order and the Story mode path. On desktop, by keyboard: every destination's preview art loads and is captioned, locked destinations explain themselves and Start does nothing, picking a type names it on Start, Back restores focus, and Survival launches and returns from the results to setup with the campaign save untouched. The same checks run with the Jungle backdrop blocked. On phones (390×844 and 844×390), by touch: tabs, everything on screen with 44 px targets and nothing scrolling, picking Capture the Flag, a destination pick, a Survival run, the return to setup, and Back.
+
+## FIREFIGHT game types: Capture the Flag and Infiltrate and Destroy
+
+All three types share FIREFIGHT's foundation: the seeded arena (the same arena Survival gets for the seed), the spawn director (fair lanes, the alive cap, only the destination's registry families, sheets that are still loading wait) and the round lifecycle (a 3 s opening countdown, play, a result screen with Retry same map, New map and the way back). Each type has its own objectives, rules, HUD and results. Setup is single player.
+
+**Survival Waves** is unchanged: five scheduled waves with a restock between them. You win by clearing the last wave and lose if you go down.
+
+**Capture the Flag** (`firefight.js` `RULES.ctf`):
+
+- **Bases.** Your base and flag are at the start. The hostile base and flag are on the floor at the far end of the arena, at least 900 px away. The floor is the route every hostile family can walk: they climb ladders and drop, but don't jump between platforms.
+- **Capture.** Touch their flag to take it. Carry it onto your base while your own flag is home and that's a capture. If your flag isn't home, the HUD says it must be home first.
+- **Defenders** (2/3/4 by difficulty) hold posts near their flag. They come for you when you're within 380 px of their post or carrying their flag. They also take a dropped flag of theirs home by touching it.
+- **Raiders** (1/2/2) come in from the lanes on their side. One takes your flag by touch and runs it to their base. That scores for them if their own flag is home.
+- **Refills.** Downed defenders come back after 9 s and raiders after 12 s.
+- **Drop.** A raider downed while carrying drops the flag where it falls. You drop their flag after taking 40 damage while carrying it.
+- **Recovery.** Touch your dropped flag to send it home at once. A raider touching it picks it up again. You can pick their dropped flag back up by touch.
+- **Return.** Any dropped flag left alone for 20 s goes home by itself.
+- **Objective runners vault low cover**, as zombies and aliens do. A raider on its way to a flag keeps moving while it shoots.
+- **Win:** 3 captures, or ahead when the 5-minute clock runs out.
+- **Loss:** the raiders reach 3 captures, you're level or behind at time, or you go down.
+- **HUD:** the score ("You 1 – 0 Raiders · first to 3"), both flags' states with direction and distance ("Their flag: dropped ◀ 12 m · returns in 14 s", "Your flag: stolen ▶ 30 m"), and the clock. The top tag reads FLAGS 1–0. Bases are lit floor strips labelled YOUR BASE and THEIR BASE. Flags are cyan (yours) and red (theirs) on poles, riding on a carrier's back. An edge arrow points to the current objective when it's off screen.
+
+**Infiltrate and Destroy** (`RULES.infiltrate`):
+
+- **Targets.** Three terminals on the far side of the arena, nearest first, at least 300 px apart and 380 px from the start. They change height where the arena allows.
+- **Disabling.** Only the next terminal can be disabled. Press Use (E, or the on-screen Use button) at it to start a 3 s disable. A hit, or leaving its range, interrupts the disable and its progress is lost.
+- **Guards** (1/2/2 per terminal) hold posts near their terminal. They come for you when you're within 340 px or disabling their terminal. Once their terminal is down they hunt you.
+- **Hunters** come in from the lanes every 30/24/18 s, and every 9 s after the alarm.
+- **Extraction** is on the floor near the other end of the arena, so the run crosses it twice. It stays locked until all three terminals are down.
+- **Win:** reach extraction once it's open.
+- **Loss:** you go down, or the 6-minute clock runs out.
+- **HUD:** "Target 2 of 3 · disable the terminal", the terminal's direction and distance, the Use prompt, then "Disabling 64% · stay at the terminal" with a bar, and finally "Extraction open · get out". The top tag reads TARGET 2/3, then EXTRACT. The next terminal glows amber, later ones are grey, and finished ones read OFFLINE. Extraction is a beacon, grey while locked and green when open.
+
+**Placement and fallback.** `placeObjectives` puts every base, flag, post, terminal and extraction point on a surface the player can reach from the start and come back from (robust edges both ways). Each sits clear of ladder feet, cover and the arena edges. `checkObjectives` verifies this independently. If a seed's placement fails, the build tries derived seeds as for a failed arena. If those fail too, it uses the destination's known-safe arena with its own placement. As a last resort it places everything on the floor (`floorObjectives`), which validates on every safe arena.
+
+**Retry and records.** Retry Same Map keeps the destination, type and seed: the same arena and objectives, with the score reset. New Map keeps the type and rolls a new seed. Records are kept under `space-commando.firefight`, never in the campaign save. Survival's stay under `stages`, where they always were. Capture the Flag and Infiltrate and Destroy keep their own records per destination under `types.ctf` and `types.infiltrate`: runs, wins, best captures or targets, best margin, fastest win.
+
+**Node checks:**
+- For each destination and type, 24 seeds (including the edge seeds) place objectives on reachable routes, the same arena Survival gets.
+- The safe arena's placement and the floor fallback validate.
+- A base in mid-air and a terminal off any surface are reported unreachable.
+- With no placement reachable, the build falls back to the safe arena with the floor placement.
+- The same seed and type give the same objectives.
+- Rosters stay inside the registry.
+
+**Browser suite (`--only=ffmodes`):**
+- **Capture the Flag:** setup, roles and HUD; the "must be home" rule and recovery by touch; the 40-damage drop, re-pickup and 20 s return; a raider steal (HUD "stolen"), its drop when downed and your return; a loss by three raider captures; Retry Same Map and New Map; a win by three captures; ahead or level at time; going down; pause.
+- **Infiltrate and Destroy:** setup and HUD; Use only at the next terminal; the prompt and progress; interruption by a hit and by leaving; extraction locked until all three are down, then the win; guards leaving and returning to posts; the time and death losses; Retry Same Map.
+- **Records:** records by type, with the campaign save byte-identical.
+- **Phones:** all three types on 390×844 and 844×390 by touch, from setup through the HUD in view, the Use button at a terminal, the results and Retry same map.
 
 ## Combat and economy tuning
 

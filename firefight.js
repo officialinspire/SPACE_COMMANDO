@@ -262,10 +262,176 @@
     return reasons;
   }
 
-  // Build an arena: the seed's arena if it validates, else up to five
-  // derived seeds, else the known-safe arena. Always returns a layout.
+  // ---------------------------------------------------------------------
+  // Game types. Every type shares the arena, the spawn director (lanes, the
+  // alive cap, the stage's registry) and the round lifecycle (an opening
+  // countdown, play, a result); each has its own objective and end rules.
+  //
+  //   survival    five scheduled waves with a restock between them. Won by
+  //               clearing the last wave; lost when the player goes down.
+  //   ctf         Capture the Flag. Take the hostile flag from their base and
+  //               carry it to yours while your own flag is home: a capture.
+  //               Raiders try the same with your flag. Won at CAPTURES
+  //               captures, or ahead when the clock runs out; lost when the
+  //               raiders reach CAPTURES, behind or level at time, or when
+  //               the player goes down.
+  //               Drop: a raider drops the flag where it falls; the player
+  //               drops it after taking DROP_DAMAGE while carrying it.
+  //               Recovery: the player touching their own dropped flag sends
+  //               it home at once; a raider touching it picks it up again.
+  //               The hostile flag dropped by the player is picked up again
+  //               by touch; a defender touching it sends it home. Return: any
+  //               dropped flag left alone for RETURN_MS goes home by itself.
+  //   infiltrate  Infiltrate and Destroy. Disable TARGETS guarded terminals in
+  //               order (Use at the terminal starts a DISABLE_MS disable; a
+  //               hit or leaving the terminal's range interrupts it and its
+  //               progress is lost), then reach extraction. Won at
+  //               extraction; lost when the player goes down or the clock
+  //               runs out.
+  const TYPES = ['survival', 'ctf', 'infiltrate'];
+  const RULES = {
+    ctf: { CAPTURES: 3, TIME_MS: 300000, RETURN_MS: 20000, DROP_DAMAGE: 40, TOUCH: 28, BASE_HALF: 56, AGGRO: 380,
+      defenders: { easy: 2, normal: 3, hard: 4 }, raiders: { easy: 1, normal: 2, hard: 2 }, respawnMs: { defender: 9000, raider: 12000 } },
+    infiltrate: { TARGETS: 3, DISABLE_MS: 3000, TIME_MS: 360000, RANGE: 44, EXTRACT_HALF: 60, AGGRO: 340,
+      guards: { easy: 1, normal: 2, hard: 2 }, hunterMs: { easy: 30000, normal: 24000, hard: 18000 }, alarmHunterMs: 9000 }
+  };
+  const PLACE = { minBaseDistance: 900, minTargetSpacing: 300, minTargetFromStart: 380, ladderClear: 44, edge: 60, extractInset: 200 };
+
+  // Points the player can reach from the start and come back from (robust
+  // edges both ways): bases, flags, terminals, posts and extraction all sit
+  // on these, clear of ladder feet, cover and the arena edges.
+  function spots(layout, m, SS) {
+    const g = layout.graph;
+    const { surfaces, edges } = g;
+    const startS = SS.surfaceUnder(surfaces, m.start.x, 32, m.start.y);
+    if (!startS) return { startS: null, list: [], both: new Set() };
+    const fwd = SS.reach(edges, startS.id, false, true), back = SS.reach(edges, startS.id, true, true);
+    const both = new Set([...fwd].filter(id => back.has(id)));
+    const cover = layout.solids.filter(o => o.role === 'cover');
+    const list = [];
+    for (const s of surfaces) {
+      if (!both.has(s.id) || s.roles?.has?.('cover') || s.x1 - s.x0 < 96) continue;
+      for (let x = s.x0 + 40; x <= s.x1 - 40; x += 40) {
+        if (x < PLACE.edge || x > m.world.width - PLACE.edge) continue;
+        if (layout.ladders.some(l => Math.abs(l.x + (l.width || 16) / 2 - x) < PLACE.ladderClear && l.top <= s.y + 1 && l.bottom >= s.y - 1)) continue;
+        if (cover.some(o => Math.abs(o.y + o.height - s.y) < 1 && x > o.x - 30 && x < o.x + o.width + 30)) continue;
+        list.push({ x, y: s.y, region: s.id });
+      }
+    }
+    return { startS, list, both };
+  }
+
+  // Every objective point stands on a surface reachable from the start and back.
+  function checkObjectives(type, obj, layout, m, SS) {
+    if (type === 'survival') return [];
+    const reasons = [];
+    if (!obj) return ['no objectives'];
+    const { both } = spots(layout, m, SS);
+    const { surfaces } = layout.graph;
+    const ok = (p, what) => {
+      const s = p && SS.surfaceUnder(surfaces, p.x - 16, 32, p.y);
+      if (!s || !both.has(s.id)) reasons.push(`${what} at ${p ? `${Math.round(p.x)},${p.y}` : '?'} is not reachable from the start and back`);
+    };
+    if (type === 'ctf') {
+      ok(obj.playerBase, 'your base'); ok(obj.enemyBase, 'the hostile base');
+      for (const [p, what] of [[obj.playerBase, 'your base'], [obj.enemyBase, 'the hostile base']]) if (p && p.y !== m.start.y) reasons.push(`${what} is off the floor (raiders must be able to walk to it)`);
+      if (obj.enemyBase && obj.playerBase && Math.abs(obj.enemyBase.x - obj.playerBase.x) < PLACE.minBaseDistance) reasons.push('the bases are too close');
+      (obj.posts || []).forEach((p, i) => ok(p, `defender post ${i + 1}`));
+      if ((obj.posts || []).length < 2) reasons.push('fewer than two defender posts');
+    } else {
+      if ((obj.targets || []).length !== RULES.infiltrate.TARGETS) reasons.push('wrong number of targets');
+      (obj.targets || []).forEach((t, i) => {
+        ok(t, `target ${i + 1}`);
+        if (Math.abs(t.x - (m.start.x + 16)) < PLACE.minTargetFromStart) reasons.push(`target ${i + 1} is too close to the start`);
+        (t.posts || []).forEach((p, k) => ok(p, `target ${i + 1} guard post ${k + 1}`));
+      });
+      ok(obj.extract, 'extraction');
+    }
+    return reasons;
+  }
+
+  // Objectives for a type on a built arena: { ok, reasons, objectives }.
+  function placeObjectives(type, m, layout, SS) {
+    if (type === 'survival') return { ok: true, reasons: [], objectives: null };
+    const { startS, list } = spots(layout, m, SS);
+    if (!startS) return { ok: false, reasons: ['no start surface'], objectives: null };
+    const sx = m.start.x + 16;
+    const W = m.world.width;
+    // The far side: the end of the arena with more room.
+    const side = W - sx > sx ? 1 : -1;
+    const farther = p => (p.x - sx) * side;
+    const postsNear = (c, n, radius, avoid = []) => {
+      const out = [];
+      const pool = list.filter(p => Math.abs(p.x - c.x) <= radius && Math.abs(p.x - c.x) >= 50 && Math.abs(p.x - sx) >= 420)
+        .sort((a, b) => Math.abs(a.x - c.x) + Math.abs(a.y - c.y) * 0.5 - (Math.abs(b.x - c.x) + Math.abs(b.y - c.y) * 0.5));
+      for (const p of pool) {
+        if (out.length >= n) break;
+        if (out.every(q => Math.abs(q.x - p.x) >= 70 || q.y !== p.y) && avoid.every(q => Math.abs(q.x - p.x) >= 50 || q.y !== p.y)) out.push(p);
+      }
+      return out;
+    };
+    let objectives;
+    if (type === 'ctf') {
+      const playerBase = { x: sx, y: m.start.y, region: startS.id };
+      // The hostile base: on the floor (the route every hostile family can
+      // walk: they climb ladders and drop, but don't jump between platforms),
+      // as far from yours as the arena allows.
+      const far = list.filter(p => p.y === m.start.y && farther(p) >= PLACE.minBaseDistance).sort((a, b) => farther(b) - farther(a));
+      const enemyBase = far[0] || null;
+      const posts = enemyBase ? postsNear(enemyBase, 4, 360, [enemyBase]) : [];
+      objectives = { side, playerBase, enemyBase, posts, raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]) };
+    } else {
+      // Terminals on the far side, nearest first and spaced apart; then
+      // extraction near the other end, so the run crosses the arena twice.
+      const pool = list.filter(p => farther(p) >= PLACE.minTargetFromStart).sort((a, b) => farther(a) - farther(b));
+      const span = pool.length ? farther(pool.at(-1)) - farther(pool[0]) : 0;
+      const targets = [];
+      for (let k = 0; k < RULES.infiltrate.TARGETS; k++) {
+        // Aim at evenly spread distances; take the nearest spot to the aim that keeps the spacing, preferring a change of height.
+        const aim = (pool.length ? farther(pool[0]) : 0) + span * (k / Math.max(1, RULES.infiltrate.TARGETS - 1));
+        const cands = pool.filter(p => targets.every(t => Math.abs(t.x - p.x) >= PLACE.minTargetSpacing))
+          .sort((a, b) => Math.abs(farther(a) - aim) - Math.abs(farther(b) - aim) + ((targets.at(-1)?.y === a.y) - (targets.at(-1)?.y === b.y)) * 90);
+        if (cands[0]) targets.push({ ...cands[0] });
+      }
+      targets.sort((a, b) => farther(a) - farther(b));
+      for (const t of targets) t.posts = postsNear(t, RULES.infiltrate.guards.hard, 300, [t]);
+      const ex = side > 0 ? PLACE.extractInset : W - PLACE.extractInset;
+      const extract = list.filter(p => p.y === m.start.y && (p.x - sx) * side < 0).sort((a, b) => Math.abs(a.x - ex) - Math.abs(b.x - ex))[0] || null;
+      objectives = { side, targets, extract };
+    }
+    const reasons = checkObjectives(type, objectives, layout, m, SS);
+    return { ok: !reasons.length, reasons, objectives };
+  }
+
+  // The last resort: objectives on the floor (one continuous route, always
+  // walkable), spaced along it clear of cover and ladder feet.
+  function floorObjectives(type, m, layout) {
+    const sx = m.start.x + 16, W = m.world.width, y = m.start.y;
+    const side = W - sx > sx ? 1 : -1;
+    const cover = layout.solids.filter(o => o.role === 'cover');
+    const clear = x => { for (let d = 0; d < 400; d += 20) for (const xx of [x + d, x - d]) {
+      if (xx < PLACE.edge || xx > W - PLACE.edge) continue;
+      if (cover.some(o => xx > o.x - 30 && xx < o.x + o.width + 30)) continue;
+      if (layout.ladders.some(l => Math.abs(l.x + (l.width || 16) / 2 - xx) < PLACE.ladderClear && l.bottom >= y - 1)) continue;
+      return xx; } return x; };
+    const region = x => layout.graph?.surfaces.find(s => Math.abs(s.y - y) < 0.6 && x >= s.x0 && x <= s.x1)?.id ?? null;
+    const at = x => { const cx = clear(x); return { x: cx, y, region: region(cx) }; };
+    const farEnd = side > 0 ? W - 160 : 160, nearEnd = side > 0 ? PLACE.extractInset : W - PLACE.extractInset;
+    if (type === 'ctf') {
+      const enemyBase = at(farEnd);
+      return { side, playerBase: { x: sx, y, region: region(sx) }, enemyBase, posts: [at(farEnd - side * 140), at(farEnd - side * 260)], raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]), floor: true };
+    }
+    const span = farEnd - (sx + side * PLACE.minTargetFromStart);
+    const targets = [0, 0.5, 1].map(f => { const t = at(sx + side * PLACE.minTargetFromStart + span * f); t.posts = [at(t.x + side * 90), at(t.x - side * 90)]; return t; });
+    return { side, targets, extract: at(nearEnd), floor: true };
+  }
+
+  // Build an arena: the seed's arena if it validates (and, for an objective
+  // type, its objectives place on reachable routes), else up to five derived
+  // seeds, else the known-safe arena (its objectives, or the floor's).
+  // Always returns a layout.
   const ATTEMPTS = 6;
-  function build(stage, seed, SS, config) {
+  function build(stage, seed, SS, config, type = 'survival') {
     const tried = [];
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const s = attempt ? (seed + Math.imul(attempt, 0x9E3779B9)) >>> 0 : seed >>> 0;
@@ -273,12 +439,30 @@
         const m = generate(stage, s);
         const layout = SS.buildAuthored(m, config, { validate: true });
         const reasons = checkArena(layout, m, SS);
-        if (!reasons.length) return { layout, mission: m, seed, attempt, fallback: false, tried };
+        if (!reasons.length) {
+          const placed = placeObjectives(type, m, layout, SS);
+          if (placed.ok) return { layout, mission: m, seed, type, objectives: placed.objectives, attempt, fallback: false, tried };
+          tried.push({ seed: s, reasons: placed.reasons.slice(0, 3) });
+          continue;
+        }
         tried.push({ seed: s, reasons: reasons.slice(0, 3) });
       } catch (error) { tried.push({ seed: s, reasons: [error.message] }); }
     }
     const m = safeArena(stage);
-    return { layout: SS.buildAuthored(m, config, { validate: true }), mission: m, seed, attempt: ATTEMPTS, fallback: true, tried };
+    const layout = SS.buildAuthored(m, config, { validate: true });
+    const placed = placeObjectives(type, m, layout, SS);
+    return { layout, mission: m, seed, type, objectives: placed.ok ? placed.objectives : floorObjectives(type, m, layout), placementFallback: !placed.ok, attempt: ATTEMPTS, fallback: true, tried };
+  }
+
+  // The opponents an objective type fields, in order: drawn from the
+  // destination's wave mixes (so only its registry families), weighted by
+  // how often each appears, seeded by seed, difficulty and VERSION.
+  function roster(stage, seed, difficulty, allowed, n = 64) {
+    const rng = mulberry32((seed ^ hash(`ff-roster:${stage}:${difficulty}:${VERSION}`)) >>> 0);
+    const pool = [];
+    for (const wave of WAVES[stage]) for (const [type, k] of Object.entries(wave.mix)) if (!allowed || allowed.includes(type)) for (let i = 0; i < k; i++) pool.push(type);
+    if (!pool.length) return [];
+    return Array.from({ length: n }, () => pool[Math.floor(rng() * pool.length)]);
   }
 
   // The scheduled roster: per wave, the opponents in spawn order. Seeded by
@@ -298,6 +482,6 @@
     });
   }
 
-  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, generate, safeArena, checkArena, build, schedule, mulberry32 };
+  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, TYPES, RULES, PLACE, generate, safeArena, checkArena, build, schedule, roster, spots, placeObjectives, checkObjectives, floorObjectives, mulberry32 };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceFirefight;
 })(typeof window !== 'undefined' ? window : globalThis);
