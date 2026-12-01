@@ -1,0 +1,40 @@
+ELF SPACE SHIP / SPACE COMMANDO FIREFIGHT
+
+A-rooms
+Four opaque 2560 × 1440 paintings. The docking spine, living deck,
+empty detention and observation deck, and nerve center with escape approach.
+
+B-parallax
+Three standalone transparent layers. Composite the far ship cavity,
+suspended machinery and bridges, and near vault framing in that order
+behind the playable terrain. The VFX sheet and the three individual
+transparent effect exports can be animated independently.
+
+C-terrain
+Use separate collision geometry. Align terrain pieces at the visible
+deck lip. Position the iris leaves with the empty door frame as the
+registration reference.
+
+D-props
+Crop the atlas by actual artwork bounds. Use the same ground anchor
+for flag variants and the same base anchor for the active and disabled
+terminal.
+
+E-preview
+Opaque 960 × 540 map selector.
+
+D-props atlas, visual order from left to right
+1. Containment door · observation window · blank status slab · conduits · ward lamp · wall relief
+2. Bench-bunk · human helmet · scorched crate · vent wisp · violet light pips · failing power arcs
+3. Resupply rack · neutral flag socket · violet flag socket · cyan flag socket · active terminal · disabled terminal
+
+B-parallax effects sheet, from left to right
+Violet haze · energy filaments · dust motes
+
+C-terrain atlas, visual order from left to right
+1. Straight deck · left/right complementary caps · vaulted wall · ceiling
+2. Service hatch · vertical rib · catwalk · ladder · iris-door frame
+3. Two movable iris-door leaves · cell divider · short cover · tall cover
+
+The atlas layout is spatially uneven. Cut each piece by its actual
+alpha bounds and use the frame opening to fit the two movable leaves.
