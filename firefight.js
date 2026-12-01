@@ -171,6 +171,51 @@
           cover: [['barricade', 417, 60, 24]], lanes: [[236, L0], [382, L1], [735, L0]],
           props: [['tank', 206, L1, 87], ['dish', 452, L1, 48], ['junction', 545, L0, 48]], fx: [['rain', 615, 225], ['steam', 214, 478]] }
       ]
+    },
+    'elf-space-ship': {
+      name: 'Elf Space Ship', stage: 'desert', cue: 'elfPowerDown', enemies: ['jungle-dark-elf', 'robot'],
+      start: [1000, 1], recovery: [[1095, L0], [1110, L1]],
+      bases: [150, 3040], targets: [[1485, L1], [2100, L1], [2770, 302]], extract: [3050, L0],
+      art: { backdrop: '#191525', floor: 'deck', decks: { slab: 'deck', catwalk: 'catwalk' },
+        cover: { crate: 'crate', barricade: 'barricade', shield: 'shield' } },
+      layers: ['far-ship-cavity', 'mid-machinery-and-bridges', 'near-vault-framing'],
+      effects: ['haze', 'filaments', 'motes'],
+      frames: {
+        "deck": [2, 2, 140, 43], "left": [146, 2, 135, 132], "right": [290, 2, 140, 132], "wall": [434, 2, 140, 107], "ceiling": [578, 2, 140, 37], "hatch": [722, 2, 140, 109],
+        "rib": [866, 2, 52, 132], "catwalk": [1010, 2, 140, 24], "ladder": [2, 138, 41, 132], "door": [146, 138, 140, 119], "iris-left": [290, 138, 63, 132], "iris-right": [434, 138, 63, 132],
+        "divider": [578, 138, 140, 114], "barricade": [722, 138, 140, 60], "shield": [866, 138, 140, 106], "cell": [1010, 138, 127, 132], "window": [2, 274, 140, 85], "slab": [146, 274, 140, 76],
+        "pipes": [290, 274, 140, 130], "lamp": [434, 274, 67, 132], "relief": [578, 274, 129, 132], "bunk": [722, 274, 140, 84], "helmet": [866, 274, 140, 131], "crate": [1010, 274, 140, 84],
+        "vent": [2, 410, 62, 132], "pips": [146, 410, 140, 35], "arcs": [290, 410, 140, 69], "resupply": [434, 410, 140, 98], "flag-neutral": [578, 410, 80, 132], "flag-hostile": [722, 410, 77, 132],
+        "flag-friendly": [866, 410, 77, 132], "terminal": [1010, 410, 140, 126], "terminal-off": [2, 546, 140, 127]
+      },
+      rooms: [
+        { id: 'docking-spine', label: 'Docking spine', bed: 'elfHull', parallax: true,
+          decks: [['catwalk', 82, L1, 718]], ladders: [[227, L1, L0], [635, L1, L0]],
+          cover: [['crate', 305, 57, 26], ['barricade', 552, 63, 24]],
+          lanes: [[64, L0], [365, L1], [467, L0]],
+          props: [['rib', 123, L0, 170], ['lamp', 396, 438, 56], ['pipes', 715, L1, 46]],
+          fx: [['haze', 330, 317], ['motes', 561, 405]] },
+        { id: 'dark-elf-living-deck', label: 'Dark Elf living deck', bed: 'elfHull',
+          decks: [['slab', 0, L1, 246], ['catwalk', 301, L1, 499]],
+          ladders: [[128, L1, L0], [508, L1, L0]], cover: [['barricade', 383, 58, 22]],
+          lanes: [[665, L1], [742, L0]],
+          props: [['bunk', 220, L0, 51], ['relief', 374, 438, 100], ['lamp', 593, 429, 46]],
+          doors: [['door', ['iris-left', 'iris-right'], 680, L0, 124]], fx: [['motes', 191, 440]] },
+        { id: 'detention-and-observation', label: 'Detention and observation', bed: 'elfHull',
+          decks: [['catwalk', 0, L1, 800], ['slab', 278, 303, 420]],
+          ladders: [[156, L1, L0], [646, L1, L0], [346, 303, L1], [535, 303, L1]],
+          cover: [['shield', 350, 44, 40], ['crate', 548, 50, 24]],
+          lanes: [[64, L0], [246, L1], [431, 303], [742, L0]],
+          props: [['cell', 106, L0, 107], ['divider', 265, L0, 106], ['helmet', 451, L0, 17], ['window', 450, 360, 55], ['lamp', 747, 450, 53]],
+          fx: [['pips', 454, 393], ['motes', 257, 373]] },
+        { id: 'nerve-center-and-escape', label: 'Nerve center and escape', bed: 'elfCore', parallax: true,
+          decks: [['catwalk', 0, L1, 730], ['slab', 165, 302, 467]],
+          ladders: [[101, L1, L0], [654, L1, L0], [248, 302, L1], [550, 302, L1]],
+          cover: [['barricade', 417, 66, 27]],
+          lanes: [[134, L0], [340, L1], [439, 302], [725, L0]],
+          props: [['rib', 200, L0, 150], ['slab', 325, 366, 35], ['pipes', 498, L0, 56], ['hatch', 707, L0, 89]],
+          fx: [['filaments', 245, 353], ['arcs', 486, 281], ['haze', 460, 413]] }
+      ]
     }
   };
   const mapPath = (id, name) => `assets/environments/${id}/runtime/${name}.webp`;
@@ -196,6 +241,13 @@
     { label: 'Rooftop siege', mix: { 'cybercity-thug': 6, 'cybercity-police': 7 }, every: 1250, final: true }
   ];
 
+  WAVES['elf-space-ship'] = [
+    { label: 'Docking patrol', mix: { 'jungle-dark-elf': 3 }, every: 2100, approach: 'ground' },
+    { label: 'Vault sentries', mix: { 'jungle-dark-elf': 3, robot: 2 }, every: 1800, approach: 'upper' },
+    { label: 'Observation sweep', mix: { 'jungle-dark-elf': 5, robot: 2 }, every: 1650, approach: 'upper' },
+    { label: 'Lockdown', mix: { 'jungle-dark-elf': 6, robot: 3 }, every: 1500 },
+    { label: 'Nerve center guard', mix: { 'jungle-dark-elf': 7, robot: 4 }, every: 1400, final: true }
+  ];
   function customArena(id, seed, safe) {
     const map = CUSTOM_MAPS[id], width = map.rooms.length * 800;
     const rng = mulberry32(seed ^ hash(`ff:${id}:${arenaVersion(id)}`));

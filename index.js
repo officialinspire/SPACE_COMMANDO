@@ -5021,6 +5021,10 @@
         obj: layout.arena?.objectives || null,
         roster: type === 'survival' ? [] : FF.roster(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)), rosterIndex: 0
       };
+      // The Elf iris opens in the scenery well
+      // ahead of the player. Collision and objective routes stay open.
+      run.doors = customArenaMap()?.rooms.flatMap((room, i) => (room.doors || []).map(([frame, leaves, at, y, h]) =>
+        ({ frame, leaves, x: layout.rooms[i].x0 + at, y, h, target: false, open: 0 }))) || [];
       const region = p => p ? layout.regions.find(r => r.id === p.region) || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) : null;
       const point = p => p && { x: p.x, y: p.y, reg: region(p) };
       if (type === 'ctf') {
@@ -5048,10 +5052,25 @@
     const ffAlive = role => enemies.filter(e => e.ffRole === role && !e.defeated).length;
     let ffUseTap = false;
 
+    function updateArenaDoors(run, dt) {
+      if (!run.doors.length) return;
+      const still = effectsReduced();
+      const x = player.x + player.width / 2;
+      const y = player.y + player.height;
+      for (const door of run.doors) {
+        const distance = Math.abs(x - door.x);
+        const target = distance < (door.target ? 234 : 210) && Math.abs(y - door.y) < 70;
+        if (target && !door.target) playFoley('shipServo');
+        door.target = target;
+        door.open = still ? Number(target) : clamp(door.open + (target ? 1 : -0.64) * dt / 390, 0, 1);
+      }
+    }
+
     function updateFirefight(dt) {
       const run = ff;
       if (!run || run.result) return;
       run.time += dt;
+      updateArenaDoors(run, dt);
       if (run.phase === 'intro') {
         run.timer -= dt;
         if (run.timer <= 0) {
@@ -8762,6 +8781,28 @@
       ctx.restore();
     }
 
+    function drawArenaDoors(room) {
+      const frames = customArenaMap().frames;
+      for (const door of ff.doors) {
+        const { x, y, h, open, frame, leaves } = door;
+        if (x < room.x0 || x >= room.x1) continue;
+        const rect = frames[frame];
+        const w = h * rect[2] / rect[3];
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x - w * 0.4, y - h * 0.87, w * 0.8, h * 0.84);
+        ctx.clip();
+        if (leaves.length === 1) arenaProp(leaves[0], x, y - h * (0.04 + open * 0.84), h * 0.83);
+        else {
+          const offset = w * (0.19 + open * 0.47);
+          arenaProp(leaves[0], x - offset, y - 4, h * 0.84);
+          arenaProp(leaves[1], x + offset, y - 4, h * 0.84);
+        }
+        ctx.restore();
+        arenaProp(frame, x, y, h);
+      }
+    }
+
     function drawArenaBackdrop(view) {
       const map = customArenaMap();
       const images = arenaArt[ffMapId]?.images || {};
@@ -8804,6 +8845,7 @@
           ctx.globalAlpha = 0.78;
           arenaProp(sprite, x0 + at, y, h);
         }
+        if (ff?.doors.length) drawArenaDoors(room);
         for (const [kind, at, y] of def.fx) {
           const x = x0 + at;
           const wave = still ? 0 : Math.sin(now * 0.6 + x * 0.014);
@@ -8811,7 +8853,8 @@
           const image = images[kind === 'snow' ? `snow-${(i + (at > 300 ? 2 : 0)) % 4 + 1}` : kind];
           ctx.globalAlpha = still ? 0.16 : 0.18 + wave * 0.08;
           if (image) {
-            const w = kind === 'rain' || kind === 'snow' ? 260 : kind === 'jade' ? 95 : 66;
+            const widths = { haze: 250, motes: 175, filaments: 114 };
+            const w = kind === 'rain' || kind === 'snow' ? 260 : kind === 'jade' ? 95 : widths[kind] || 66;
             const h = w * image.height / image.width;
             const weather = kind === 'rain' || kind === 'snow';
             if (weather) ctx.globalAlpha = 0.29 * Math.sin(drift * Math.PI);
@@ -8819,6 +8862,10 @@
             const dy = kind === 'rain' ? (drift - 0.5) * 64 : wave * 7;
             ctx.drawImage(image, x - w / 2 + dx, y - h / 2 + dy, w, h);
           } else if (kind === 'steam') arenaProp('vent', x, y - wave * 7, 53);
+          else if (kind === 'arcs' || kind === 'pips') {
+            ctx.globalAlpha = still ? 0.12 : 0.16 + wave * 0.12;
+            arenaProp(kind, x, y, kind === 'arcs' ? 34 : 13);
+          }
           else if (kind === 'beacon') {
             const glow = ctx.createRadialGradient(x, y, 1, x, y, 28);
             glow.addColorStop(0, '#ffd080');
@@ -9939,7 +9986,7 @@
       return 0;
     }
 
-    function selectRow(index) {
+    function selectRow(index, preview = true) {
       if (gameState === 'start') startMenuSelection = index;
       if (gameState === 'menu') mainMenuSelection = index;
       if (gameState === 'settings') settingsSelection = index;
@@ -9950,7 +9997,7 @@
       }
       if (gameState === 'ffsetup') {
         ffSetup.row = index;
-        if (index < ffMaps.length) ffSetup.dest = ffMaps[index].id;
+        if (preview && index < ffMaps.length) ffSetup.dest = ffMaps[index].id;
       }
       if (gameState === 'gameover') endSelection = index;
     }
@@ -10263,7 +10310,9 @@
       const value = detail ? element('span', 'menu-detail') : null;
       if (value) row.append(value);
       row.addEventListener('focus', () => {
-        selectRow(index);
+        // Fitting a tab can restore focus to a different destination row.
+        // Keep the chosen map until a deliberate selection or arrow move.
+        selectRow(index, false);
         syncMenu();
       });
       row.addEventListener('click', () => {
@@ -10466,7 +10515,7 @@
     const isShown = el => Boolean(el && el.getClientRects().length && !el.closest('[hidden]'));
     function focusFirstVisible() {
       const first = menuRows.findIndex(r => r && isShown(r.row) && !r.row.disabled);
-      if (first >= 0) { selectRow(first); syncMenu(); menuRows[first].row.focus({ preventScroll: true }); }
+      if (first >= 0) { selectRow(first, false); syncMenu(); menuRows[first].row.focus({ preventScroll: true }); }
       else menuView?.tabs[menuView.active].button?.focus({ preventScroll: true });
     }
     // Bring the selected row into view: its tab, then its page.

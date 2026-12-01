@@ -33,7 +33,7 @@ const json = f => JSON.parse(read(f));
 const exists = f => fs.existsSync(path.join(ROOT, f));
 const size = f => fs.statSync(path.join(ROOT, f)).size;
 const hash = f => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, f))).digest('hex').slice(0, 12);
-export const GROUPS = ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'neo-hong-kong', 'films', 'fallback'];
+export const GROUPS = ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'neo-hong-kong', 'elf-space-ship', 'films', 'fallback'];
 const STAGE_IDS = ['station', 'jungle', 'cyber', 'desert'];
 
 function data() {

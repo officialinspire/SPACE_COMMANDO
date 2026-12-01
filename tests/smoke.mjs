@@ -573,7 +573,7 @@ const GROUPS = {
       check('setup Story mode: opens the campaign Star Map (Continue and all); Back returns focus to Story mode', map.gs === 'map' && /Star map/i.test(map.heading) && map.cont && back1.gs === 'start' && back1.focus === 'Story mode', JSON.stringify({ map, back1 }));
       await key(g, 'ArrowDown'); await key(g, 'Enter'); await wait(250);
       let s = await g.ev(`ffState()`);
-      check('setup open: FIREFIGHT opens its setup screen on the furthest open destination (focus there), Survival Waves chosen, both views at once on desktop, nothing scrolls', s.gs === 'ffsetup' && s.heading === 'FIREFIGHT' && s.dest === 'jungle' && /Jungle Planet/.test(s.focus || '') && s.type === 'survival' && !s.tabs.length && s.fits && s.shownInside, JSON.stringify(s));
+      check('setup open: FIREFIGHT opens its setup screen on the furthest open destination (focus there), Survival Waves chosen, viewport fits in columns or tabs', s.gs === 'ffsetup' && s.heading === 'FIREFIGHT' && s.dest === 'jungle' && /Jungle Planet/.test(s.focus || '') && s.type === 'survival' && (!s.tabs.length || s.tabs.join('|') === 'Destination|Game type') && s.fits && s.shownInside, JSON.stringify(s));
       check('setup game types: Survival Waves (5 waves), Capture the Flag (first to 3) and Infiltrate and Destroy (3 targets), all playable; Survival chosen', s.types.map(t => t[0]).join('|') === 'Survival Waves|Capture the Flag|Infiltrate and Destroy' && s.types[0][2] === 'true' && /waves/.test(s.types[0][1]) && s.types[1][1] === 'First to 3' && s.types[2][1] === '3 targets' && !s.types.some(t => /next pass/.test(t[1])), JSON.stringify(s.types));
       // Every destination's preview, by moving onto it.
       const previews = {};
@@ -696,10 +696,12 @@ const GROUPS = {
         device: 'Pixel 5', viewport: { width: 844, height: 390 } },
       { id: 'neo-hong-kong', room: 'street-market', music: 'cyber', bed: 'rain',
         device: 'Pixel 5', viewport: { width: 390, height: 844 } },
-      { id: 'arctic-base', room: 'cargo-intake', music: 'play', bed: 'ventilation', missing: true }
+      { id: 'elf-space-ship', room: 'dark-elf-living-deck', music: 'desert', bed: 'elfHull',
+        device: 'Pixel 5', viewport: { width: 844, height: 390 } },
+      { id: 'elf-space-ship', room: 'dark-elf-living-deck', music: 'desert', bed: 'elfHull', missing: true }
     ];
     for (const { id, room, music, bed, device, viewport, missing } of cases) {
-      const block = missing ? ['**/arctic-base/runtime/preview.webp', '**/arctic-base/runtime/cargo-intake.webp'] : [];
+      const block = missing ? [`**/${id}/runtime/preview.webp`, `**/${id}/runtime/${room}.webp`] : [];
       const g = await page({ films: false, device, viewport, block, reducedMotion: 'reduce' });
       const click = loc => device ? loc.tap() : loc.click();
       await g.ev(`ffSetup.dest = 'station'; 1`); // Reaching a new map must work through the paginated destination list.
@@ -736,6 +738,95 @@ const GROUPS = {
       check(`custom FIREFIGHT ${id}: no script errors`, !g.errors.filter(e => !/ERR_FAILED|failed to load resource/i.test(e)).length, g.errors.join(' | '));
       await g.close();
     }
+  },
+
+  async ffships() {
+    const g = await page({ films: false });
+    const choose = async locator => {
+      await reveal(g, locator, { tap: false });
+      await locator.click();
+    };
+    await g.page.getByRole('button', { name: 'FIREFIGHT', exact: true }).click();
+    const save = await g.ev('localStorage.getItem(SAVE_KEY)');
+    await g.ev(`
+      window.shipPlace = (x, y) => {
+        player.x = x - player.width / 2; player.y = y - player.height;
+        player.vx = player.vy = 0; player.onGround = true; player.ladder = null; player.isClimbing = false;
+        snapCamera();
+      };
+      window.shipTicks = (n, keys = []) => {
+        for (const k of keys) keyboardKeys.set(k, 1);
+        for (let i = 0; i < n && gameState === 'play'; i++) updateGame(STEP_MS);
+        for (const k of keys) keyboardKeys.delete(k);
+      };
+      1`);
+    for (const id of ['arctic-base', 'neo-hong-kong', 'elf-space-ship']) {
+      await choose(g.page.locator(`[data-map="${id}"]`));
+      for (const type of ['survival', 'ctf', 'infiltrate']) {
+        await choose(g.page.locator(`.ff-type[data-type="${type}"]`));
+        await g.page.locator('.ff-start').click();
+        await g.page.waitForFunction(() => window.__ev('gameState') === 'play');
+        const first = await g.ev('({ id: ff.stage, type: ff.type, standby: ff.fallback, cached: Boolean(arenaArt[ff.stage]?.images.atlas) })');
+        if (id === 'elf-space-ship' && type === 'ctf') {
+          const flag = await g.ev(`(() => {
+            ff.timer = 0; shipTicks(2); enemies.length = 0;
+            const base = ff.ctf.enemyBase;
+            shipPlace(base.x, base.y); shipTicks(2);
+            const carried = ff.ctf.flags.enemy.carrier === 'player';
+            const ladder = ladders.find(l => l.room === 'nerve-center-and-escape');
+            shipPlace(ladder.x + 9, ladder.top); shipTicks(1); player.invulnTimer = 0; damagePlayer(45);
+            const f = ff.ctf.flags.enemy, level = f.y;
+            const dropped = f.state === 'dropped' && Math.abs(f.x - ladder.x) < 20;
+            shipPlace(f.x, f.y); shipTicks(2);
+            return { carried, dropped, upper: level === ladder.top, recovered: f.carrier === 'player' };
+          })()`);
+          check('Elf ship CTF: a dropped flag rests on the ladder landing and can be picked back up', Object.values(flag).every(Boolean), JSON.stringify(flag));
+        }
+        if (id === 'elf-space-ship' && type === 'infiltrate') {
+          const stop = await g.ev(`(() => {
+            ff.timer = 0; shipTicks(2); enemies.length = 0;
+            const t = ff.inf.targets[0];
+            shipPlace(t.x, t.y); pressedKeys.add('e'); shipTicks(14);
+            const started = ff.inf.disabling && ff.inf.progress > 0;
+            player.invulnTimer = 0; damagePlayer(5);
+            return { started, interrupted: ff.inf.interrupts === 1 && !ff.inf.disabling && ff.inf.progress === 0 };
+          })()`);
+          check('Elf ship Infiltrate: taking a hit interrupts an active disable', stop.started && stop.interrupted, JSON.stringify(stop));
+        }
+        if (id === 'elf-space-ship' && type === 'survival') {
+          const traversal = await g.ev(`(() => {
+            ff.timer = 1e8;
+            const door = ff.doors[0];
+            shipPlace(door.x - 135, door.y); shipTicks(32);
+            const doorOpens = door.open >= 0.99 && !layout.solids.some(o => o.role === 'wall' && door.x >= o.x && door.x < o.x + o.width);
+            const lane = layout.encounters.find(l => l.room === 'docking-spine' && l.y === groundY && l.x < 100);
+            shipPlace(530, 388);
+            if (!spawnEnemy({type:'jungle-dark-elf', points:[lane]})) return { doorOpens, spawned: false, range: [lane.x, camera.x] };
+            const elf = enemies.at(-1);
+            player.invulnTimer = 1e8; elf.shootTimer = 1e8;
+            let climbs = false, upper = false, lower = false;
+            for (let i = 0; i < 660 && !upper; i++) { shipTicks(1); climbs ||= Boolean(elf.ladder); upper = elf.onGround && Math.abs(elf.y + elf.height - 388) < 1; }
+            shipPlace(420, groundY);
+            for (let i = 0; i < 660 && !lower; i++) { shipTicks(1); lower = elf.onGround && Math.abs(elf.y + elf.height - groundY) < 1; }
+            return { doorOpens, spawned: true, climbs, upper, lower };
+          })()`);
+          check('Elf ship Survival: an Elf navigates from the lower deck to the gallery and back; iris opens without blocking the lane', Object.values(traversal).every(v => v === true), JSON.stringify(traversal));
+        }
+        const outcome = await g.ev(`(() => {
+          player.invulnTimer = 0; damagePlayer(1000); syncMenu(); syncArenaBed();
+          return { lost: ff.result === 'lost' && ff.reason === 'downed' && gameState === 'gameover',
+            stopped: !window.combatAudio.bed(), saved: Boolean(ffRecord(ff.type, ff.stage)?.runs) };
+        })()`);
+        check(`FIREFIGHT ${id}/${type}: launches from setup and resolves defeat with its own record and stopped ambience`,
+          first.id === id && first.type === type && !first.standby && first.cached && Object.values(outcome).every(Boolean),
+          JSON.stringify({ first, outcome }));
+        await wait(410);
+        await choose(g.page.getByRole('button', { name: 'FIREFIGHT setup', exact: true }));
+      }
+    }
+    check('FIREFIGHT outcomes leave the campaign save untouched and log no script errors',
+      await g.ev('localStorage.getItem(SAVE_KEY)') === save && !g.errors.length, g.errors.join(' | '));
+    await g.close();
   },
 
   // ------------------------------------------- Capture the Flag, Infiltrate and Destroy

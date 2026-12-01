@@ -439,6 +439,16 @@
   const FX_RECIPES = {
     arcticBeacon: (ctx, out, t) => arenaSignal(ctx, out, t, 523, 784),
     districtRelay: (ctx, out, t) => arenaSignal(ctx, out, t, 659, 440),
+    elfPowerDown: (ctx, out, t) => arenaSignal(ctx, out, t, 348, 185),
+    shipServo(ctx, out, t) {
+      const dur = 0.32;
+      const tone = osc(ctx, 'triangle', 185, t, dur);
+      tone.frequency.exponentialRampToValueAtTime(86, t + dur);
+      const gain = ctx.createGain();
+      env(gain.gain, t, [[0, 0], [0.05, 0.28], [0.19, 0.22], [dur, 0]]);
+      tone.connect(gain).connect(out);
+      return dur;
+    },
     // Ground jump: a boot pushing off (a short low thump with a rubber scuff)
     // and the kit settling (two small metallic ticks). About 0.12 s.
     jumpGround(ctx, out, t) {
@@ -560,6 +570,8 @@
   // Volume, group and minimum gap (s) per foley cue.
   const FX = {
     arcticBeacon: [0.32, 'arena', 0.75], districtRelay: [0.28, 'arena', 0.75],
+    elfPowerDown: [0.29, 'arena', 0.75],
+    shipServo: [0.23, 'foley', 0.45],
     jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], landHard: [0.42, 'foley', 0.25], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
     suitHit: [0.42, 'self', 0.12], pickupAmmo: [0.5, 'pickup', 0.06], pickupGold: [0.2, 'pickup', 0.06], pickupHealth: [0.26, 'pickup', 0.06]
   };
@@ -607,7 +619,9 @@
     ventilation: { volume: 0.042, band: 'bandpass', cutoff: 440, q: 0.7, hum: 123, tone: 0.12 },
     generator:   { volume: 0.046, band: 'lowpass', cutoff: 350, hum: 97, tone: 0.21 },
     rain:        { volume: 0.061, band: 'bandpass', cutoff: 1700, q: 0.5 },
-    transit:     { volume: 0.047, band: 'lowpass', cutoff: 295, hum: 85, tone: 0.16 }
+    transit:     { volume: 0.047, band: 'lowpass', cutoff: 295, hum: 85, tone: 0.16 },
+    elfHull:     { volume: 0.043, band: 'bandpass', cutoff: 285, q: 0.65, hum: 92, tone: 0.27 },
+    elfCore:     { volume: 0.056, band: 'bandpass', cutoff: 405, q: 1.3, hum: 112, tone: 0.23 }
   };
   let bed = null;
   function stopBed() {
