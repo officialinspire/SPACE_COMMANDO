@@ -1349,3 +1349,22 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 /* Narrow screens never put the two setup columns side by side (they would
    overlap); stacked, the fitter switches to Destination / Game type tabs. */
 @media (max-width: 700px) { .ff-body { grid-template-columns: 1fr; } }
+
+/* Local profile selector and its contained edit window. */
+.profiles-panel { width: min(100%, 550px); }
+.profile-slots { display: grid; gap: 8px; margin-bottom: 12px; }
+.profile-slot { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-height: 46px; text-align: left; overflow-wrap: anywhere; }
+.profile-slot small { color: #a6bacd; font-size: 0.75rem; }
+.profile-slot[aria-pressed="true"] { border-color: #e1af64; background: #293343; }
+.profile-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-controls > button { min-height: 44px; flex: 1 1 auto; }
+.profile-active, .profile-notice { margin: 0.45rem 0 0; font-size: 0.84rem; color: #b9c9d8; }
+.profile-notice:empty { display: none; }
+.profile-dialog { width: min(90vw, 400px); max-height: 94dvh; color: #e4eef5; background: #172533; border: 1px solid #9b784d; padding: 1rem; }
+.profile-dialog::backdrop { background: #02070cbd; }
+.profile-dialog h3 { margin-top: 0; overflow-wrap: anywhere; }
+.profile-form label { display: grid; gap: 6px; margin: 0 0 12px; }
+.profile-form input { width: 100%; box-sizing: border-box; margin: 0; padding: 9px; background: #0e1823; border: 1px solid #64798d; color: #fff; font: inherit; }
+@media (orientation: landscape) and (max-height: 440px) {
+  .profile-slots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

@@ -205,7 +205,6 @@
   const SAVE_VERSION = 1;
   const WEAPON_KEYS = ['pistol', 'rifle', 'shotgun', 'laser'];
   let storageNotice = '';
-  let memorySave = null;
   const saveStorage = (() => {
     try {
       const probe = '__space-commando-probe__';
@@ -217,6 +216,9 @@
       return null;
     }
   })();
+  const FF_BEST_KEY = 'space-commando.firefight';
+  let activeProfile = null;
+  let profiles;
 
   const STORY = window.SpaceStory;
 
@@ -279,14 +281,11 @@
     return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve, grenades };
   }
 
-  function loadCampaign() {
-    let text = memorySave;
-    if (saveStorage) {
-      try { text = saveStorage.getItem(SAVE_KEY); } catch { text = memorySave; }
-    }
-    if (!text) return freshCampaign();
+  function loadCampaign() { return readCampaign(activeProfile?.campaign); }
+
+  function readCampaign(data) {
+    if (!data) return freshCampaign();
     try {
-      const data = JSON.parse(text);
       if (data?.version !== SAVE_VERSION) throw new Error('version');
       // Clears are a prefix of the route, and only clears unlock the next
       // stage, so an edited unlock list can't skip ahead.
@@ -314,16 +313,29 @@
   // True when the write reached durable storage; false when progress lasts
   // for this session only (no storage, or the write failed).
   function saveCampaign(campaign) {
-    const text = JSON.stringify({ version: SAVE_VERSION, ...campaign });
-    memorySave = text;
-    if (!saveStorage) return false;
-    try {
-      saveStorage.setItem(SAVE_KEY, text);
-      return true;
-    } catch {
-      storageNotice = 'Progress couldn’t be saved. It lasts until you close the page.';
-      return false;
+    if (!activeProfile) return false;
+    activeProfile.campaign = { version: SAVE_VERSION, ...campaign };
+    return profiles.flush();
+  }
+
+  function readFirefightBests(raw) {
+    const clean = { version: 1, stages: {}, types: { ctf: {}, infiltrate: {} } };
+    if (raw?.version !== 1) return clean;
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+    const fields = { survival: ['bestWaves'], ctf: ['bestCaptures', 'bestMargin'], infiltrate: ['bestTargets'] };
+    for (const type of Object.keys(fields)) {
+      const source = type === 'survival' ? raw.stages : raw.types?.[type];
+      const target = type === 'survival' ? clean.stages : clean.types[type];
+      for (const [id, value] of Object.entries(source || {})) {
+        if (!/^[a-z][a-z0-9-]{0,39}$/.test(id) || ['constructor', 'prototype'].includes(id) || !value || typeof value !== 'object') continue;
+        const runs = count(value.runs);
+        target[id] = { runs, wins: Math.min(count(value.wins), runs),
+          bestTime: Number.isSafeInteger(value.bestTime) && value.bestTime >= 0 ? value.bestTime : null };
+        for (const field of fields[type]) target[id][field] = field === 'bestMargin'
+          ? (Number.isSafeInteger(value[field]) ? value[field] : null) : count(value[field]);
+      }
     }
+    return clean;
   }
 
   // How each kit's sprites map onto the game. Rectangles come from
@@ -1688,7 +1700,7 @@
         }
       } else if (gameState === 'start') {
         // Start menu options: 0 Story mode (the Star Map), 1 FIREFIGHT, 2 Settings, 3 Credits
-        const optionsCount = 4;
+        const optionsCount = START_OPTIONS.length;
         if (e.key === 'ArrowUp') {
           startMenuSelection = (startMenuSelection + optionsCount - 1) % optionsCount;
         } else if (e.key === 'ArrowDown') {
@@ -1704,6 +1716,8 @@
             gameState = 'settings';
           } else if (startMenuSelection === 3) {
             openCredits('start');
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Change Profile')) {
+            gameState = 'profiles';
           }
           uiCue('confirm');
         }
@@ -1787,6 +1801,13 @@
     const scrollKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'];
     document.addEventListener('keydown', e => {
       if (document.body.dataset.boot !== 'ready') return;
+      if (gameState === 'profiles' || gameState === 'record') {
+        if (e.key === 'Escape' && activeProfile && !document.querySelector('dialog[open]')) {
+          gameState = 'start';
+          syncMenu();
+        }
+        return;
+      }
       const key = gameplayKey(e.key);
       if (e.target?.closest?.('button') && (key === 'Space' || key === 'Enter')) return;
       if (scrollKeys.includes(key)) e.preventDefault();
@@ -2197,7 +2218,7 @@
     // 'menu'   – pause menu invoked with Escape
     // 'settings' – game settings menu
     // 'gameover' – player has died
-    let gameState = 'start';
+    let gameState = 'profiles';
     // Selection indices for various menus
     let menuSelection = 0;        // for shop menu (weapon list)
     let mainMenuSelection = 0;    // for pause menu options
@@ -2370,15 +2391,15 @@
       const P = window.commandoPreload;
       if (preparing) return;
       if (!decode && (!P || !id || P.ready(id))) { go(); return; }
-      preparing = { id, name, from: gameState };
+      const request = preparing = { id, name, from: gameState, profile: activeProfile };
       syncMenu();
       (async () => {
         if (P && !P.ready(id)) await P.ensure(id);
         if (decode) await decode();
       })().finally(() => {
-        const p = preparing;
+        if (preparing !== request) return;
         preparing = null;
-        if (p && gameState === p.from) go(); else syncMenu();
+        if (gameState === request.from && activeProfile === request.profile) go(); else syncMenu();
       });
     }
     function preparingText() {
@@ -5007,7 +5028,6 @@
     // for 20 s, or idle for 30 s (neither hit nor attacking), goes back to
     // the queue to re-enter from a fair lane (twice), then is given up too.
     let ff = null;
-    const FF_BEST_KEY = 'space-commando.firefight';
     const FF_RULES = FF?.RULES || {};
     function newFirefightRun() {
       const stageId = ffMapId;
@@ -5493,16 +5513,7 @@
     // Records, by game type and destination, under their own key (the
     // campaign save is never touched). Survival's stay under `stages`, where
     // they always were; the other types under `types.<type>`.
-    function loadFirefightBests() {
-      const fresh = () => ({ version: 1, stages: {}, types: { ctf: {}, infiltrate: {} } });
-      try {
-        const raw = JSON.parse(localStorage.getItem(FF_BEST_KEY) || 'null');
-        if (!raw || raw.version !== 1 || !raw.stages || typeof raw.stages !== 'object') return fresh();
-        const types = raw.types && typeof raw.types === 'object' ? raw.types : {};
-        raw.types = { ctf: types.ctf && typeof types.ctf === 'object' ? types.ctf : {}, infiltrate: types.infiltrate && typeof types.infiltrate === 'object' ? types.infiltrate : {} };
-        return raw;
-      } catch { return fresh(); }
-    }
+    function loadFirefightBests() { return readFirefightBests(activeProfile?.firefight); }
     let firefightBests = loadFirefightBests();
     const ffRecords = type => (type === 'survival' || !type ? firefightBests.stages : firefightBests.types[type]);
     const ffRecord = (type, stage) => ffRecords(type)?.[stage];
@@ -5538,7 +5549,7 @@
         best.bestWaves = Math.max(best.bestWaves, run.cleared);
         if (won) { best.wins++; best.bestTime = best.bestTime === null ? t : Math.min(best.bestTime, t); }
       }
-      try { localStorage.setItem(FF_BEST_KEY, JSON.stringify(firefightBests)); } catch { /* bests stay for the session */ }
+      if (activeProfile) { activeProfile.firefight = firefightBests; profiles.flush(); }
       showEnd('firefight');
     }
     // A record in a few words: for a destination row (short) or a status line.
@@ -10564,6 +10575,122 @@
       parent.append(back);
     }
 
+    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Change Profile'];
+
+    function selectProfile(slot) {
+      if (!slot || !profiles.slots.includes(slot)) return;
+      preparing = null;
+      resetRunState();
+      playMode = 'campaign';
+      ff = null;
+      ffMapId = null;
+      sessionEntry = null;
+      checkpointReset = false;
+      ffSetup.dest = null;
+      ffSetup.type = 'survival';
+      ffSetup.row = mapRow = mapPick = startMenuSelection = 0;
+      activeProfile = slot;
+      campaign = loadCampaign();
+      firefightBests = loadFirefightBests();
+      stageIndex = 0;
+      generateEnvironment();
+      snapCamera();
+      gameState = 'start';
+      uiCue('confirm');
+      syncMenu();
+    }
+
+    function buildProfiles(panel) {
+      const slots = element('div', 'profile-slots');
+      const controls = element('div', 'profile-controls');
+      const notice = element('p', 'profile-notice', storageNotice);
+      notice.setAttribute('role', 'status');
+      panel.append(slots, controls, notice);
+      const button = (parent, text, action) => {
+        const b = element('button', 'system-button', text);
+        b.type = 'button';
+        parent.append(b);
+        b.addEventListener('click', action);
+        return b;
+      };
+      let index = Math.max(0, profiles.slots.indexOf(activeProfile));
+      function edit(slot, remove = false) {
+        const dialog = element('dialog', 'profile-dialog');
+        const heading = element('h3', '', remove ? `Delete ${slot.name}?` : slot ? 'Rename profile' : 'Create profile');
+        dialog.append(heading);
+        dialog.setAttribute('aria-label', heading.textContent);
+        const form = element('form', 'profile-form');
+        dialog.append(form);
+        const input = element('input', '');
+        if (remove) form.append(element('p', '', 'This removes the campaign, FIREFIGHT records, and awards in this slot.'));
+        else {
+          const label = element('label', '', 'Profile name');
+          input.maxLength = 20;
+          input.value = slot?.name || `Commando ${index + 1}`;
+          input.required = true;
+          input.name = 'profileName';
+          label.append(input);
+          form.append(label);
+        }
+        const actions = element('div', 'profile-controls');
+        button(actions, 'Cancel', () => dialog.close());
+        const confirm = element('button', 'system-button', remove ? 'Delete profile' : 'Save profile');
+        confirm.type = 'submit';
+        actions.append(confirm);
+        form.append(actions);
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          if (!remove && !input.value.trim()) { input.focus(); return; }
+          if (remove) {
+            profiles.remove(slot);
+            if (slot === activeProfile) activeProfile = null;
+          } else if (slot) profiles.rename(slot, input.value);
+          else {
+            const created = profiles.create(index, input.value);
+            dialog.close();
+            selectProfile(created);
+            return;
+          }
+          dialog.close();
+          render(true);
+        });
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+        panel.append(dialog);
+        dialog.showModal();
+        if (remove) actions.firstElementChild.focus();
+        else { input.focus(); input.select(); }
+      }
+
+      function render(focus = false) {
+        slots.replaceChildren();
+        controls.replaceChildren();
+        notice.textContent = storageNotice;
+        profiles.slots.forEach((slot, i) => {
+          const b = button(slots, slot?.name || `Slot ${i + 1} · Empty`, () => {
+            index = i;
+            render(true);
+          });
+          b.classList.add('profile-slot');
+          b.setAttribute('aria-pressed', String(i === index));
+          if (slot) {
+            const wins = Object.values(slot.firefight?.stages || {}).concat(...Object.values(slot.firefight?.types || {}).map(v => Object.values(v || {})))
+              .reduce((n, best) => n + (Number.isInteger(best?.wins) ? best.wins : 0), 0);
+            b.append(element('small', '', `${slot.campaign?.cleared?.length || 0}/4 missions · ${wins} FIREFIGHT wins`));
+          }
+        });
+        const slot = profiles.slots[index];
+        button(controls, slot ? 'Select profile' : 'Create profile', () => slot ? selectProfile(slot) : edit(null)).classList.add('primary');
+        if (slot) {
+          button(controls, 'Rename', () => edit(slot));
+          button(controls, 'Delete', () => edit(slot, true));
+        }
+        if (activeProfile) button(controls, 'Back', () => { gameState = 'start'; syncMenu(); });
+        if (focus) slots.children[index].focus({ preventScroll: true });
+      }
+      render();
+      slots.children[index].focus({ preventScroll: true });
+    }
+
     function buildMenu(mode) {
       menuRows = [];
       menuView = null;
@@ -10579,10 +10706,17 @@
       const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ffHeading() }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
         start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', ffsetup: 'FIREFIGHT', credits: 'Credits',
-        gameover: endHeading
+        profiles: 'Select Profile', record: 'Service Record', gameover: endHeading
       }[mode]);
       heading.id = 'menu-heading';
       panel.setAttribute('aria-labelledby', heading.id);
+      if (mode === 'profiles') {
+        panel.classList.add('profiles-panel');
+        panel.append(heading);
+        menuLayer.append(panel);
+        buildProfiles(panel);
+        return;
+      }
       menuLayer.append(panel);
       // A short tactical label above each heading.
       const kicker = {
@@ -10696,7 +10830,7 @@
       }
       const options = element('div', 'menu-options');
       const labels = {
-        start: ['Story mode', 'FIREFIGHT', 'Settings', 'Credits'],
+        start: START_OPTIONS,
         menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings'],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
         gameover: endOptions.map(([label]) => label)
@@ -10746,6 +10880,7 @@
         const report = [...panel.querySelectorAll('.gameover-story, .gameover-summary, .gameover-card')];
         if (report.length) setupViews(panel, { tabs: [{ label: 'Report', items: report }], label: 'Report', pagerBefore: options });
       }
+      if (mode === 'start') panel.append(element('p', 'profile-active', activeProfile?.name || ''));
       if (mode === 'start' && !isMobile) {
         panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
@@ -10818,6 +10953,11 @@
       }
     }
 
+    profiles = SpaceProfiles.open(saveStorage, text => { storageNotice = text; }, {
+        campaignKey: SAVE_KEY, firefightKey: FF_BEST_KEY,
+        campaign: raw => raw?.version === SAVE_VERSION ? { version: SAVE_VERSION, ...readCampaign(raw) } : null,
+        firefight: raw => raw?.version === 1 ? readFirefightBests(raw) : null
+      });
     document.addEventListener('commando-ready', () => syncMenu());
     motionPreference.addEventListener?.('change', () => syncMenu());
     syncMenu();
