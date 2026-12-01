@@ -1,0 +1,52 @@
+SPACE COMMANDO FIREFIGHT
+HUMAN SPACE SHIP
+
+A-rooms
+Five separate opaque 2560 × 1440 PNG paintings. Use these as room
+backdrops. Set collision surfaces independently and align usable
+decks to the foreground tile layer.
+
+B-parallax
+Three transparent 2172 × 724 PNG layers. Order back to front:
+far-hull.png, middle-machinery.png, near-gantry.png.
+Apply different camera-scroll speeds to each layer. The open alpha
+areas let the room and combat lane show through.
+
+B-parallax/effects
+The source effects sheet has four quadrants. The sprites subfolder
+contains separately padded transparent PNG crops for cyan indicator
+glow, vent steam, cool engine shimmer, and amber warning glow.
+These are static effect elements for runtime animation.
+
+C-terrain/terrain-and-structures.png
+1920 × 960 PNG. Five columns and three rows, 384 × 320 per cell.
+Each sprite is centered within its cell. Read left to right.
+
+  Row 1   Armored deck run | Left deck cap | Right deck cap |
+          Engine catwalk | Hangar ramp
+  Row 2   Ceiling beam | Wall panel | Service ladder |
+          Personnel hatch frame | Personnel hatch leaf
+  Row 3   Blast-door frame | Blast-door leaf | Guardrail |
+          Low cover | Tall cover
+
+Align deck tops and place deck segments at the visible join edges.
+The two interior deck edges and the caps have the same deck profile.
+Use the door frames as separate sprites and center each leaf behind
+its matching frame. The frame apertures are transparent.
+
+D-props/props-objectives-and-effects.png
+1920 × 1280 PNG. Six columns and four rows, 320 × 320 per cell.
+Each sprite is centered within its cell. Read left to right.
+
+  Row 1   Command chair | Station console | Blank tactical display |
+          Armory locker | Inspection bench | Shuttle service cart
+  Row 2   Wheel chock | Tie-down point | Engine casing |
+          Valve manifold | Wall conduit | Bunk
+  Row 3   Footlocker | Mess table | Low steam | Warning glow |
+          Fleet resupply cabinet | Neutral flag pedestal
+  Row 4   Cyan flag pedestal | Amber flag pedestal |
+          Functional control relay | Disabled control relay |
+          Empty | Empty
+
+E-preview/map-select-preview.png
+Opaque 960 × 540 PNG of the hangar and command deck for map selection.
