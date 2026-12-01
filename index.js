@@ -433,7 +433,7 @@
   // Decor names a sprite as `<set>:<name>`: props, city and ruins name these
   // sets; kit names the stage's own objects atlas.
   const SET_ALIAS = { props: 'industrial-props', city: 'cyberpunk-city-strips', ruins: 'desert-temple-ruins-strips' };
-  const STAGE_SETS = { station: ['industrial-props'], jungle: ['industrial-props'], cyber: ['industrial-props', 'cyberpunk-city-strips'], desert: ['desert-temple-ruins-strips'] };
+  const STAGE_SETS = { station: ['industrial-props', 'station-field-details'], jungle: ['industrial-props', 'jungle-field-details'], cyber: ['industrial-props', 'cyberpunk-city-strips', 'cyber-field-details'], desert: ['desert-temple-ruins-strips', 'desert-field-details'] };
   const artSets = {};
   const artSetRequested = {};
   function warmArtSet(id) {
@@ -441,7 +441,7 @@
     return (artSetRequested[id] = envManifest.then(manifest => {
       const set = manifest?.sets?.[id];
       if (!set?.image || !set.sprites) return;
-      const asset = loadSpriteImage(new URL(set.image, envManifestURL));
+      const asset = loadSpriteImage(versioned('assets/environments/' + set.image));
       return asset.ready.then(() => { artSets[id] = { image: asset.image, rects: set.sprites, tones: {} }; }, () => {});
     }));
   }
@@ -2966,7 +2966,7 @@
       obstacles = layout.solids;
       ladders = layout.ladders;
       storyPlan = null;
-      decorations = !customArenaMap() && stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
+      decorations = !customArenaMap() && stage.env && !built.mission.rooms.some(room => room.sourceRoom) ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
     }
 
     function buildGenerated(stage, data) {
@@ -7864,7 +7864,7 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        if (e.shootTimer || e.spawnGrace || e.grassHidden || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
         let kind = def.kind;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
@@ -8149,6 +8149,7 @@
         e.animTime += dt;
         // The first-attack grace starts once the enemy has entered the frame.
         if (inCameraView(e)) e.spawnGrace = Math.max(0, (e.spawnGrace || 0) - dt);
+        if (e.type === 'jungle-dinosaur') updateGrassReveal(e);
         const ranged = RANGED[e.type];
         const closeAttack = CLOSE_ATTACK[e.type];
         const wantsStrike = closeAttack && e.attackTimer > 115;
@@ -9157,7 +9158,8 @@
         const rect = art?.objects && art.rects[sprite];
         return rect ? { image: art.objects, rect, cache: (art.tones ||= {}) } : null;
       }
-      const set = artSets[SET_ALIAS[setKey]];
+      const id = setKey === 'field' ? STAGES[stageIndex].id + '-field-details' : SET_ALIAS[setKey];
+      const set = artSets[id];
       const rect = set?.rects[sprite];
       return rect ? { image: set.image, rect, cache: set.tones } : null;
     }
@@ -9389,10 +9391,43 @@
       occluderFade.set(key, next);
       return next;
     }
-    function occluderCovers(box) {
+    const GRASS_REVEAL_RANGE = 190;
+    const GRASS_REVEAL_MS = 430;
+
+    function updateGrassReveal(enemy) {
+      if (!artSets['jungle-field-details']?.rects.grass || enemy.grassRevealed) {
+        enemy.grassHidden = false;
+        return;
+      }
+      const beds = layout.grassBeds ??= (layout.rooms || []).flatMap(room =>
+        (room.decor || []).filter(entry => entry[5]?.grass));
+      const x = enemy.x + enemy.width / 2;
+      const feet = enemy.y + enemy.height;
+      const bed = beds.find(([, , left, base, , opts]) => x > left + 14 && x < left + opts.w - 14 &&
+        Math.abs(feet - (base - 12)) < 18);
+      const gap = Math.hypot(x - player.x - player.width / 2, feet - player.y - player.height);
+      const disturbed = enemy.special || enemy.hitTimer > 0;
+      if (bed && gap > GRASS_REVEAL_RANGE && !disturbed && !effectsReduced()) {
+        enemy.grassHidden = true;
+        enemy.grassBed = bed;
+        return;
+      }
+      if (!enemy.grassHidden && (!bed || (gap > GRASS_REVEAL_RANGE && !disturbed))) return;
+      enemy.grassHidden = false;
+      enemy.grassRevealed = true;
+      enemy.grassBed = bed || enemy.grassBed;
+      enemy.grassRevealAt = elapsedTime;
+      // The grass parts before the normal attack windup can start.
+      if (!enemy.special) {
+        enemy.spawnGrace = Math.max(enemy.spawnGrace || 0, GRASS_REVEAL_MS);
+        if (inCameraView(enemy)) playEnemyCue(enemy, 'Warn');
+      }
+    }
+
+    function occluderCovers(box, grass = false) {
       const body = { x: player.x - 6, y: player.y - 6, width: player.width + 12, height: player.height + 12 };
       if (rectIntersect(body, box)) return true;
-      return enemies.some(e => e.health > 0 && rectIntersect({ x: e.x - 4, y: e.y - 4, width: e.width + 8, height: e.height + 8 }, box));
+      return enemies.some(e => e.health > 0 && (!grass || !e.grassHidden) && rectIntersect({ x: e.x - 4, y: e.y - 4, width: e.width + 8, height: e.height + 8 }, box));
     }
 
     // Foreground struts and pipes in front of the actors. Where one covers
@@ -9401,7 +9436,10 @@
       for (const room of layout.rooms) {
         for (const d of room.decor || []) {
           if (d[0] !== 'front') continue;
-          const b = decorBox(d, view);
+          const grass = Boolean(d[5]?.grass);
+          const reveal = grass && enemies.find(enemy => enemy.grassBed === d && elapsedTime - enemy.grassRevealAt < 560);
+          let b = reveal ? decorBox([d[0], 'field:grass-parted', ...d.slice(2)], view) : null;
+          b ??= decorBox(d, view);
           if (!b) {
             // Art missing: a framing column keeps its place as a plain strut.
             const [, , x, y, h, o = {}] = d;
@@ -9412,7 +9450,11 @@
             continue;
           }
           if (!onScreen(view, b.x, b.y, b.w, b.h)) continue;
-          const a = occluderAlpha(d, occluderCovers({ x: b.x, y: b.y, width: b.w, height: b.h }), 1);
+          const a = occluderAlpha(d, occluderCovers({ x: b.x, y: b.y, width: b.w, height: b.h }, grass), 1);
+          if (reveal && !effectsReduced()) {
+            const age = elapsedTime - reveal.grassRevealAt;
+            b.x += Math.sin(age / 23) * 3 * (1 - age / 560);
+          }
           drawDecorPiece(b, a);
         }
         for (const entry of room.foreground || []) {
@@ -9814,10 +9856,12 @@
       const top = footY - frame.origin[1] * art.scale;
       const healthPct = Math.max(0, e.health) / e.maxHealth;
       const barW = Math.max(28, EXPANSION[e.type].hurt[0] * 0.7);
-      ctx.fillStyle = 'rgba(50,50,50,0.8)';
-      ctx.fillRect(footX - barW / 2, top - 7, barW, 4);
-      ctx.fillStyle = healthPct > 0.5 ? '#33cc33' : (healthPct > 0.25 ? '#ddbb00' : '#cc3333');
-      ctx.fillRect(footX - barW / 2, top - 7, barW * healthPct, 4);
+      if (!e.grassHidden) {
+        ctx.fillStyle = 'rgba(50,50,50,0.8)';
+        ctx.fillRect(footX - barW / 2, top - 7, barW, 4);
+        ctx.fillStyle = healthPct > 0.5 ? '#33cc33' : (healthPct > 0.25 ? '#ddbb00' : '#cc3333');
+        ctx.fillRect(footX - barW / 2, top - 7, barW * healthPct, 4);
+      }
       const sp = e.special;
       // Windup tell: the ranged pair show a charging aim line toward the player.
       if (sp && !sp.fired && (sp.kind === 'projectile' || sp.kind === 'laser')) {

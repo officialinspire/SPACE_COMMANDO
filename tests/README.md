@@ -195,13 +195,13 @@ The Station escape left 0:31–0:38 of the 75 s countdown in these runs. The ide
 
 ## FIREFIGHT
 
-FIREFIGHT is a repeatable wave-survival mode. It lives in firefight.js (the data and pure functions) and index.js (the wave director, HUD and results).
+FIREFIGHT offers Survival Waves, Capture the Flag, and Infiltrate and Destroy. Station, Jungle, CyberCity, and the Ruins revisit seven named campaign areas with a continuous lower route, connected upper bypasses, and a recovery deck. These arenas reuse the campaign's cover and scenery, with seeded variation in cover and access. The four standalone arenas have their own layouts.
 
 **Node checks.** For each destination:
 
 - **Safe arena:** the known-safe arena validates. That covers the mission validator's route, ladders, headroom and softlock checks, plus the arena checks: a floor route and an upper route spanning the arena, a loop (floor ladders at least a bay apart), a start with no lane within 420, at least three lanes on both sides, and a reachable recovery point.
-- **Seeds:** 31 seeds, including 0, 2³¹−1, 2³¹ and 2³²−1, each give a passing arena. All passed on the first try, in 150–220 ms each.
-- **New Map variation:** 31 distinct layouts from 31 seeds.
+- **Seeds:** 31 seeds, including 0, 2³¹−1, 2³¹ and 2³²−1, each give a passing arena. Validation retries a bounded set of derived seeds when a generated layout fails.
+- **New Map variation:** seeds vary platform branches, ladder positions, cover, and enemy entry order.
 - **Determinism:** the same seed reproduces the geometry and each difficulty's scheduled roster. Another seed reorders the roster.
 - **Waves:** five waves drawn only from the stage's registry entry, at every difficulty. They escalate and the last is the finale. Difficulty scales the counts.
 - **Kit:** a standalone kit of known weapons.

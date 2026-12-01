@@ -1340,7 +1340,8 @@ const GROUPS = {
     check('CTF Retry Same Map: same type, seed, arena and objectives, score reset; New Map: same type, new seed and arena', r.same.type === 'ctf' && r.same.seed === 99 && r.same.geo && r.same.obj && r.same.score === 0 && r.fresh.type === 'ctf' && r.fresh.seed !== 99 && r.fresh.geo, JSON.stringify(r));
     // Win: three captures.
     r = await g.ev(`(() => { go('station', 99, 'ctf'); godMode(); const c = ff.ctf; for (let k = 0; k < 3 && !ff.result; k++) { calm(); toPoint(c.flags.enemy); tick(2); toPoint(c.playerBase); tick(2); } return endInfo(); })()`);
-    check('CTF win: three captures end the round "Flags taken" with the score and the seed', r.result === 'won' && r.reason === 'captures' && r.heading === 'Flags taken' && r.lines.some(l => /Captures 3–0 · Time \d+:\d\d/.test(l)) && r.lines.some(l => /Capture the Flag · Seed 99 · Map v1/.test(l)), JSON.stringify(r));
+    const classicVersion = await g.ev("FF.arenaVersion('station')");
+    check('CTF win: three captures end the round "Flags taken" with the score and the seed', r.result === 'won' && r.reason === 'captures' && r.heading === 'Flags taken' && r.lines.some(l => /Captures 3–0 · Time \d+:\d\d/.test(l)) && r.lines.some(l => l.includes(`Capture the Flag · Seed 99 · Map v${classicVersion}`)), JSON.stringify(r));
     // Time: ahead wins, level loses; death loses.
     r = await g.ev(`(() => { const out = {}; go('cyber', 7, 'ctf'); godMode(); ff.ctf.score.player = 1; ff.time = FF.RULES.ctf.TIME_MS + FF.INTRO_MS - 5; tick(2); out.ahead = endInfo();
       go('cyber', 7, 'ctf'); godMode(); ff.time = FF.RULES.ctf.TIME_MS + FF.INTRO_MS - 5; tick(2); out.level = endInfo();
@@ -1477,7 +1478,8 @@ const GROUPS = {
       await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber', 'desert'], cleared: ['station', 'jungle', 'cyber', 'desert'], entry: { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); 1`);
       const saved = await g.ev(`JSON.stringify(activeProfile?.campaign)`);
       let r = await g.ev(`(() => { startFirefight('cyber', 777); const types = ffRun(); return { types, result: ff.result, cleared: ff.cleared, time: ff.time, end: endKind, opts: endOptions.map(o => o[0]), heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent), spawned: ff.spawned, total: ff.waves.reduce((n, w) => n + w.list.length, 0) }; })()`);
-      check('FIREFIGHT won: all five waves clear; the results show waves, time and seed with Retry Same Map, New Map and Return to Star Map', r.result === 'won' && r.cleared === 5 && r.heading === 'Arena held' && r.opts.join('|') === 'Retry same map|New map|Return to Star Map' && r.lines.some(l => /Waves cleared 5\/5 · Time \d+:\d\d/.test(l)) && r.lines.some(l => /Seed 777 · Map v1/.test(l)) && r.spawned === r.total, JSON.stringify(r));
+      const classicVersion = await g.ev("FF.arenaVersion('cyber')");
+      check('FIREFIGHT won: all five waves clear; the results show waves, time and seed with Retry Same Map, New Map and Return to Star Map', r.result === 'won' && r.cleared === 5 && r.heading === 'Arena held' && r.opts.join('|') === 'Retry same map|New map|Return to Star Map' && r.lines.some(l => /Waves cleared 5\/5 · Time \d+:\d\d/.test(l)) && r.lines.some(l => l.includes(`Seed 777 · Map v${classicVersion}`)) && r.spawned === r.total, JSON.stringify(r));
       check('FIREFIGHT roster (CyberCity): only thugs and police', r.types.length && r.types.every(t => ['cybercity-thug', 'cybercity-police'].includes(t)), r.types.join());
       r = await g.ev(`(() => { startFirefight('station', 31337); ffRun(70); const wave = ff.wave; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return { wave, result: ff.result, cleared: ff.cleared, end: endKind, heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; })()`);
       check('FIREFIGHT lost: death ends the run with Overrun, the waves cleared and the time', r.result === 'lost' && r.end === 'firefight' && r.heading === 'Overrun' && r.cleared === r.wave && r.lines.some(l => /Overrun on wave \d/.test(l)) && r.lines.some(l => new RegExp(`Waves cleared ${r.wave}/5`).test(l)), JSON.stringify(r));
@@ -2696,6 +2698,74 @@ const GROUPS = {
   },
 
   // ------------------------------------------- level art: room decor, art sets, the Squad Leader
+  async storyFieldArt() {
+    const g = await page({ films: false });
+    const result = await g.ev(`(async () => {
+      const fields = {};
+      for (const stage of STAGES) {
+        await warmStageArt(stage.id);
+        startStage('campaign', stage.id, 18, defaultLoadout());
+        if (scene) closeScene(true);
+        closeCaption();
+        const rows = layout.rooms.flatMap(room => room.decor || []).filter(d => typeof d[1] === 'string' && d[1].startsWith('field:'));
+        fields[stage.id] = [rows.length, rows.every(d => {
+          const art = decorSource(d[1]);
+          const [x, y, w, h] = art?.rect || [];
+          return w > 0 && h > 0 && x + w <= art.image.naturalWidth && y + h <= art.image.naturalHeight;
+        })];
+      }
+      startStage('campaign', 'jungle', 18, defaultLoadout());
+      if (scene) closeScene(true);
+      closeCaption();
+      SETTINGS.effects = 'full';
+      const bed = layout.rooms.flatMap(room => room.decor || []).find(d => d[5]?.grass);
+      const [ , , left, base] = bed;
+      const enemy = { type: 'jungle-dinosaur', x: left + 55, y: base - 44, width: 32, height: 32,
+        health: 9, maxHealth: 9, spawnGrace: 0, shootTimer: 0, onGround: true, hitTimer: 0 };
+      player.y = enemy.y; player.x = enemy.x - 250;
+      updateGrassReveal(enemy);
+      const hides = enemy.grassHidden && !enemy.grassRevealed;
+      updateSpecial(enemy, STEP_MS, true, -90, 90, 0);
+      const gated = !enemy.special;
+      const box = { x: left, y: base - bed[4], width: bed[5].w, height: bed[4] };
+      enemies = [enemy];
+      const grassStays = !occluderCovers(box, true);
+      player.x = enemy.x - 130;
+      updateGrassReveal(enemy);
+      const reveals = !enemy.grassHidden && enemy.grassRevealed && enemy.grassBed === bed &&
+        enemy.spawnGrace >= GRASS_REVEAL_MS && occluderCovers(box, true) && Boolean(decorSource('field:grass-parted'));
+      player.x -= 180;
+      updateGrassReveal(enemy);
+      const remainsVisible = !enemy.grassHidden;
+      SETTINGS.effects = 'reduced';
+      const fallbackEnemy = { ...enemy, grassHidden: false, grassRevealed: false };
+      updateGrassReveal(fallbackEnemy);
+      const reduced = !fallbackEnemy.grassHidden;
+      const arena = {};
+      for (const stage of STAGES) {
+        const mission = FF.generate(stage.id, 18);
+        const source = new Set(SpaceMissions[stage.id].rooms.map(r => r.id));
+        arena[stage.id] = {
+          count: mission.rooms.length, width: mission.world.width,
+          reuse: mission.rooms.every(r => source.has(r.sourceRoom)),
+          field: mission.rooms.some(r => r.decor.some(d => typeof d[1] === 'string' && d[1].startsWith('field:'))),
+          grass: mission.rooms.some(r => r.decor.some(d => d[5]?.grass)),
+          withoutLocks: mission.connectors.length === 0 && mission.rooms.every(r => !r.anchors && !r.zones)
+        };
+      }
+      return { fields, hides, gated, grassStays, reveals, remainsVisible, reduced, arena };
+    })()`);
+    check('story field art: every authored campaign has four or more staged props with valid atlas bounds',
+      Object.values(result.fields).every(([count, valid]) => count >= 4 && valid), JSON.stringify(result.fields));
+    check('jungle grass: dormant dinos stay concealed, part the blades with attack grace, and remain revealed',
+      result.hides && result.gated && result.grassStays && result.reveals && result.remainsVisible && result.reduced, JSON.stringify(result));
+    check('FIREFIGHT revisits: four expanded arenas use campaign rooms and field art, with grass on the Jungle floor and no story locks',
+      Object.values(result.arena).every(r => r.count === 7 && r.width === 4200 && r.reuse && r.field && r.withoutLocks) && result.arena.jungle.grass,
+      JSON.stringify(result.arena));
+    check('story field art: no runtime errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
   async levelart() {
     const LA = `window.campaignAt = id => { const ids = STAGES.map(st => st.id); campaign.unlocked = ids; campaign.cleared = ids.slice(0, ids.indexOf(id)); campaign.entry = null; startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); calm(); return 1; };
       window.frame = () => { drawGame(); };
@@ -2724,8 +2794,8 @@ const GROUPS = {
     }
     check('level art: every campaign mission draws its rooms\' set pieces at a framed spot, every room has decor, and none use the old seeded floor props', Object.values(missions).every(m => m.n >= 3 && m.rooms === m.of && m.seeded === 0), JSON.stringify(missions));
     check('level art: room decor is identical after a retry (placement is room data, not a roll)', Object.values(missions).every(m => m.same));
-    const qp = await g.ev(`(() => { startQuickplay('cyber'); calm(); const q = decorations.length; startFirefight('jungle', 7); calm(); return { q, ff: decorations.length, authored: Boolean(layout.authored) }; })()`);
-    check('level art: Quickplay and FIREFIGHT keep their seeded kit props (and draw without room decor)', qp.q > 0 && qp.ff > 0, JSON.stringify(qp));
+    const qp = await g.ev(`(() => { startQuickplay('cyber'); calm(); const q = decorations.length; startFirefight('jungle', 7); calm(); return { q, ff: decorations.length, rooms: layout.rooms.filter(room => room.sourceRoom && room.decor?.length).length, authored: Boolean(layout.authored) }; })()`);
+    check('level art: Quickplay uses seeded kit props and the FIREFIGHT revisit draws authored room decor', qp.q > 0 && qp.ff === 0 && qp.rooms >= 5 && qp.authored, JSON.stringify(qp));
     // ---- Front occluders ease out over the player or a live enemy, and back.
     await g.page.waitForFunction(() => window.__ev('Boolean(envArt["jungle-planet"]?.objects)'), null, { timeout: 15000 });
     const fade = await g.ev(`(() => { campaignAt('jungle'); const room = layout.rooms.find(r => r.id === 'canopy'); const d = room.decor.find(e => e[0] === 'front');
@@ -2747,7 +2817,7 @@ const GROUPS = {
     await g.close();
     // ---- Missing art: the new sheets blocked. Rooms draw with kit art, the breach lines stay radio, nothing throws.
     {
-      const m = await page({ films: false, block: ['**/assets/environments/industrial/**', '**/assets/environments/cyberpunk-city/strips.webp', '**/assets/environments/desert-temple-ruins/strips.webp', '**/assets/sprites/squad-leader/**'] });
+      const m = await page({ films: false, block: ['**/assets/environments/industrial/**', '**/assets/environments/cyberpunk-city/strips.webp', '**/assets/environments/desert-temple-ruins/strips.webp', '**/assets/environments/field-details/*.webp', '**/assets/sprites/squad-leader/**'] });
       await m.ev(HELPERS); await m.ev(LA);
       const out = await m.ev(`(() => { const r = {}; for (const id of ['station', 'jungle', 'cyber', 'desert']) { campaignAt(id); warmStageArt(id); } return 1; })()`);
       await wait(2500);
@@ -4492,6 +4562,14 @@ const GROUPS = {
       const [gear, rare] = await Promise.all(['equipment', 'rare-weapons'].map(offlineSprites));
       check('offline equipment: four transparent sheets and every animation frame load from the PWA cache', gear.length === 4 && gear.every(Boolean));
       check('offline rare weapons: four transparent sheets and every animation frame are in the PWA cache', rare.length === 4 && rare.every(Boolean));
+      const props = await g.page.evaluate(async () => Promise.all(['station', 'jungle', 'cyber', 'desert'].map(async id => {
+        const response = await fetch(`assets/environments/field-details/${id}.webp`);
+        const bitmap = await createImageBitmap(await response.blob());
+        const valid = response.ok && bitmap.width > 200;
+        bitmap.close();
+        return valid;
+      })));
+      check('offline campaign art: all four new Story prop atlases decode from cache', props.every(Boolean));
       await g.page.getByRole('button', { name: 'Back', exact: true }).click();
       await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       await g.page.locator('.menu-layer .action-campaign').click();

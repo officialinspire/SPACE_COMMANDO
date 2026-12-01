@@ -23,7 +23,7 @@
 (function (root) {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
   const L0 = 528, L1 = 388, L2 = 248;
   const BAY = 600;
   const WAVE_COUNT = 5;
@@ -388,44 +388,86 @@
     }
   }
 
-  // The arena for a seed: 5 or 6 bays, the start bay in an inner position,
-  // seeded bay types (no type twice in a row) and lanes.
-  function generate(stage, seed) {
-    if (CUSTOM_MAPS[stage]) return customArena(stage, seed, false);
+  // Campaign revisits retain room identities, materials, dressing and floor
+  // cover from their sources. The upper bypasses and recovery decks are
+  // rebuilt as connected arena routes without Story doors or triggers.
+  const REVISITS = {
+    station: [['docking-collar', 'deck'], ['quarantine-deck', 'split'], ['cargo-catwalk', 'catwalks'],
+      ['observation-bay', 'start'], ['engineering-entry', 'gallery'], ['reactor-floor', 'deck'], ['scuttle-console', 'split']],
+    jungle: [['crash-basin', 'deck'], ['ravine-floor', 'catwalks'], ['canopy', 'gallery'],
+      ['research-annex', 'start'], ['relay-perimeter', 'deck'], ['relay-chamber', 'split'], ['freight-gantry', 'catwalks']],
+    cyber: [['scan-lane', 'deck'], ['toll-alley', 'split'], ['utility-tunnel', 'catwalks'],
+      ['neon-roof', 'start'], ['impound', 'gallery'], ['courier-berth', 'catwalks'], ['courier-berth', 'split', 'Courier apron']],
+    desert: [['dunes', 'deck'], ['terrace', 'split'], ['lower-tunnel', 'catwalks'],
+      ['antechamber', 'start'], ['pillared-gallery', 'gallery'], ['archive', 'split'], ['extraction-passage', 'deck']]
+  };
+
+  function revisitDecor(source, x) {
+    if (!source) return [];
+    const [left, , right] = source.bounds;
+    return (source.decor || []).flatMap(([layer, sprite, at, y, h, opts = {}]) => {
+      if (!['far', 'mid', 'near', 'back', 'lit', 'front'].includes(layer)) return [];
+      if (typeof sprite !== 'string' || at < left || at >= right || h > 260) return [];
+      const width = opts.w;
+      const maxX = BAY - Math.min(275, width || 135) - 15;
+      const local = Math.min(maxX, Math.max(20, Math.round((at - left) / (right - left) * BAY)));
+      const scale = ['far', 'mid', 'near'].includes(layer) ? 0.9 : Math.min(1, 205 / h);
+      const anchor = opts.grass ? L0 + 12 : opts.hang ? Math.max(120, Math.min(390, y - source.floor + L0)) : Math.max(L2, Math.min(L0, y - source.floor + L0));
+      return [[layer, sprite, x + local, anchor, Math.round(h * scale),
+        { ...opts, ...(width ? { w: Math.min(275, Math.round(width * scale)) } : {}) }]];
+    });
+  }
+
+  function revisit(stage, seed, safe = false) {
     const rng = mulberry32((seed ^ hash(`ff:${stage}:${VERSION}`)) >>> 0);
-    const count = rng() < 0.5 ? 5 : 6;
-    const startIndex = 1 + Math.floor(rng() * (count - 2));
-    const width = count * BAY;
-    const pool = STAGE[stage].bays;
-    const rooms = [];
+    const order = REVISITS[stage];
+    const startIndex = order.findIndex(([, type]) => type === 'start');
+    const width = order.length * BAY, startX = startIndex * BAY + 284;
+    const sourceRooms = root.SpaceMissions?.[stage]?.rooms || [];
     const lanes = [];
-    let last = null;
-    for (let i = 0; i < count; i++) {
-      const x = i * BAY;
-      let type = 'start';
-      if (i !== startIndex) { do type = pool[Math.floor(rng() * pool.length)]; while (type === last && pool.length > 1); }
-      last = type;
-      const b = bay(type, x, rng);
-      // A floor lane mid-bay, by seed, in bays at least two from the start.
-      const floorLane = Math.abs(i - startIndex) >= 2 && rng() < 0.5;
-      if (floorLane) lanes.push({ x: x + 280, y: L0, room: `bay-${i}` });
+    const rooms = order.map(([sourceId, type, label], index) => {
+      const x = index * BAY;
+      const source = sourceRooms.find(room => room.id === sourceId);
+      const safeTypes = ['deck', 'catwalks', 'deck', 'start', 'split', 'deck', 'deck'];
+      const pattern = safe ? safeTypes[index] : type;
+      const b = bay(pattern, x, safe ? () => 0.25 : rng);
+      const id = `bay-${index}`;
       if (type === 'start') {
-        b.solids.push(['barricade', x + 150, L0, STAGE[stage].cover[1][1], STAGE[stage].cover[1][2]], ['barricade', x + 450 - STAGE[stage].cover[1][1], L0, STAGE[stage].cover[1][1], STAGE[stage].cover[1][2]]);
-      } else addCover(stage, b.solids, b.ladders, x, rng, 1 + Math.floor(rng() * 2), floorLane ? [[x + 220, x + 372]] : []);
-      const room = {
-        id: `bay-${i}`, label: type === 'start' ? 'Start' : `Bay ${i + 1}`, style: STAGE[stage].style, bounds: [x, 0, x + BAY, L0], floor: L0, ceiling: null,
-        solids: b.solids, ladders: b.ladders, kind: type, recovery: type === 'start'
-      };
-      rooms.push(room);
-      if (type !== 'start') for (const spot of b.spots) lanes.push({ x: spot[0], y: spot[1], room: room.id });
+        const [kind, w, h] = STAGE[stage].cover[1];
+        b.solids.push([kind, x + 150, L0, w, h], [kind, x + 450 - w, L0, w, h]);
+      } else {
+        const cover = (source?.solids || []).find(([kind, , y]) => ['crate', 'barricade', 'shield'].includes(kind) && y === L0);
+        const span = source ? source.bounds[2] - source.bounds[0] : BAY;
+        if (cover && !safe) {
+          const [kind, srcX, , w, h] = cover;
+          const off = Math.max(125, Math.min(BAY - w - 105, Math.round((srcX - source.bounds[0]) / span * BAY)));
+          const at = x + off;
+          if (b.ladders.every(([lx]) => at + w < lx - 48 || at > lx + 64)) b.solids.push([kind, at, L0, w, h]);
+        }
+        const occupied = b.solids.filter(([, , y]) => y === L0).map(([, at, , w]) => [at - 50, at + w + 50]);
+        addCover(stage, b.solids, b.ladders, x, rng, safe ? 1 : 1 + Math.floor(rng() * 2), occupied);
+        for (const [lx, y] of b.spots) lanes.push({ x: lx, y, room: id });
+        if (Math.abs(index - startIndex) >= 2) {
+          const ground = [85, 495].map(dx => x + dx).find(px =>
+            !b.solids.some(([, sx, y, w]) => y === L0 && px + 40 > sx && px < sx + w + 20));
+          if (ground !== undefined) lanes.push({ x: ground, y: L0, room: id });
+        }
+      }
+      return { id, sourceRoom: sourceId, label: label || source?.label || sourceId,
+        style: source?.style || STAGE[stage].style, bounds: [x, 0, x + BAY, L0], floor: L0, ceiling: null,
+        solids: b.solids, ladders: b.ladders, kind: pattern, recovery: index === startIndex,
+        decor: revisitDecor(source, x) };
+    });
+    const fair = lanes.filter(lane => Math.abs(lane.x - startX) >= 420);
+    for (let i = fair.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [fair[i], fair[j]] = [fair[j], fair[i]];
     }
-    // Floor lanes: both arena ends and, by seed, inside the outer bays.
-    lanes.push({ x: 40, y: L0, room: 'bay-0' }, { x: width - 72, y: L0, room: `bay-${count - 1}` });
-    const startX = startIndex * BAY + 284;
-    // Lanes keep away from the start and are ordered by seed.
-    const fair = lanes.filter(l => Math.abs(l.x - startX) >= 420);
-    for (let i = fair.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [fair[i], fair[j]] = [fair[j], fair[i]]; }
-    return mission(stage, seed, rooms, fair, startX, startIndex, width, false);
+    return mission(stage, seed, rooms, fair, startX, startIndex, width, safe);
+  }
+
+  function generate(stage, seed) {
+    return CUSTOM_MAPS[stage] ? customArena(stage, seed, false) : revisit(stage, seed);
   }
 
   function mission(stage, seed, rooms, lanes, startX, startIndex, width, safe) {
@@ -450,22 +492,10 @@
     };
   }
 
-  // The known-safe arena per destination: five bays, start in the middle,
-  // fixed bay types and lanes. The node checks validate all four.
+  // If a seed fails validation, keep the same campaign rooms and dressing
+  // with a fixed traversal loop and deterministic cover.
   function safeArena(stage) {
-    if (CUSTOM_MAPS[stage]) return customArena(stage, 0, true);
-    const rng = mulberry32(hash(`ff-safe:${stage}`));
-    const types = ['deck', 'catwalks', 'start', 'split', 'deck'];
-    const rooms = types.map((type, i) => {
-      const x = i * BAY;
-      const b = bay(type, x, () => 0.25);
-      if (type === 'start') b.solids.push(['barricade', x + 150, L0, STAGE[stage].cover[1][1], STAGE[stage].cover[1][2]], ['barricade', x + 450 - STAGE[stage].cover[1][1], L0, STAGE[stage].cover[1][1], STAGE[stage].cover[1][2]]);
-      else addCover(stage, b.solids, b.ladders, x, rng, 1);
-      return { id: `bay-${i}`, label: type === 'start' ? 'Start' : `Bay ${i + 1}`, style: STAGE[stage].style, bounds: [x, 0, x + BAY, L0], floor: L0, ceiling: null,
-        solids: b.solids, ladders: b.ladders, kind: type, recovery: type === 'start' };
-    });
-    const lanes = [{ x: 40, y: L0, room: 'bay-0' }, { x: 3000 - 72, y: L0, room: 'bay-4' }, { x: 400, y: L1, room: 'bay-0' }, { x: 2600, y: L1, room: 'bay-4' }];
-    return mission(stage, 0, rooms, lanes, 2 * BAY + 284, 2, 3000, true);
+    return CUSTOM_MAPS[stage] ? customArena(stage, 0, true) : revisit(stage, 0, true);
   }
 
   // Arena checks beyond the mission validator, on its built layout and graph:

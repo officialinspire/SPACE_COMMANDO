@@ -362,6 +362,138 @@
      284
     ]
    }
+  },
+  "station-field-details": {
+   "image": "field-details/station.webp",
+   "size": [
+    713,
+    372
+   ],
+   "sprites": {
+    "quarantine": [
+     6,
+     6,
+     238,
+     205
+    ],
+    "analyst-case": [
+     358,
+     6,
+     340,
+     177
+    ],
+    "umbilical": [
+     6,
+     223,
+     340,
+     134
+    ],
+    "manifold": [
+     358,
+     223,
+     340,
+     101
+    ]
+   }
+  },
+  "jungle-field-details": {
+   "image": "field-details/jungle.webp",
+   "size": [
+    713,
+    358
+   ],
+   "sprites": {
+    "grass": [
+     6,
+     6,
+     340,
+     120
+    ],
+    "grass-parted": [
+     358,
+     6,
+     340,
+     117
+    ],
+    "crash-hull": [
+     6,
+     138,
+     340,
+     175
+    ],
+    "survey-beacon": [
+     358,
+     138,
+     158,
+     205
+    ]
+   }
+  },
+  "cyber-field-details": {
+   "image": "field-details/cyber.webp",
+   "size": [
+    703,
+    443
+   ],
+   "sprites": {
+    "scanner": [
+     6,
+     6,
+     282,
+     205
+    ],
+    "toll": [
+     358,
+     6,
+     245,
+     205
+    ],
+    "evidence": [
+     6,
+     223,
+     340,
+     185
+    ],
+    "courier": [
+     358,
+     223,
+     330,
+     205
+    ]
+   }
+  },
+  "desert-field-details": {
+   "image": "field-details/desert.webp",
+   "size": [
+    713,
+    393
+   ],
+   "sprites": {
+    "relief": [
+     6,
+     6,
+     340,
+     155
+    ],
+    "archive": [
+     358,
+     6,
+     340,
+     152
+    ],
+    "cradle": [
+     6,
+     173,
+     336,
+     205
+    ],
+    "horizon": [
+     358,
+     173,
+     246,
+     205
+    ]
+   }
   }
  }
 }

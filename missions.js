@@ -1042,6 +1042,52 @@
     ]
   });
 
+  // Narrative landmarks sit behind the route. Only Jungle grass overlaps the
+  // combat plane, where its visibility is managed by the foreground pass.
+  const fieldDetails = {
+    station: {
+      'docking-collar': [['lit', 'field:umbilical', 360, 513, 53, { w: 142, alpha: 0.84 }]],
+      'quarantine-deck': [['lit', 'field:quarantine', 840, 528, 103, { w: 96, alpha: 0.84 }]],
+      'observation-bay': [['lit', 'field:analyst-case', 3560, 388, 31, { w: 59 }]],
+      'reactor-floor': [['lit', 'field:manifold', 5100, 528, 59, { w: 174, alpha: 0.88 }]]
+    },
+    jungle: {
+      'crash-basin': [
+        ['back', 'field:crash-hull', 495, 528, 110, { w: 172, alpha: 0.94 }],
+        ['front', 'field:grass', 825, 540, 71, { w: 218, grass: true, tone: 'dim', alpha: 0.94 }],
+        ['front', 'field:grass', 1070, 540, 67, { w: 180, grass: true, tone: 'dim', alpha: 0.91, flip: true }]
+      ],
+      'ravine-floor': [
+        ['front', 'field:grass', 1430, 540, 78, { w: 234, grass: true, tone: 'dim', alpha: 0.96 }],
+        ['front', 'field:grass', 2090, 540, 74, { w: 225, grass: true, tone: 'dim', alpha: 0.96, flip: true }],
+        ['front', 'field:grass', 2590, 540, 80, { w: 255, grass: true, tone: 'dim', alpha: 0.96 }]
+      ],
+      'research-annex': [['lit', 'field:survey-beacon', 3160, 528, 96, { w: 76, alpha: 0.85 }]],
+      'relay-perimeter': [
+        ['back', 'field:survey-beacon', 4238, 528, 75, { w: 59, flip: true }],
+        ['front', 'field:grass', 4660, 540, 70, { w: 158, grass: true, tone: 'dim', alpha: 0.94 }]
+      ]
+    },
+    cyber: {
+      'scan-lane': [['lit', 'field:scanner', 545, 528, 96, { w: 114, alpha: 0.9 }]],
+      'toll-alley': [['lit', 'field:toll', 1518, 528, 77, { w: 95, alpha: 0.88 }]],
+      impound: [['lit', 'field:evidence', 4270, 388, 41, { w: 69 }]],
+      'courier-berth': [['lit', 'field:courier', 5940, 528, 84, { w: 116, alpha: 0.92 }]]
+    },
+    desert: {
+      dunes: [['near', 'field:horizon', 760, 547, 108, { w: 144, alpha: 0.82 }]],
+      'pillared-gallery': [['lit', 'field:relief', 3910, 248, 88, { w: 149, alpha: 0.8 }]],
+      archive: [['lit', 'field:archive', 5155, 388, 79, { w: 123 }]],
+      crypt: [['lit', 'field:cradle', 5430, 528, 100, { w: 147, alpha: 0.86 }]]
+    }
+  };
+  for (const mission of [station, jungle, cyber, desert]) {
+    for (const room of mission.rooms) {
+      const additions = fieldDetails[mission.id][room.id];
+      if (additions) room.decor = [...(room.decor || []), ...additions];
+    }
+  }
+
   root.SpaceMissions = { station, jungle, cyber, desert };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceMissions;
 })(typeof window !== 'undefined' ? window : globalThis);
