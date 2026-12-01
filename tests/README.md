@@ -192,6 +192,18 @@ Jungle on seed 4 in phone portrait took 2:29.
 
 All of these were wins with no deaths. The bot also requeued 4–16 opponents per run, and gave up at most one. FIREFIGHT has no design time budget: the five waves are a tunable start in firefight.js.
 
+## Title menu and FIREFIGHT setup
+
+The title lists **Story mode**, **FIREFIGHT**, Settings and Credits. Story mode opens the campaign Star Map, which is unchanged: Continue, Quickplay and the map's own FIREFIGHT button all work as before. FIREFIGHT opens a single-player setup screen.
+
+- **Destination:** the four destinations. Moving onto one previews it. A destination opens once its stage is cleared in the campaign, the same rule as the Star Map. A locked one says so on the preview ("Clear CyberCity in the campaign to open its arena.") and in the status line, and Start is disabled.
+- **Preview:** the destination's shipped art: the Station's four parallax plates stacked, and the planets' level backdrops. It is captioned "Representative of the <destination> arena", because the layout is seeded fresh each run. If the art fails to load, a labelled stand-in ("Jungle Planet · preview unavailable") takes its place and Start still works.
+- **Game type:** Survival Waves (the current FIREFIGHT mode), Capture the Flag and Infiltrate and Destroy. The last two are marked "Coming in the next pass", and Start stays disabled while one is chosen. A type is chosen with Enter or a tap, so walking past one never changes it.
+- **Start and Back** stay in the footer. Back (or Escape) returns to the title with focus on FIREFIGHT. A run started here offers **FIREFIGHT setup** on its pause menu and results screen, which returns with focus on Start and the same choices. A run started from the Star Map still offers Return to Star Map.
+- **No scrolling:** both views show at once on a wide screen. On a narrow one they become Destination and Game type tabs, and the destination rows page under a fixed preview. On a phone on its side, the preview sits beside the rows with a short caption.
+
+**Browser suite (`--only=ffsetup`):** menu order and the Story mode path. On desktop, by keyboard: every destination's preview art loads and is captioned, locked destinations explain themselves and Start does nothing, coming types disable Start, Back restores focus, and Survival launches and returns from the results to setup with the campaign save untouched. The same checks run with the Jungle backdrop blocked. On phones (390×844 and 844×390), by touch: tabs, everything on screen with 44 px targets and nothing scrolling, a coming type, a destination pick, a Survival run, the return to setup, and Back.
+
 ## Combat and economy tuning
 
 All values live in `index.js` (`RANGED`, `CLOSE_ATTACK`, `THREAT_CAP`, `EXPANSION`, `KILL_GOLD`, `GOLD_SCALE`, `AMMO_DROP_CHANCE`, `AMMO_SCALE`). Each change is one number or flag, so each can be reverted on its own. Every attack still needs sight, range, the camera view and the end of spawn grace to start. Each one checks again as it resolves.
@@ -1049,7 +1061,7 @@ No emergency lock releases occurred after the change.
     - The grenade is reached by real taps or clicks through tabs and pages, and bought once.
     - Each Settings tab works, a value changes, and Back focuses Settings.
     - Every Credits page is fully on screen, each line on exactly one page, and Home returns to page 1.
-    - On the Star Map, FIREFIGHT is reached with Back still in view, and Back focuses Star map.
+    - On the Star Map, FIREFIGHT is reached with Back still in view, and Back focuses Story mode.
   - **Scenes and play:** a still and a staged scene keep Next, Skip and the caption on screen. In play, the canvas, the objective and the touch controls stay inside the viewport.
   - **Rotation and text size:** a portrait-to-landscape rotation re-fits the Armory and keeps focus. At 125% text on 568×320 every row stays reachable.
   - **Flows by tap on 568×320:** Continue (film and scene skipped), checkpoint retry, Quickplay and FIREFIGHT.

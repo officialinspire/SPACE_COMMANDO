@@ -1611,7 +1611,7 @@
             // Retry the stage from how it was entered.
             retryStage();
           } else if (mainMenuSelection === 2) {
-            openStarMap();
+            if (playMode === 'firefight' && ffOrigin === 'setup') openFirefightSetup(true); else openStarMap();
           } else if (mainMenuSelection === 3) {
             // Open settings menu
             prevSettingsState = 'menu';
@@ -1673,22 +1673,22 @@
           gameState = prevSettingsState || 'start';
         }
       } else if (gameState === 'start') {
-        // Start menu options: 0 Star map, 1 Settings, 2 Credits
-        const optionsCount = 3;
+        // Start menu options: 0 Story mode (the Star Map), 1 FIREFIGHT, 2 Settings, 3 Credits
+        const optionsCount = 4;
         if (e.key === 'ArrowUp') {
           startMenuSelection = (startMenuSelection + optionsCount - 1) % optionsCount;
         } else if (e.key === 'ArrowDown') {
           startMenuSelection = (startMenuSelection + 1) % optionsCount;
         } else if (e.key === 'Enter') {
-          if (startMenuSelection === 0) {
+          if (startMenuSelection === 0 || startMenuSelection === 1) {
             if (!artReady) { uiCue('denied'); return; }
-            openStarMap();
-          } else if (startMenuSelection === 1) {
+            if (startMenuSelection === 0) openStarMap(); else openFirefightSetup();
+          } else if (startMenuSelection === 2) {
             // open settings from start menu
             prevSettingsState = 'start';
             settingsSelection = 0;
             gameState = 'settings';
-          } else if (startMenuSelection === 2) {
+          } else if (startMenuSelection === 3) {
             openCredits('start');
           }
           uiCue('confirm');
@@ -1721,6 +1721,24 @@
         if (e.key === 'Escape') closeScene(true);
         // One line per press: not within TALK_PRESS_GUARD_MS of the last one appearing.
         else if ((e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') && performance.now() - (scene?.shownAt || 0) >= TALK_PRESS_GUARD_MS) advanceScene();
+      } else if (gameState === 'ffsetup') {
+        // Rows: the destinations, the game types, Start and Back. Moving onto a
+        // destination previews it (as the Star Map's waypoints do); a game type
+        // is chosen with Enter or a tap, so walking past one never changes it.
+        const rows = FF_ROW.back + 1;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') ffSetup.row = (ffSetup.row + rows - 1) % rows;
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') ffSetup.row = (ffSetup.row + 1) % rows;
+        if (ffSetup.row < STAGES.length && e.key.startsWith('Arrow')) ffSetup.dest = STAGES[ffSetup.row].id;
+        if (e.key === 'Enter') {
+          const row = ffSetup.row;
+          if (row < STAGES.length) { ffSetup.dest = STAGES[row].id; uiCue('tick'); }
+          else if (row < FF_ROW.start) { ffSetup.type = FF_TYPES[row - FF_ROW.types].id; uiCue('tick'); }
+          else if (row === FF_ROW.start) launchFirefightSetup();
+          else { uiCue('back'); leaveFirefightSetup(); }
+        } else if (e.key === 'Escape') {
+          uiCue('back');
+          leaveFirefightSetup();
+        }
       } else if (gameState === 'map') {
         // Rows: the four waypoints, then Continue, Quickplay, FIREFIGHT and Back.
         const rows = STAGES.length + 4;
@@ -1733,7 +1751,7 @@
           else if (mapRow === STAGES.length) { uiCue('confirm'); prepareStage(campaign.entry?.stage || 'station', continueCampaign); }
           // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
           else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); if (campaign.unlocked.includes(picked)) prepareStage(picked, () => startQuickplay(picked)); }
-          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => startFirefight(picked)); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => { ffOrigin = 'map'; startFirefight(picked); }); }
           else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           uiCue('back');
@@ -1742,7 +1760,7 @@
         }
       }
       // Moving focus with the keys ticks (only when the selection really moved).
-      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
+      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'ffsetup', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
         // Story cues (the self-destruct alarm, door seals) stop with play
@@ -2206,6 +2224,12 @@
     const END_ARM_MS = 280;
     let mapRow = 0;
     let mapPick = 0;
+    // FIREFIGHT setup (title → FIREFIGHT): the destination, the game type and
+    // the selected row; kept for the session, so a run returns to the same
+    // choices. `ffOrigin` is where the run was launched from (its results and
+    // pause menu go back there).
+    const ffSetup = { dest: null, type: 'survival', row: 0 };
+    let ffOrigin = 'map';
     // Campaign story: placement, the running attempt and the open scene.
     let storyPlan = null;
     let story = null;
@@ -2337,7 +2361,7 @@
       const g = window.commandoPreload?.status().groups[preparing.id];
       return `Preparing ${preparing.name} · ${Math.floor((g?.progress || 0) * 100)}%`;
     }
-    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'gameover')) syncMenu(); });
+    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'ffsetup' || gameState === 'gameover')) syncMenu(); });
 
     function continueCampaign() {
       const entry = campaign.entry;
@@ -2368,6 +2392,61 @@
       startStage('firefight', id, seed >>> 0, FF.KITS[id]);
     }
     function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed); }
+
+    // ---- FIREFIGHT setup: title → FIREFIGHT. Pick a destination (its arena
+    // opens once that stage is cleared in the campaign, as on the Star Map),
+    // see a representative preview made from the destination's shipped art,
+    // pick a game type and Start. Survival Waves is the current mode; the
+    // other two are listed for the next pass and can't be started yet.
+    const FF_TYPES = [
+      { name: 'Survival Waves', id: 'survival', ready: true,
+        text: () => `Hold a seeded arena through ${FF?.WAVE_COUNT || 5} waves drawn from the destination's own hostiles. Recovery points refill between waves.` },
+      { name: 'Capture the Flag', id: 'ctf', ready: false,
+        text: () => 'Take the hostile flag from the far end of the arena and carry it back to your start bay.' },
+      { name: 'Infiltrate and Destroy', id: 'infiltrate', ready: false,
+        text: () => 'Work through the arena to a guarded target, destroy it, and get back out.' }
+    ];
+    const FF_ROW = { types: STAGES.length, start: STAGES.length + FF_TYPES.length, back: STAGES.length + FF_TYPES.length + 1 };
+    // Preview art per destination, bottom layer first: the Station's parallax
+    // plates stacked, the planets' level backdrops. (All shipped runtime art.)
+    const FF_PREVIEW = {
+      station: ['assets/station/distant.webp', 'assets/station/middle.webp', 'assets/station/near.webp', 'assets/station/terrain.webp'],
+      jungle: ['assets/environments/jungle-planet/background.webp'],
+      cyber: ['assets/environments/cyberpunk-city/background.webp'],
+      desert: ['assets/environments/desert-temple-ruins/background.webp']
+    };
+    const ffTypeById = id => FF_TYPES.find(t => t.id === id) || FF_TYPES[0];
+    function firefightLockText(stage) { return `Clear ${stage.name} in the campaign to open its arena.`; }
+    // Why Start can't run, or '' when it can.
+    function firefightBlock() {
+      const stage = stageById(ffSetup.dest), type = ffTypeById(ffSetup.type);
+      if (!FF) return 'FIREFIGHT is unavailable in this build';
+      if (!firefightOpen(stage.id)) return 'Locked';
+      if (!type.ready) return 'Coming in the next pass';
+      return '';
+    }
+    function openFirefightSetup(fromRun = false) {
+      resetGameplayInput();
+      stopStorySfx();
+      if (!ffSetup.dest || !stageById(ffSetup.dest)) {
+        // The furthest destination already open, else the first.
+        const open = STAGES.filter(stage => firefightOpen(stage.id));
+        ffSetup.dest = (open.at(-1) || STAGES[0]).id;
+      }
+      // Back from a run: on Start; from the title: on the destination.
+      ffSetup.row = fromRun ? FF_ROW.start : stageOrder(ffSetup.dest);
+      gameState = 'ffsetup';
+    }
+    function leaveFirefightSetup() {
+      gameState = 'start';
+      startMenuSelection = 1;
+    }
+    function launchFirefightSetup() {
+      const id = ffSetup.dest;
+      if (firefightBlock()) { uiCue('denied'); return; }
+      uiCue('confirm');
+      prepareStage(id, () => { ffOrigin = 'setup'; startFirefight(id); });
+    }
     function newFirefightMap() {
       const id = STAGES[stageIndex].id;
       let seed = freshSeed(id);
@@ -2396,7 +2475,7 @@
     // (whose credits track carries on) or the title.
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
-      else { gameState = 'start'; startMenuSelection = 2; }
+      else { gameState = 'start'; startMenuSelection = 3; }
     }
 
     function openStarMap() {
@@ -2421,7 +2500,7 @@
           : checkpoint ? [['Retry checkpoint', retryCheckpoint], ['Restart mission', retryStage], ['Back', openStarMap]]
           : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
-        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
+        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ffOrigin === 'setup' ? ['FIREFIGHT setup', () => openFirefightSetup(true)] : ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, () => prepareStage(next?.id, continueCampaign)], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
@@ -8858,6 +8937,7 @@
       if (gameState === 'settings') return settingsSelection;
       if (gameState === 'shop') return menuSelection;
       if (gameState === 'map') return mapRow;
+      if (gameState === 'ffsetup') return ffSetup.row;
       if (gameState === 'gameover') return endSelection;
       if (gameState === 'credits') return 0;
       return 0;
@@ -8871,6 +8951,10 @@
       if (gameState === 'map') {
         mapRow = index;
         if (index < STAGES.length) mapPick = index;
+      }
+      if (gameState === 'ffsetup') {
+        ffSetup.row = index;
+        if (index < STAGES.length) ffSetup.dest = STAGES[index].id;
       }
       if (gameState === 'gameover') endSelection = index;
     }
@@ -9038,6 +9122,137 @@
       fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
       fire.row.setAttribute('aria-disabled', String(!fireOpen));
       mapParts.notice.textContent = preparing ? preparingText() : storageNotice;
+    }
+
+    // ---- FIREFIGHT setup screen. Two views: Destination (the preview and the
+    // four destinations) and Game type (the three types and what each is).
+    // The preview is a fixed part of the Destination view: only its rows page.
+    // Wide screens show both at once; narrow ones make them tabs, paged like
+    // any menu. Start and Back stay in the footer, always in view.
+    let ffParts = null;
+    const ffPreviewFailed = new Set();
+    function buildFirefightSetup(panel) {
+      const body = element('div', 'ff-body');
+      const where = element('section', 'ff-col ff-where');
+      const preview = element('figure', 'ff-preview');
+      const frame = element('div', 'ff-frame');
+      frame.setAttribute('role', 'img');
+      const layers = element('div', 'ff-layers');
+      const lock = element('p', 'ff-lock');
+      const missing = element('p', 'ff-missing');
+      frame.append(layers, missing, lock);
+      const caption = element('figcaption', 'ff-caption');
+      preview.append(frame, caption);
+      const destHead = element('h3', 'ff-head', 'Destination');
+      const dests = element('div', 'menu-options ff-dests');
+      dests.setAttribute('role', 'group');
+      dests.setAttribute('aria-label', 'Destination');
+      STAGES.forEach((stage, i) => addMenuRow(dests, stage.name, i, true).classList.add('ff-dest'));
+      where.append(destHead, preview, dests);
+      const how = element('section', 'ff-col ff-how');
+      const typeHead = element('h3', 'ff-head', 'Game type');
+      const types = element('div', 'menu-options ff-types');
+      types.setAttribute('role', 'group');
+      types.setAttribute('aria-label', 'Game type');
+      FF_TYPES.forEach((type, i) => {
+        const row = addMenuRow(types, type.name, FF_ROW.types + i, true);
+        row.classList.add('ff-type');
+        row.dataset.type = type.id;
+        row.dataset.ready = String(type.ready);
+      });
+      const typeText = element('p', 'ff-type-text');
+      typeText.id = 'ff-type-text';
+      const status = element('p', 'ff-status');
+      status.id = 'ff-status';
+      const notice = element('p', 'map-notice ff-notice');
+      notice.setAttribute('role', 'status');
+      how.append(typeHead, types, typeText, status, notice);
+      body.append(where, how);
+      panel.append(body);
+      const footer = element('div', 'menu-options ff-footer');
+      const back = addMenuRow(footer, 'Back', FF_ROW.back, false);
+      back.classList.add('ff-back');
+      const start = addMenuRow(footer, 'Start', FF_ROW.start, true);
+      start.classList.add('primary', 'ff-start');
+      start.setAttribute('aria-describedby', 'ff-status');
+      panel.append(footer);
+      const destRows = [...dests.children];
+      const typeRows = [...types.children];
+      setupViews(panel, {
+        tabs: [{ label: 'Destination', host: where, items: [destHead, ...destRows] }, { label: 'Game type', host: how, items: [typeHead, ...typeRows, typeText, status] }],
+        merge: true, tabsLabel: 'FIREFIGHT setup', tabsBefore: body, pagerBefore: footer
+      });
+      ffParts = { frame, layers, lock, missing, caption, typeText, status, notice, start, shown: null };
+    }
+
+    // The preview: the destination's art, bottom layer first. A base layer
+    // that fails shows a labelled stand-in; a failed overlay is just left out.
+    function showFirefightPreview(stage) {
+      const P = ffParts;
+      if (P.shown === stage.id) return;
+      P.shown = stage.id;
+      const srcs = FF_PREVIEW[stage.id] || [];
+      const fail = () => { P.frame.classList.add('no-art'); P.frame.classList.remove('has-art'); };
+      P.frame.classList.remove('has-art', 'no-art');
+      P.layers.replaceChildren();
+      if (!srcs.length || ffPreviewFailed.has(srcs[0])) { fail(); return; }
+      srcs.forEach((src, i) => {
+        const img = element('img', 'ff-layer');
+        img.alt = '';
+        img.decoding = 'async';
+        img.draggable = false;
+        img.addEventListener('load', () => { if (i === 0 && P.shown === stage.id) P.frame.classList.add('has-art'); });
+        img.addEventListener('error', () => {
+          img.remove();
+          if (i === 0) { ffPreviewFailed.add(src); if (P.shown === stage.id) fail(); }
+        });
+        img.src = src;
+        P.layers.append(img);
+      });
+    }
+
+    function syncFirefightSetup() {
+      const P = ffParts;
+      const stage = stageById(ffSetup.dest);
+      const type = ffTypeById(ffSetup.type);
+      const open = firefightOpen(stage.id);
+      if (open) warmStageArt(stage.id);
+      STAGES.forEach((s, i) => {
+        const { row, value } = menuRows[i];
+        const isOpen = firefightOpen(s.id);
+        const best = firefightBests.stages[s.id];
+        const picked = s.id === stage.id;
+        row.dataset.status = isOpen ? 'open' : 'locked';
+        row.setAttribute('aria-pressed', String(picked));
+        value.textContent = !isOpen ? '🔒 Locked' : best ? `Best ${best.bestWaves}/${FF?.WAVE_COUNT || 5}` : 'Open';
+        row.setAttribute('aria-label', `${s.name}. ${isOpen ? 'Open' : 'Locked'}${picked ? ', selected' : ''}.${isOpen ? '' : ' ' + firefightLockText(s)}`);
+      });
+      FF_TYPES.forEach((t, i) => {
+        const { row, value } = menuRows[FF_ROW.types + i];
+        const picked = t.id === type.id;
+        row.setAttribute('aria-pressed', String(picked));
+        value.textContent = t.ready ? `${FF?.WAVE_COUNT || 5} waves` : 'Coming in the next pass';
+        row.setAttribute('aria-label', `${t.name}. ${t.ready ? 'Available' : 'Coming in the next pass, not playable yet'}${picked ? ', selected' : ''}.`);
+      });
+      showFirefightPreview(stage);
+      P.frame.dataset.locked = String(!open);
+      P.frame.setAttribute('aria-label', `Representative view of the ${stage.name} arena${open ? '' : ', locked'}`);
+      // Long and short wordings: the short ones fit a phone on its side.
+      const both = (el, long, short) => el.replaceChildren(...(long ? [element('span', 'ff-long', long), element('span', 'ff-short', short)] : []));
+      both(P.lock, open ? '' : `🔒 Locked · ${firefightLockText(stage)}`, `🔒 Locked · clear ${stage.name} first`);
+      P.missing.textContent = `${stage.name} · preview unavailable`;
+      both(P.caption, `Representative of the ${stage.name} arena · the layout is seeded fresh each run`, 'Representative arena view');
+      P.typeText.textContent = type.text() + (type.ready ? '' : ' Coming in the next pass.');
+      const block = firefightBlock();
+      const best = firefightBests.stages[stage.id];
+      P.status.textContent = block === 'Locked' ? `${stage.name} is locked. ${firefightLockText(stage)}`
+        : block === 'Coming in the next pass' ? `${type.name} is coming in the next pass. Choose Survival Waves to play now.`
+        : block ? `${block}.`
+        : `${type.name} on ${stage.name}${best ? ` · best ${best.bestWaves}/${FF.WAVE_COUNT} waves` : ''} · campaign progress unchanged`;
+      P.status.dataset.blocked = String(Boolean(block));
+      P.start.setAttribute('aria-disabled', String(Boolean(block)));
+      menuRows[FF_ROW.start].value.textContent = block || `${type.name} · ${stage.name}`;
+      P.notice.textContent = preparing ? preparingText() : '';
     }
 
     function addMenuRow(parent, label, index, detail) {
@@ -9292,15 +9507,15 @@
       menuLayer.classList.remove('menu-compact');
       menuLayer.replaceChildren();
       menuLayer.classList.toggle('title-art', mode === 'start');
-      menuLayer.classList.toggle('map-layer', mode === 'map');
+      menuLayer.classList.toggle('map-layer', mode === 'map' || mode === 'ffsetup');
       menuLayer.classList.remove('map-fallback');
       menuLayer.hidden = mode === 'play' || mode === 'boot' || mode === 'scene' || mode === 'cinematic';
       if (menuLayer.hidden) return;
 
-      const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : 'menu-panel'));
+      const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : mode === 'ffsetup' ? 'menu-panel ff-panel' : 'menu-panel'));
       const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ff?.result === 'won' ? 'Arena held' : 'Overrun' }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
-        start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', credits: 'Credits',
+        start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', ffsetup: 'FIREFIGHT', credits: 'Credits',
         gameover: endHeading
       }[mode]);
       heading.id = 'menu-heading';
@@ -9308,7 +9523,7 @@
       menuLayer.append(panel);
       // A short tactical label above each heading.
       const kicker = {
-        menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', credits: 'Roll call',
+        menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', ffsetup: 'Single player · setup', credits: 'Roll call',
         gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete', firefight: 'FIREFIGHT report' }[endKind] || 'Mission report'
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
@@ -9389,6 +9604,10 @@
         buildStarMap(panel);
         return;
       }
+      if (mode === 'ffsetup') {
+        buildFirefightSetup(panel);
+        return;
+      }
       if (mode === 'credits') {
         panel.classList.add('credits-panel');
         // Fixed pages, as many sections as fit; Previous / Next and the arrow keys turn them.
@@ -9414,8 +9633,8 @@
       }
       const options = element('div', 'menu-options');
       const labels = {
-        start: ['Star map', 'Settings', 'Credits'],
-        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', 'Star map', 'Settings'],
+        start: ['Story mode', 'FIREFIGHT', 'Settings', 'Credits'],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings'],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
         gameover: endOptions.map(([label]) => label)
       }[mode];
@@ -9482,7 +9701,7 @@
         const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
         if (panel && !motionOff()) panel.classList.add('is-entering');
         if (panel) panelObserver.observe(panel);
-        if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
+        if (mode === 'start' && ['gameover', 'map', 'ffsetup', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
         document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
         document.body.dataset.state = mode;
@@ -9495,7 +9714,10 @@
 
       if (mode === 'start') {
         menuRows[0].row.disabled = !artReady;
-        menuRows[0].name.textContent = artReady ? 'Star map' : 'Loading sprites…';
+        menuRows[1].row.disabled = !artReady;
+        menuRows[0].name.textContent = artReady ? 'Story mode' : 'Loading sprites…';
+      } else if (mode === 'ffsetup') {
+        syncFirefightSetup();
       } else if (mode === 'settings') {
         const effectText = SETTINGS.effects === 'system' ? (effectsReduced() ? 'System · Reduced' : 'System · Full') :
           SETTINGS.effects === 'full' ? 'Full' : 'Reduced';

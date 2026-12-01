@@ -177,7 +177,7 @@ const GROUPS = {
   async mounts() {
     for (const base of ['/', BASE]) {
       const g = await page({ base });
-      await g.page.locator('.menu-layer button', { hasText: 'Star map' }).click();
+      await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click();
       await g.page.waitForSelector('.star-map.has-art', { timeout: 10000 });
       const waypoints = await g.page.locator('.waypoint').count();
       await g.ev(`campaign.unlocked = ['station','jungle','cyber','desert']; startQuickplay('station'); handleMenuInput({ key: 'p' }); 1`);
@@ -502,6 +502,168 @@ const GROUPS = {
       check(`art failure (${missing} sheet): the ${onlyRoom} encounter is reduced safely (no spawns, no lock); mixed rooms field ${other} instead`, r.gs === 'play' && !r.only.types.length && r.only.state && r.only.state.reduced && r.only.locks === 0 && r.mixed.length > 0 && r.mixed.every(t => t === other), JSON.stringify(r));
       check(`art failure (${missing} sheet): no script errors`, !g2.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g2.errors.join(' | '));
       await g2.close();
+    }
+  },
+
+  // ------------------------------------------------- title → FIREFIGHT setup
+  // The title lists Story mode (the Star Map) then FIREFIGHT; FIREFIGHT has
+  // its own setup screen: destination, a representative preview made from the
+  // destination's shipped art, game type and Start. Survival Waves plays;
+  // Capture the Flag and Infiltrate and Destroy are listed for the next pass.
+  async ffsetup() {
+    const SETUP = `
+      window.ffRun = (maxSec = 400) => { window.__frozen = true; for (let t = 0; t < 60 * maxSec && ff && !ff.result && gameState === 'play'; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS);
+        for (const e of enemies) if (e.firefight != null) { e.__t = (e.__t || 0) + 1; if (e.__t > 90) damageEnemy(e, 99, 'rifle', 1); } } window.__frozen = false; syncMenu(); return ff && ff.result; };
+      window.ffState = () => { const q = s => document.querySelector(s); const frame = q('.ff-frame'); const rows = [...document.querySelectorAll('.menu-layer .menu-row')];
+        const inside = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; };
+        const layer = q('.menu-layer');
+        return { gs: gameState, heading: q('#menu-heading')?.textContent, dest: ffSetup.dest, type: ffSetup.type, row: ffSetup.row,
+          focus: document.activeElement?.querySelector?.('span')?.textContent || document.activeElement?.textContent?.trim(),
+          art: frame?.classList.contains('has-art') || false, noArt: frame?.classList.contains('no-art') || false, locked: frame?.dataset.locked,
+          layers: [...document.querySelectorAll('.ff-layer')].map(i => ({ src: i.getAttribute('src'), w: i.naturalWidth })),
+          caption: q('.ff-caption .ff-long')?.textContent || '', lock: q('.ff-lock .ff-long')?.textContent || '', missing: q('.ff-missing')?.textContent || '',
+          label: frame?.getAttribute('aria-label'), status: q('.ff-status')?.textContent, start: q('.ff-start')?.getAttribute('aria-disabled'), startDetail: q('.ff-start .menu-detail')?.textContent,
+          dests: [...document.querySelectorAll('.ff-dest')].map(r => r.textContent), types: [...document.querySelectorAll('.ff-type')].map(r => [r.querySelector('span').textContent, r.querySelector('.menu-detail').textContent, r.getAttribute('aria-pressed')]),
+          tabs: [...document.querySelectorAll('.menu-tab')].filter(t => t.getClientRects().length).map(t => t.textContent),
+          fits: layer.scrollHeight <= layer.clientHeight + 0.5 && layer.scrollWidth <= layer.clientWidth + 0.5,
+          shownInside: rows.filter(r => r.getClientRects().length && !r.closest('[hidden]')).every(inside) && (!frame || !frame.getClientRects().length || inside(frame)),
+          small: rows.filter(r => r.getClientRects().length && !r.closest('[hidden]')).map(r => Math.round(r.getBoundingClientRect().height)).filter(h => h < 44) }; };
+      1`;
+    const SAVE = `campaign = { unlocked: ['station', 'jungle', 'cyber'], cleared: ['station', 'jungle'], entry: null }; saveCampaign(campaign); syncMenu(); 1`;
+    const titleRows = g => g.page.$$eval('.menu-layer .menu-row', r => r.map(x => x.textContent.trim()));
+    const key = async (g, k, n = 1) => { for (let i = 0; i < n; i++) { await g.page.keyboard.press(k); await wait(60); } };
+    // ---- Desktop, keyboard.
+    {
+      const g = await page({ films: false });
+      await g.ev(SETUP); await g.ev(SAVE);
+      const rows = await titleRows(g);
+      check('setup menu order: the title reads Story mode, FIREFIGHT, Settings, Credits', rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits', rows.join('|'));
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'Story mode' }).focus(); await key(g, 'Enter'); await wait(150);
+      const map = await g.ev(`({ gs: gameState, heading: document.querySelector('#menu-heading').textContent, cont: !!document.querySelector('.action-campaign') })`);
+      await key(g, 'Escape'); await wait(150);
+      const back1 = await g.ev(`ffState()`);
+      check('setup Story mode: opens the campaign Star Map (Continue and all); Back returns focus to Story mode', map.gs === 'map' && /Star map/i.test(map.heading) && map.cont && back1.gs === 'start' && back1.focus === 'Story mode', JSON.stringify({ map, back1 }));
+      await key(g, 'ArrowDown'); await key(g, 'Enter'); await wait(250);
+      let s = await g.ev(`ffState()`);
+      check('setup open: FIREFIGHT opens its setup screen on the furthest open destination (focus there), Survival Waves chosen, both views at once on desktop, nothing scrolls', s.gs === 'ffsetup' && s.heading === 'FIREFIGHT' && s.dest === 'jungle' && /Jungle Planet/.test(s.focus || '') && s.type === 'survival' && !s.tabs.length && s.fits && s.shownInside, JSON.stringify(s));
+      check('setup game types: Survival Waves, Capture the Flag, Infiltrate and Destroy; the last two say Coming in the next pass', s.types.map(t => t[0]).join('|') === 'Survival Waves|Capture the Flag|Infiltrate and Destroy' && s.types[0][2] === 'true' && /waves/.test(s.types[0][1]) && s.types.slice(1).every(t => t[1] === 'Coming in the next pass'), JSON.stringify(s.types));
+      // Every destination's preview, by moving onto it.
+      const previews = {};
+      await key(g, 'ArrowUp'); // Space Station
+      for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+        await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
+        await wait(150);
+        previews[id] = await g.ev(`ffState()`);
+        if (id !== 'desert') await key(g, 'ArrowDown');
+      }
+      const want = { station: 4, jungle: 1, cyber: 1, desert: 1 };
+      const names = { station: 'Space Station', jungle: 'Jungle Planet', cyber: 'CyberCity', desert: 'Ancient Planet Ruins' };
+      check('setup previews: each destination shows its own shipped art (the Station\'s four parallax plates, the planets\' backdrops), loaded, labelled "Representative of the <destination> arena"',
+        Object.entries(previews).every(([id, p]) => p.dest === id && p.art && p.layers.length === want[id] && p.layers.every(l => l.w > 0) && p.caption.startsWith(`Representative of the ${names[id]} arena`) && p.label.includes(names[id])),
+        JSON.stringify(Object.fromEntries(Object.entries(previews).map(([id, p]) => [id, { dest: p.dest, art: p.art, layers: p.layers, caption: p.caption }]))));
+      const lockedP = previews.cyber;
+      check('setup locked: CyberCity (unlocked but not cleared) explains itself on the preview and in the status; Start is disabled and says Locked', lockedP.locked === 'true' && /Clear CyberCity in the campaign/.test(lockedP.lock) && /CyberCity is locked/.test(lockedP.status) && lockedP.start === 'true' && lockedP.startDetail === 'Locked' && lockedP.dests[2].includes('Locked') && lockedP.dests[0].includes('Open'), JSON.stringify(lockedP));
+      // On Ancient Planet Ruins (locked): Start does nothing.
+      await g.ev(`ffSetup.row = FF_ROW.start; syncMenu(true); 1`); await key(g, 'Enter'); await wait(150);
+      s = await g.ev(`ffState()`);
+      check('setup locked Start: Enter on a disabled Start stays on the setup screen', s.gs === 'ffsetup' && s.dest === 'desert', JSON.stringify(s));
+      // Game types: walking past them changes nothing; Enter on one picks it; a coming type disables Start.
+      await g.ev(`ffSetup.row = 1; ffSetup.dest = 'jungle'; syncMenu(true); 1`); // Jungle
+      await key(g, 'ArrowDown', 3); // → CyberCity, Ruins, Survival Waves
+      await key(g, 'ArrowDown', 3); // → Capture the Flag, Infiltrate, Start
+      s = await g.ev(`ffState()`);
+      const walked = { type: s.type, row: s.row, dest: s.dest };
+      await g.ev(`ffSetup.dest = 'jungle'; syncMenu(); 1`); // (an open destination, so only the type blocks Start)
+      await key(g, 'ArrowUp'); await key(g, 'Enter'); await wait(100); // pick Infiltrate and Destroy
+      const coming = await g.ev(`ffState()`);
+      await key(g, 'ArrowDown'); await key(g, 'Enter'); await wait(150);
+      const after = await g.ev(`ffState()`);
+      check('setup coming types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, Start is disabled ("Coming in the next pass") and does nothing', walked.type === 'survival' && walked.row === 7 && walked.dest === 'desert' && coming.type === 'infiltrate' && coming.start === 'true' && coming.startDetail === 'Coming in the next pass' && /next pass/.test(coming.status) && after.gs === 'ffsetup', JSON.stringify({ walked, coming, after }));
+      // Back (Escape) returns focus to FIREFIGHT on the title; the choices are kept.
+      await key(g, 'Escape'); await wait(150);
+      const back2 = await g.ev(`ffState()`);
+      check('setup Back: Escape returns to the title with focus on FIREFIGHT', back2.gs === 'start' && back2.focus === 'FIREFIGHT', JSON.stringify(back2));
+      // Survival launch by keyboard: Jungle, Survival Waves, Start.
+      await key(g, 'Enter'); await wait(200);
+      const kept = await g.ev(`ffState()`);
+      await g.ev(`ffSetup.dest = 'jungle'; ffSetup.row = FF_ROW.types; syncMenu(true); 1`); await key(g, 'Enter'); // Survival Waves
+      await key(g, 'ArrowDown', 3); await key(g, 'Enter');
+      await g.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 10000 }).catch(() => {});
+      const run = await g.ev(`({ gs: gameState, mode: playMode, stage: STAGES[stageIndex].id, save: localStorage.getItem(SAVE_KEY) })`);
+      check('setup Survival launch (desktop, keyboard): the setup kept its choices; Start runs Survival Waves on Jungle Planet as FIREFIGHT', kept.dest === 'jungle' && kept.type === 'infiltrate' && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'jungle', JSON.stringify({ kept: { dest: kept.dest, type: kept.type }, run: { gs: run.gs, mode: run.mode, stage: run.stage } }));
+      const pauseLabel = await g.ev(`handleMenuInput({ key: 'Escape' }); syncMenu(); const l = menuRows[2].name.textContent; handleMenuInput({ key: 'Escape' }); syncMenu(); l`);
+      const result = await g.ev(`ffRun()`); await wait(450);
+      const opts = await g.ev(`endOptions.map(o => o[0])`);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT setup' }).click(); await wait(200);
+      s = await g.ev(`ffState()`);
+      const save2 = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      check('setup return: the pause menu and the results offer FIREFIGHT setup, which returns with focus on Start and the same choices; the campaign save is untouched', pauseLabel === 'FIREFIGHT setup' && result && opts[2] === 'FIREFIGHT setup' && s.gs === 'ffsetup' && s.dest === 'jungle' && s.type === 'survival' && s.focus === 'Start' && save2 === run.save, JSON.stringify({ pauseLabel, result, opts, s: { gs: s.gs, dest: s.dest, type: s.type, focus: s.focus } }));
+      check('setup desktop: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Missing preview art: the Jungle backdrop fails; a labelled stand-in shows and Survival still starts.
+    {
+      const g = await page({ films: false, block: ['**/jungle-planet/background.webp'] });
+      await g.ev(SETUP); await g.ev(SAVE);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).click(); await wait(200);
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('no-art'), null, { timeout: 8000 }).catch(() => {});
+      const s = await g.ev(`ffState()`);
+      await g.page.locator('.ff-dest', { hasText: 'Space Station' }).click(); await wait(100);
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
+      const st = await g.ev(`ffState()`);
+      await g.page.locator('.ff-dest', { hasText: 'Jungle Planet' }).click(); await wait(100);
+      const again = await g.ev(`ffState()`);
+      await g.page.locator('.ff-start').click();
+      await g.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 10000 }).catch(() => {});
+      const run = await g.ev(`({ gs: gameState, mode: playMode, stage: STAGES[stageIndex].id })`);
+      check('setup missing preview: a failed backdrop shows "Jungle Planet · preview unavailable" (still captioned as the arena\'s representative view); other previews still load; returning shows the stand-in at once; Survival still starts',
+        s.dest === 'jungle' && s.noArt && !s.art && s.missing === 'Jungle Planet · preview unavailable' && /Representative of the Jungle Planet arena/.test(s.caption) && s.start === 'false' && st.art && again.noArt && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'jungle',
+        JSON.stringify({ s: { noArt: s.noArt, missing: s.missing, caption: s.caption }, st: st.art, again: again.noArt, run }));
+      check('setup missing preview: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Phones, by touch: portrait and landscape.
+    for (const [label, viewport] of [['portrait 390×844', { width: 390, height: 844 }], ['landscape 844×390', { width: 844, height: 390 }]]) {
+      const g = await page({ films: false, device: 'Pixel 5', viewport });
+      await g.ev(SETUP); await g.ev(SAVE);
+      const rows = await titleRows(g);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).tap(); await wait(300);
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
+      const open = await g.ev(`ffState()`);
+      // Game type tab: a coming type disables Start; Survival enables it again.
+      const typeTab = g.page.locator('.menu-layer .menu-tab', { hasText: 'Game type' });
+      await typeTab.tap(); await wait(120);
+      const ctf = g.page.locator('.ff-type', { hasText: 'Capture the Flag' });
+      await reveal(g, ctf); await ctf.tap(); await wait(100);
+      const coming = await g.ev(`ffState()`);
+      // (A disabled Start is aria-disabled, which Playwright won't tap unforced.)
+      await g.page.locator('.ff-start').tap({ force: true }); await wait(150);
+      const stay = await g.ev(`gameState`);
+      const surv = g.page.locator('.ff-type', { hasText: 'Survival Waves' });
+      await reveal(g, surv); await surv.tap(); await wait(100);
+      // Destination tab: tap Space Station (paging if needed); the preview follows.
+      await g.page.locator('.menu-layer .menu-tab', { hasText: 'Destination' }).tap(); await wait(120);
+      const station = g.page.locator('.ff-dest', { hasText: 'Space Station' });
+      const presses = await reveal(g, station); await station.tap(); await wait(150);
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
+      const picked = await g.ev(`ffState()`);
+      const startBox = await g.page.locator('.ff-start').boundingBox();
+      await g.page.locator('.ff-start').tap();
+      await g.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 10000 }).catch(() => {});
+      const run = await g.ev(`({ gs: gameState, mode: playMode, stage: STAGES[stageIndex].id })`);
+      await g.ev(`ffRun(); 1`); await wait(450);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT setup' }).tap(); await wait(250);
+      const back = await g.ev(`ffState()`);
+      await g.page.locator('.ff-back').tap(); await wait(200);
+      const title = await g.ev(`ffState()`);
+      check(`setup phone ${label}: title order Story mode, FIREFIGHT, Settings, Credits; the setup opens as Destination / Game type tabs with the preview, everything inside the screen, nothing scrolls, 44px targets`,
+        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits' && open.gs === 'ffsetup' && open.tabs.join('|') === 'Destination|Game type' && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
+      check(`setup phone ${label}: tapping Capture the Flag disables Start (Coming in the next pass, a tap does nothing); tapping Space Station (${presses.join(', ') || 'in view'}) shows its preview`,
+        coming.type === 'ctf' && coming.start === 'true' && stay === 'ffsetup' && picked.dest === 'station' && picked.art && picked.layers.length === 4, JSON.stringify({ coming: { type: coming.type, start: coming.start }, stay, picked: { dest: picked.dest, art: picked.art } }));
+      check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
+        startBox && startBox.height >= 44 && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'station' && back.gs === 'ffsetup' && back.focus === 'Start' && title.gs === 'start' && title.focus === 'FIREFIGHT', JSON.stringify({ run, back: { gs: back.gs, focus: back.focus }, title: { gs: title.gs, focus: title.focus } }));
+      check(`setup phone ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
     }
   },
 
@@ -1847,7 +2009,7 @@ const GROUPS = {
       const live = await g.page.evaluate(() => document.querySelector('.menu-layer .menu-live')?.textContent || '');
       check(`viewport ${label}: the grenade is reached by real ${touch ? 'taps' : 'clicks'} (${presses.join(', ') || 'already shown'}) and bought once; tab and page changes are announced`, (await g.ev(`player.grenades`)) === before + 1 && (!presses.length || /tab|Page/.test(live)), JSON.stringify({ presses, live }));
       // Settings: every tab by touch or click, a value changed, Back returns focus to Settings on the title.
-      await g.ev(`toScreen('start'); startMenuSelection = 1; syncMenu(true); 1`); await wait(80);
+      await g.ev(`toScreen('start'); startMenuSelection = 2; syncMenu(true); 1`); await wait(80);
       if (touch) await g.page.locator('.menu-layer .menu-row', { hasText: 'Settings' }).tap(); else await g.page.keyboard.press('Enter');
       await wait(150);
       const tabs = await g.page.locator('.menu-layer .menu-tab').count();
@@ -1874,7 +2036,7 @@ const GROUPS = {
       const homed = await g.page.evaluate(() => document.querySelector('.menu-layer .pager-status')?.textContent || 'single');
       const sections = await g.ev(`CREDITS.reduce((n, [, lines]) => n + 1 + lines.filter(Boolean).length, 0)`);
       check(`viewport ${label}: Credits are fixed pages (${pages.length}), every heading and line shown on exactly one page and fully on screen, Home returns to page 1, nothing scrolls on its own`, pages.flatMap(p => p.shown).length === sections && new Set(pages.flatMap(p => p.shown)).size >= sections - 2 && pages.every(p => p.ok) && (pages.length === 1 || /1 of/.test(homed)), JSON.stringify(pages.map(p => p.where + ':' + p.shown.length)));
-      // Star Map: Mission tab (when tabbed) by real input; Back returns to the title with focus on Star map.
+      // Star Map: Mission tab (when tabbed) by real input; Back returns to the title with focus on Story mode.
       await g.ev(`toScreen('map'); 1`); await wait(120);
       const fire = g.page.locator('.menu-layer .action-firefight');
       await reveal(g, fire, { tap: touch });
@@ -1884,7 +2046,7 @@ const GROUPS = {
       if (touch) await back.tap(); else await back.click();
       await wait(150);
       const mapFocus = await g.page.evaluate(() => document.activeElement?.textContent?.trim());
-      check(`viewport ${label}: on the Star Map, FIREFIGHT is reached by real input with Back still in view; Back returns focus to Star map`, fireOn && backOn && (await g.ev(`gameState`)) === 'start' && /Star map/.test(mapFocus || ''), JSON.stringify({ fireOn, backOn, mapFocus }));
+      check(`viewport ${label}: on the Star Map, FIREFIGHT is reached by real input with Back still in view; Back returns focus to Story mode`, fireOn && backOn && (await g.ev(`gameState`)) === 'start' && /Story mode/.test(mapFocus || ''), JSON.stringify({ fireOn, backOn, mapFocus }));
       // Scenes (a still and a staged one) and play: captions, Next and Skip, HUD lanes and controls inside the viewport.
       const sc = await g.ev(`(() => { const out = {}; const inside = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= -0.5 && r.top >= -0.5 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5; };
         campaignAt('station'); openScene('docking'); syncMenu(); out.still = [sceneNext, sceneSkip, sceneCaption].every(inside);
@@ -3254,7 +3416,7 @@ const GROUPS = {
       const off = await g.page.evaluate(async () => { const r = await fetch('assets/cinematics/station-hangar-approach.mp4', { headers: { Range: 'bytes=1000-1999' } }); return { build: document.querySelector('meta[name="commando-build"]').content, state: document.getElementById('boot-status').dataset.state, film: r.status, len: (await r.arrayBuffer()).byteLength, range: r.headers.get('content-range') }; });
       await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
       await g.page.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
-      await g.page.locator('.menu-layer button', { hasText: 'Star map' }).click(); await wait(300);
+      await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       await g.page.locator('.menu-layer .action-campaign').click();
       await g.page.waitForFunction(() => ['cinematic', 'scene'].includes(document.body.dataset.state), null, { timeout: 15000 }).catch(() => {});
       const st0 = await g.page.evaluate(() => document.body.dataset.state);
@@ -3340,7 +3502,7 @@ const GROUPS = {
       // In play on the old build, the new one is published and installs; nothing happens to the game.
       await p.click('#launch-game'); await p.click('#skip-intro', { timeout: 5000 }).catch(() => {});
       await p.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
-      await p.locator('.menu-layer button', { hasText: 'Star map' }).click(); await wait(300);
+      await p.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       log.length = 0;
       up.setRoot(REPO);
       const mid = await p.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); for (let i = 0; i < 200 && !r.waiting; i++) await new Promise(x => setTimeout(x, 100)); await new Promise(x => setTimeout(x, 1500));
@@ -3378,7 +3540,7 @@ const GROUPS = {
     await p.waitForSelector('#launch-game', { state: 'visible' }); const splash = Date.now() - t0;
     await p.click('#launch-game'); const tapOk = await p.evaluate(() => document.body.dataset.boot !== 'start');
     await p.click('#skip-intro', { timeout: 15000 }).catch(() => {});
-    await p.waitForFunction(() => { const b = [...document.querySelectorAll('.menu-layer button')].find(x => /Star map/.test(x.textContent)); return b && !b.disabled; }, null, { timeout: 60000 });
+    await p.waitForFunction(() => { const b = [...document.querySelectorAll('.menu-layer button')].find(x => /Story mode/.test(x.textContent)); return b && !b.disabled; }, null, { timeout: 60000 });
     const title = Date.now() - t0, kbTitle = Math.round(bytes / 1024);
     // Stage entry cost (layout generation is synchronous) and gameplay frame pacing at 4× CPU.
     const entry = await p.evaluate(() => { const t = performance.now(); window.__ev(`campaign.unlocked = ['station']; startQuickplay('station'); player.health = 1e6; 1`); return Math.round(performance.now() - t); });

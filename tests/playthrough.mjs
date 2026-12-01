@@ -370,7 +370,7 @@ window.__bot = (opts) => {
     else if (stage !== 'station') await ev(`(() => { const ids = STAGES.map(s => s.id); const i = ids.indexOf('${stage}');
       campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: '${stage}', seed: freshSeed('${stage}'), loadout: carried(i), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); return 1; })()`);
     if (mode === 'firefight') await ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); window.__ffSeed = ${Number(route) >>> 0}; const f = freshSeed; freshSeed = id => window.__ffSeed ?? f(id); 1`);
-    await page.locator('.menu-layer button', { hasText: 'Star map' }).click();
+    await page.locator('.menu-layer button', { hasText: 'Story mode' }).click();
     await page.waitForTimeout(200); await fits('star map');
     if (mode === 'firefight') {
       // (On a phone the map pages; the waypoint and its action are pressed through the DOM, as a tap on the paged view would.)

@@ -1273,3 +1273,76 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .map-footer .menu-row { flex-wrap: wrap; row-gap: 0; }
 .shop-footer { flex-wrap: wrap; }
 .shop-footer .menu-pager { flex: 1 1 260px; margin: 0; }
+
+/* --------------------------------------------------- FIREFIGHT setup */
+.ff-panel { width: min(100%, 980px); }
+.ff-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr); gap: 14px; align-items: start; }
+.ff-col { display: grid; gap: 6px; min-width: 0; align-content: start; }
+.ff-head { margin: 0; font-family: var(--display); font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--cyan); }
+.ff-preview { margin: 0; display: grid; gap: 4px; }
+/* The preview keeps 16:9 and never takes more than about a third of the screen's height. */
+.ff-frame {
+  position: relative; overflow: hidden; aspect-ratio: 16 / 9;
+  width: min(100%, calc(36vh * 16 / 9)); margin-inline: auto;
+  border: 1px solid var(--line); border-radius: 4px;
+  background: linear-gradient(160deg, #18222c, #0b1016 70%);
+}
+.ff-layers, .ff-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ff-layer { object-fit: cover; user-select: none; -webkit-user-drag: none; }
+.ff-frame:not(.has-art) .ff-layers { opacity: 0; }
+.ff-frame.has-art .ff-layers { opacity: 1; transition: opacity .2s ease; }
+.ff-frame[data-locked="true"] .ff-layers { filter: grayscale(.85) brightness(.45); }
+/* Missing art: a labelled stand-in, the destination still named. */
+.ff-missing { display: none; position: absolute; inset: 0; margin: 0; place-content: center; text-align: center; padding: 8px; color: var(--muted);
+  font-family: var(--display); letter-spacing: .06em; text-transform: uppercase; font-size: 13px;
+  background: repeating-linear-gradient(135deg, #121a22 0 12px, #0e151c 12px 24px); }
+.ff-frame.no-art .ff-missing { display: grid; }
+.ff-lock { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: 6px 10px; font-size: 13px; line-height: 1.35; color: #ffe1b0; background: #070a0ee0; border-top: 1px solid var(--amber-strong); }
+.ff-lock:empty { display: none; }
+.ff-frame.no-art .ff-lock { top: auto; }
+.ff-caption { font-size: 12px; color: var(--muted); text-align: center; }
+.ff-dests, .ff-types { gap: 4px; }
+.ff-panel .menu-row[aria-pressed="true"] { border-color: var(--amber-strong); }
+.ff-panel .menu-row[aria-pressed="true"] > span:first-child::before { content: "● "; color: var(--amber); }
+.ff-dest[data-status="locked"] { color: #aab2bb; }
+.ff-dest[data-status="locked"] .menu-detail { color: #c9a56b; }
+.ff-type[data-ready="false"] .menu-detail { color: #c9a56b; font-style: italic; }
+.ff-type-text { margin: 2px 0 0; font-size: 13px; line-height: 1.4; color: #d7dde3; }
+.ff-status { margin: 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.ff-status[data-blocked="true"] { color: #ffd59a; }
+.ff-footer { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr); gap: 8px; margin-top: 8px; }
+.ff-footer .menu-row { min-height: 48px; }
+.ff-footer .menu-detail { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+.ff-start[aria-disabled="true"] { background: #2a2620; border-color: #5b4d36; color: #b8ab95; cursor: not-allowed; }
+.ff-start[aria-disabled="true"] .menu-detail { color: #d9b77a; }
+.views-tabbed.ff-panel .ff-body { grid-template-columns: 1fr; }
+.views-tabbed.ff-panel .ff-head { display: none; }
+@media (orientation: landscape) and (max-height: 430px) {
+  .ff-frame { width: min(100%, calc(30vh * 16 / 9)); }
+  .ff-panel h2 { font-size: 20px; margin-bottom: 4px; padding-bottom: 3px; }
+  .ff-type-text { font-size: 12px; }
+}
+.menu-compact .ff-footer .menu-row { min-height: 44px; }
+/* Short landscape (phones on their side), tabbed: the preview sits beside the destinations. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .views-tabbed.ff-panel .ff-where { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); column-gap: 10px; align-items: start; }
+  .views-tabbed.ff-panel .ff-preview { grid-column: 1; grid-row: 1 / span 6; }
+  .views-tabbed.ff-panel .ff-dests { grid-column: 2; grid-row: 1; }
+  .views-tabbed.ff-panel .ff-frame { width: 100%; margin-inline: 0; }
+  /* The label rides on the image, so it costs no height. */
+  .views-tabbed.ff-panel .ff-preview { position: relative; justify-self: start; width: min(100%, calc(25vh * 16 / 9)); }
+  .views-tabbed.ff-panel .ff-caption { position: absolute; left: 1px; right: 1px; top: 1px; padding: 2px 6px; font-size: 10.5px; line-height: 1.25; text-align: left; color: #dfe6ec; background: #070a0ec4; border-radius: 3px 3px 0 0; }
+}
+.ff-short { display: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .views-tabbed.ff-panel .ff-long { display: none; }
+  .views-tabbed.ff-panel .ff-short { display: inline; }
+  .views-tabbed.ff-panel .ff-lock { font-size: 11px; padding: 3px 6px; }
+  .views-tabbed.ff-panel .ff-missing { font-size: 11px; }
+}
+/* Very short landscape (568×320): the title's four rows fit without the tagline. */
+@media (orientation: landscape) and (max-height: 360px) {
+  .title-art .title-tagline { display: none; }
+  .title-art .menu-row.primary { min-height: 48px; margin-bottom: 4px; }
+  .title-art .menu-panel h1 { margin-bottom: 8px; }
+}
