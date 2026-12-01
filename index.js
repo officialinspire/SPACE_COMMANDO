@@ -150,15 +150,15 @@
     { id: 'jungle', name: 'Jungle Planet', env: 'jungle-planet', music: 'jungle', map: [0.518, 0.366, 0.062, 'right'],
       objective: 'Reach the abandoned research facility and restore its relay.',
       briefing: 'The damaged shuttle could only make the nearest planet. A colonial research site stands empty under the canopy.',
-      quickplay: { health: 100, gold: 40, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 24, rifle: 60 } } },
+      quickplay: { health: 100, gold: 30, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 24, rifle: 60 } } },
     { id: 'cyber', name: 'CyberCity', env: 'cyberpunk-city', music: 'cyber', map: [0.455, 0.597, 0.061, 'left'],
       objective: 'Slip through the freight district and reach an impounded courier.',
       briefing: 'A CyberCity cargo hauler is the only ride off-world. The port says freight inspection. The police are scanning for a beacon.',
-      quickplay: { health: 100, gold: 80, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 24, rifle: 60, shotgun: 15 } } },
+      quickplay: { health: 100, gold: 55, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 24, rifle: 60, shotgun: 15 } } },
     { id: 'desert', name: 'Ancient Planet Ruins', env: 'desert-temple-ruins', music: 'desert', map: [0.518, 0.823, 0.063, 'right'],
       objective: 'Open the archive, record it and reach extraction.',
       briefing: 'HQ decrypted the analyst’s coordinates to a ruined desert world. Wind cuts across the terraces. Someone may be there first.',
-      quickplay: { health: 100, gold: 120, weapon: 'laser', owned: ['pistol', 'rifle', 'shotgun', 'laser'], clip: { pistol: 12, rifle: 50, shotgun: 5, laser: 30 }, reserve: { pistol: 24, rifle: 60, shotgun: 15, laser: 30 } } }
+      quickplay: { health: 100, gold: 80, weapon: 'laser', owned: ['pistol', 'rifle', 'shotgun', 'laser'], clip: { pistol: 12, rifle: 50, shotgun: 5, laser: 30 }, reserve: { pistol: 24, rifle: 60, shotgun: 15, laser: 30 } } }
   ];
   const stageById = id => STAGES.find(stage => stage.id === id);
 
@@ -644,17 +644,17 @@
     // Assault rifle: first purchase.  Fully automatic, fires rapidly and
     // holds fifty rounds.  Reloads quickly and deals similar damage to
     // the pistol.  Enemies drop ammo cartridges containing ten rounds.
-    rifle:   { name:'Rifle',   cost:75, damage:4, magazine:50, reloadTime:800,  bulletSpeed:8.5, fireRate:90, auto:true,  ammoDrop:10 },
+    rifle:   { name:'Rifle',   cost:50, damage:4, magazine:50, reloadTime:800,  bulletSpeed:8.5, fireRate:90, auto:true,  ammoDrop:10 },
     // Shotgun: second purchase.  Fires a high‑powered blast once per
     // trigger pull.  Holds five shells and takes longer to reload.  Each
     // pellet deals significant damage.  Enemies drop shells in packs of five.
-    shotgun: { name:'Shotgun', cost:150, damage:8, magazine:5,  reloadTime:2100, bulletSpeed:6, fireRate:620, auto:false, pellets:5, spread:0.26, ammoDrop:5 },
+    shotgun: { name:'Shotgun', cost:105, damage:8, magazine:5,  reloadTime:2100, bulletSpeed:6, fireRate:620, auto:false, pellets:5, spread:0.26, ammoDrop:5 },
     // Laser beam: third purchase.  Slow reload emphasises the need to
     // conserve shots.  The beam fires continuously while the trigger is
     // held until the magazine is depleted.  A reload time of four
     // seconds slows the pace relative to the other guns.  The high
     // damage per shot reflects the weapon's futuristic lethality.
-    laser:   { name:'Laser',   cost:200, damage:11, magazine:30, reloadTime:4000, bulletSpeed:13, fireRate:60, auto:true,  ammoDrop:1 }
+    laser:   { name:'Laser',   cost:145, damage:11, magazine:30, reloadTime:4000, bulletSpeed:13, fireRate:60, auto:true,  ammoDrop:1 }
   };
 
   let weaponAtlas;
@@ -781,13 +781,13 @@
   // tuning in the game.
   const GRENADE_START = 2;
   const GRENADE_MAX = 4;
-  const GRENADE_PRICE = 40;
+  const GRENADE_PRICE = 28;
 
   const EQUIPMENT = {
-    ballistic: { name: 'Ballistic Shield', cost: 45, capacity: 44, kinetic: 0.56, energy: 0.32 },
-    energy: { name: 'Energy Shield', cost: 85, capacity: 54, kinetic: 0.83, energy: 0.54 },
-    turret: { name: 'Sentry Gun', cost: 70, capacity: 1, rounds: 36, damage: 9, cadence: 420, range: 350, width: 38, height: 36 },
-    drone: { name: 'Sentry Drone', cost: 105, capacity: 1, health: 42, damage: 6, cadence: 340, range: 300, width: 31, height: 22 }
+    ballistic: { name: 'Ballistic Shield', cost: 32, capacity: 44, kinetic: 0.56, energy: 0.32 },
+    energy: { name: 'Energy Shield', cost: 60, capacity: 54, kinetic: 0.83, energy: 0.54 },
+    turret: { name: 'Sentry Gun', cost: 50, capacity: 1, rounds: 36, damage: 9, cadence: 420, range: 350, width: 38, height: 36 },
+    drone: { name: 'Sentry Drone', cost: 75, capacity: 1, health: 42, damage: 6, cadence: 340, range: 300, width: 31, height: 22 }
   };
   const SHIELD_IDS = ['ballistic', 'energy'];
   const SUPPORT_IDS = ['turret', 'drone'];
@@ -845,10 +845,10 @@
     // balanced pricing: pistol bullets and shotgun shells are cheap,
     // rifle cartridges are mid‑priced and batteries (laser ammo) are
     // expensive.
-    { type: 'ammo', ammoType: 'pistol', name: 'Pistol ammo', cost: 5, qty: 1 },
-    { type: 'ammo', ammoType: 'rifle', name: 'Rifle ammo', cost: 10, qty: 10 },
-    { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 5, qty: 5 },
-    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 },
+    { type: 'ammo', ammoType: 'pistol', name: 'Pistol ammo', cost: 2, qty: 1 },
+    { type: 'ammo', ammoType: 'rifle', name: 'Rifle ammo', cost: 7, qty: 10 },
+    { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 4, qty: 5 },
+    { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 7, qty: 1 },
     // One grenade per purchase, up to the carry cap.
     { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 },
     ...Object.entries(EQUIPMENT).map(([key, item]) => ({ type: 'equipment', key, ...item }))
@@ -6277,20 +6277,9 @@
       pickups.push(pickup);
     }
 
-    // Kill drops. Tuned against the measured baseline (tests/README.md,
-    // "Combat and economy tuning"): on Normal and Hard about 12% less
-    // expected gold and usable ammo per kill than before; Easy keeps the old
-    // amounts. Ammo is rolled only for weapons the player owns, from the
-    // family's table, and the chance is scaled so the expected usable rounds
-    // are AMMO_SCALE × what the old roll gave this loadout. "Relevant" is
-    // what the player owns plus the next weapon they can buy (the cheapest
-    // not yet owned), whose rounds bank toward that purchase; ammo for
-    // anything further ahead is never rolled.
-    // Authored caches, FIREFIGHT restocks, health drops and shop prices are
-    // unchanged, so none of these reductions stack.
-    // Gold: each family's range, then GOLD_SCALE with unbiased rounding (a
-    // 5.28 rounds up 28% of the time), so the expected cut is exact on every
-    // destination's kill mix.
+    // Gold rewards follow the enemy's tier, then difficulty and mode.
+    // Stochastic rounding preserves the fractional average above the one-gold floor.
+    // Ammo rolls still use the owned weapons plus the next weapon for sale.
     // Per family (every family has its own row; the expansion families no
     // longer borrow another's): gold range, Normal ammo chance (Easy +0.08,
     // Hard −0.08), which ammo table, rounds per pack (× the weapon's pack),
@@ -6298,14 +6287,14 @@
     // pay more: the armoured Sentry, the dinosaur and the dark elf take more
     // to bring down and carry more.
     const FAMILY_DROPS = {
-      zombie:             { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
-      ghost:              { gold: [6, 10], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
-      robot:              { gold: [7, 11], ammo: 0.85, table: 'robot',  rounds: 1.5, health: 1.25, heal: 10 },
-      alien:              { gold: [5, 9],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
-      'cybercity-police': { gold: [5, 8],  ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 },
-      'cybercity-thug':   { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
-      'jungle-dinosaur':  { gold: [8, 12], ammo: 0.7,  table: 'alien',  rounds: 1,   health: 1.5,  heal: 10 },
-      'jungle-dark-elf':  { gold: [7, 10], ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 }
+      zombie:             { gold: [2, 4],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      ghost:              { gold: [3, 6], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
+      robot:              { gold: [4, 10], ammo: 0.85, table: 'robot',  rounds: 1.5, health: 1.25, heal: 10 },
+      alien:              { gold: [3, 6],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-police': { gold: [3, 5],  ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-thug':   { gold: [2, 4],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      'jungle-dinosaur':  { gold: [6, 10], ammo: 0.7,  table: 'alien',  rounds: 1,   health: 1.5,  heal: 10 },
+      'jungle-dark-elf':  { gold: [5, 10], ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 }
     };
     // Per game type: Survival restocks between waves, so its kills pay less
     // health and a little less ammo; Capture the Flag has no restocks and long
@@ -6317,8 +6306,8 @@
       infiltrate: { gold: 1,    ammo: 1.1,  health: 1.15 }
     };
     const dropMode = () => (playMode === 'firefight' ? MODE_DROPS[ff?.type || 'survival'] : MODE_DROPS.campaign) || MODE_DROPS.campaign;
-    const KILL_GOLD = Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.gold]));
-    const GOLD_SCALE = { easy: 1, normal: 0.88, hard: 0.88 };
+    const MAX_KILL_GOLD = 10;
+    const GOLD_SCALE = { easy: 1, normal: 0.94, hard: 0.8 };
     const AMMO_DROP_CHANCE = Object.fromEntries([['easy', 0.08], ['normal', 0], ['hard', -0.08]].map(([d, step]) =>
       [d, Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.ammo ? +(v.ammo + step).toFixed(2) : 0]))]));
     const AMMO_SCALE = { easy: 1, normal: 0.88, hard: 0.95 };
@@ -6332,7 +6321,7 @@
       const fam = FAMILY_DROPS[family] || FAMILY_DROPS.zombie;
       const [goldMin, goldMax] = fam.gold;
       const raw = (goldMin + Math.floor(Math.random() * (goldMax - goldMin + 1))) * GOLD_SCALE[diff] * mode.gold;
-      const gold = Math.max(1, Math.floor(raw + Math.random()));
+      const gold = clamp(Math.floor(raw + Math.random()), 1, MAX_KILL_GOLD);
       let ammo = null;
       const table = ENEMY_DROP_TABLES[fam.table] || [];
       const owned = table.filter(entry => relevantAmmo(entry.item));

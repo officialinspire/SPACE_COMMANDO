@@ -40,10 +40,10 @@
 
   // Each destination's standalone kit: never the campaign's loadout.
   const KITS = {
-    station: { health: 100, gold: 40, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 36, rifle: 100 }, grenades: 3 },
-    jungle: { health: 100, gold: 60, weapon: 'rifle', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 15 }, grenades: 3 },
-    cyber: { health: 100, gold: 60, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 20 }, grenades: 3 },
-    desert: { health: 100, gold: 80, weapon: 'laser', owned: ['pistol', 'rifle', 'laser'], clip: { pistol: 12, rifle: 50, laser: 30 }, reserve: { pistol: 36, rifle: 100, laser: 60 }, grenades: 3 }
+    station: { health: 100, gold: 25, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 36, rifle: 100 }, grenades: 3 },
+    jungle: { health: 100, gold: 40, weapon: 'rifle', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 15 }, grenades: 3 },
+    cyber: { health: 100, gold: 40, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 20 }, grenades: 3 },
+    desert: { health: 100, gold: 55, weapon: 'laser', owned: ['pistol', 'rifle', 'laser'], clip: { pistol: 12, rifle: 50, laser: 30 }, reserve: { pistol: 36, rifle: 100, laser: 60 }, grenades: 3 }
   };
 
   // Five waves per destination, drawn only from that stage's registry entry

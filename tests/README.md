@@ -370,7 +370,7 @@ Each family now has one clear thing to learn: a tell, what it does, and the wind
 
 **Drops by family and game type** (`FAMILY_DROPS`, `MODE_DROPS`)
 
-Every family now rolls its own row. The expansion families no longer borrow another family's economy.
+The table records the pre-rebalance gold ranges. The current ranges are 2–4 for Breach Infantry and thugs, 3–5 for police, 3–6 for Phase Echoes and Ravel Scouts, 4–10 for Sentries, 5–10 for Dark Elves, and 6–10 for dinosaurs. Difficulty and mode apply before rounding and the hard 10-gold cap. The ammunition and health columns still apply.
 
 | Family | Gold | Ammo (Normal) | Ammo table | Pack size | Health chance | Health pack |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -415,7 +415,7 @@ A first tuning (elf 8 HP at speed 1.5, gold 9–13 / 9–14 / 8–12) made the J
 
 ## Combat and economy tuning
 
-All values live in `index.js` (`RANGED`, `CLOSE_ATTACK`, `THREAT_CAP`, `EXPANSION`, `KILL_GOLD`, `GOLD_SCALE`, `AMMO_DROP_CHANCE`, `AMMO_SCALE`). Each change is one number or flag, so each can be reverted on its own. Every attack still needs sight, range, the camera view and the end of spawn grace to start. Each one checks again as it resolves.
+All values live in `index.js` (`RANGED`, `CLOSE_ATTACK`, `THREAT_CAP`, `EXPANSION`, `FAMILY_DROPS`, `MAX_KILL_GOLD`, `GOLD_SCALE`, `AMMO_DROP_CHANCE`, `AMMO_SCALE`). Each change is one number or flag, so each can be reverted on its own. Every attack still needs sight, range, the camera view and the end of spawn grace to start. Each one checks again as it resolves.
 
 **Close threats** are dodged or punished after a miss:
 
@@ -439,12 +439,12 @@ Hit points, projectile speeds and per-hit damage are unchanged. A volley splits 
 
 **Kill drops.** The old roll was measured first, with expected values over a seeded sample of 20,000 rolls per family, loadout and difficulty (the smoke `combat` group).
 
-- **Gold:** each family's old range, scaled by `GOLD_SCALE` with unbiased rounding. That is −12% on Normal and Hard on every destination's kill mix. Easy is unchanged.
+- **Gold:** the earlier pass reduced Normal and Hard rewards by 12%. The current pass uses the lower family ranges above and Easy / Normal / Hard multipliers of 1.00 / 0.94 / 0.80. Armory prices and Quickplay and FIREFIGHT starting wallets were reduced. A rifle costs 50 and an emergency pistol round costs 2.
 - **Ammo:** rolled only for weapons the player owns or the next one they can buy (rounds for that weapon bank toward the purchase). Ammo further ahead, like the laser cells the old roll dropped on Station and in the Jungle, is never rolled. The chance is scaled so expected usable rounds are `AMMO_SCALE` × the old roll for that loadout: 0.88 on Normal, 0.95 on Hard (whose old roll was already leaner, so it stays below Normal), 1.0 on Easy.
 - **Callout:** the `+DROP` callout now names what spawned, for example `+5G +RIFLE +HP`. Bullet and grenade kills share the same path.
-- **Unchanged:** authored caches, initial kits, FIREFIGHT restocks, health drops and shop prices. No reduction stacks on another.
+- Authored caches, FIREFIGHT restocks, health drops and saved balances retain their previous values.
 
-**Measured runs** (`playthrough.mjs --profile=first-clear --rng=1`; FIREFIGHT seeds 1 and 2; before → after). Per run, gold per kill fell 7–17% (about −11% on average). Usable ammo per kill varied −32% to +21% per run (the exact expectation is −12%).
+**Measured runs from the earlier tuning pass** (`playthrough.mjs --profile=first-clear --rng=1`; FIREFIGHT seeds 1 and 2; before → after). Per run, gold per kill fell 7–17% (about −11% on average). Usable ammo per kill varied −32% to +21% per run (the exact expectation is −12%).
 
 | Run | Gold/kill | End gold | End rifle rounds | Emergency lock releases |
 | --- | --- | --- | --- | --- |

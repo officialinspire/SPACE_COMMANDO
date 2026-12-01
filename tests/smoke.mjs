@@ -228,7 +228,7 @@ const GROUPS = {
       await g.ev(`(() => {
         const before = player.gold;
         purchaseEquipment(SHOP_ITEMS.find(item => item.key === 'turret'));
-        return before === 95 && player.gold === before && player.shield === 'energy' &&
+        return before === 183 && player.gold === before && player.shield === 'energy' &&
           JSON.stringify(player.equipment) === '{"ballistic":44,"energy":54,"turret":1,"drone":1}';
       })()`));
     await p.keyboard.press('Escape');
@@ -1427,7 +1427,7 @@ const GROUPS = {
     const idx = await g.ev(`SHOP_ITEMS.findIndex(i => i.type === 'grenade')`);
     for (let i = 0; i < 3; i++) await g.ev(`menuSelection = ${idx}; handleMenuInput({ key: 'Enter' }); 1`);
     const s = await g.ev(`({ n: player.grenades, gold: player.gold, value: (syncMenu(), menuRows[${idx}].value.textContent) })`);
-    check('Armory: grenades refill one per purchase and stop at 4', s.n === 4 && s.gold === 400 - 2 * 40 && s.value === 'Full', JSON.stringify(s));
+    check('Armory: grenades refill one per purchase and stop at 4', s.n === 4 && s.gold === 400 - 2 * 28 && s.value === 'Full', JSON.stringify(s));
     await g.ev(`handleMenuInput({ key: 'Escape' }); window.__frozen = true; 1`);
     const blast = await g.ev(`(() => { enemies = []; for (let i = 0; i < 6 && !enemies.some(e => e.type === 'zombie'); i++) spawnEnemy(); const e = enemies.find(x => x.type === 'zombie'); enemies = [e];
       obstacles = obstacles.filter(o => o.role !== 'cover'); e.x = player.x + 120; e.y = 528 - e.height; e.health = 100; player.y = 528 - player.height; player.facing = 1; player.grenades = 1;
@@ -2223,11 +2223,11 @@ const GROUPS = {
       check(`${label}: Shop opens on press; controls hidden and cleared`, s.gs === 'shop' && gate === 'none' && s.held === '', JSON.stringify({ s, gate }));
       await reveal(g, g.page.locator('.shop-row', { hasText: 'Grenade' }));
       await g.page.locator('.shop-row', { hasText: 'Grenade' }).tap(); await wait(150);
-      check(`${label}: after a cancelled press, a legitimate tap buys exactly one`, (await g.ev(`player.grenades`)) === 2 && (await g.ev(`player.gold`)) === 460);
+      check(`${label}: after a cancelled press, a legitimate tap buys exactly one`, (await g.ev(`player.grenades`)) === 2 && (await g.ev(`player.gold`)) === 472);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
       // A normal Shop tap: its follow-up click buys nothing.
       await t.down(5, await t.at('[data-key="p"]')); await wait(40); await t.up(5); await wait(400);
-      check(`${label}: Shop tap's follow-up click buys nothing`, (await g.ev(`gameState`)) === 'shop' && (await g.ev(`player.gold`)) === 460);
+      check(`${label}: Shop tap's follow-up click buys nothing`, (await g.ev(`gameState`)) === 'shop' && (await g.ev(`player.gold`)) === 472);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
       // Pause and stage-clear gate the controls.
       await t.down(6, await t.at('[data-key="Escape"]')); await wait(40); await t.up(6); await wait(300);
@@ -3333,13 +3333,40 @@ const GROUPS = {
             const oldGold = (OLD_GOLD[fam][0] + OLD_GOLD[fam][1]) / 2;
             out[d][name + ':' + fam] = { gold: gold / N / oldGold, usable: oldUsable(d, fam, owned) ? usable / N / oldUsable(d, fam, owned) : (usable ? Infinity : 1), wasted, health: health / N, goldPerKill: +(gold / N).toFixed(2), usablePerKill: +(usable / N).toFixed(2) }; } } }
       SETTINGS.difficulty = 'normal'; out.scale = AMMO_SCALE; return out; })()`);
-    const vals = (d, key) => Object.entries(econ[d]).filter(([k]) => !key || k.endsWith(key)).map(([, v]) => v);
-    // The families whose rows didn't change keep the earlier tuning exactly.
+    // These families still use the prior ammunition tables.
     const SAME = ['zombie', 'ghost', 'alien'];
     const kept = d => Object.entries(econ[d]).filter(([k]) => SAME.includes(k.split(':')[1])).map(([, v]) => v);
-    check('economy gold (unchanged families): Breach Infantry, Phase Echo and Ravel Scout pay 10–15% below the old roll on Normal and Hard; Easy keeps the old amounts', kept('normal').every(v => v.gold >= 0.85 && v.gold <= 0.9) && kept('hard').every(v => v.gold >= 0.85 && v.gold <= 0.9) && kept('easy').every(v => v.gold > 0.97 && v.gold < 1.03), JSON.stringify(kept('normal').map(v => v.gold)));
+    check('economy gold: common families pay at least 30% less in Normal than the previous build',
+      kept('normal').every(v => v.gold <= 0.88 * 0.7), JSON.stringify(kept('normal').map(v => v.gold)));
+    const goldBounds = await g.ev(`(() => {
+      const random = Math.random, prior = SETTINGS.difficulty;
+      const ranges = [];
+      try {
+        for (const difficulty of ['easy', 'normal', 'hard']) {
+          SETTINGS.difficulty = difficulty;
+          for (const [mode, modifier] of Object.entries(MODE_DROPS)) {
+            for (const family of Object.keys(FAMILY_DROPS)) {
+              Math.random = () => 0;
+              const min = rollKillDrops(family, modifier).gold;
+              Math.random = () => 0.99999;
+              const max = rollKillDrops(family, modifier).gold;
+              ranges.push({ difficulty, mode, family, min, max });
+            }
+          }
+        }
+        return { ranges, futureBoost: rollKillDrops('jungle-dinosaur', { ...MODE_DROPS.campaign, gold: 3 }).gold };
+      } finally { Math.random = random; SETTINGS.difficulty = prior; }
+    })()`);
+    const strongest = ['robot', 'jungle-dinosaur', 'jungle-dark-elf'];
+    check('economy gold cap: every family and mode stays at 1–10, only the toughest can reach 10, and the cap survives a boosted mode',
+      goldBounds.ranges.every(r => r.min >= 1 && r.max <= 10 && (r.max < 10 || strongest.includes(r.family))) &&
+      strongest.every(f => goldBounds.ranges.some(r => r.difficulty === 'normal' && r.mode === 'campaign' && r.family === f && r.max === 10)) &&
+      goldBounds.futureBoost === 10, JSON.stringify(goldBounds));
+    check('economy purchasing power: the first rifle needs more typical kills, while one common kill pays for a pistol refill',
+      50 / econ.normal['pistol:zombie'].goldPerKill > 75 / (5.5 * 0.88) &&
+      2 <= econ.normal['pistol:zombie'].goldPerKill);
     check('economy ammo (unchanged families): usable ammo per kill is AMMO_SCALE × the old roll for every loadout (±3%), never for a weapon beyond the next purchase', ['normal', 'hard', 'easy'].every(d => kept(d).filter(v => v.usablePerKill).every(v => Math.abs(v.usable - econ.scale[d]) <= 0.03 + 1e-9) && kept(d).every(v => v.wasted === 0)), JSON.stringify(kept('normal').map(v => v.usable)));
-    check('economy difficulty order: usable ammo and gold per kill Easy ≥ Normal ≥ Hard for every loadout and family', Object.keys(econ.normal).every(k => econ.easy[k].usablePerKill >= econ.normal[k].usablePerKill - 0.05 && econ.normal[k].usablePerKill >= econ.hard[k].usablePerKill - 0.05 && econ.easy[k].goldPerKill >= econ.normal[k].goldPerKill - 0.05), '');
+    check('economy difficulty order: usable ammo and gold per kill Easy ≥ Normal ≥ Hard for every loadout and family', Object.keys(econ.normal).every(k => econ.easy[k].usablePerKill >= econ.normal[k].usablePerKill - 0.05 && econ.normal[k].usablePerKill >= econ.hard[k].usablePerKill - 0.05 && econ.easy[k].goldPerKill >= econ.normal[k].goldPerKill - 0.05 && econ.normal[k].goldPerKill >= econ.hard[k].goldPerKill - 0.05), '');
     // Every family has its own row; the tough ones pay more; game types scale the drops.
     const fam = await g.ev(`(() => { const N = 8000, out = {}; SETTINGS.difficulty = 'normal'; for (const k of WEAPON_KEYS) player.ownedWeapons[k] = ['pistol', 'rifle', 'shotgun'].includes(k);
       const value = k => WEAPONS[k].damage * (WEAPONS[k].pellets || 1);
