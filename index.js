@@ -504,16 +504,30 @@
       preferredRange: 36, reach: 105, damage: 7, dashSpeed: 8.5, firstDelay: [600, 600], cooldown: [1400, 600],
       economy: 'zombie', audio: 'zombie', climbs: true, hops: true,
       cues: { Warn: 'zombieWarn', Attack: 'robotAttack', Impact: 'robotDown', Hurt: 'zombieHurt', Down: 'zombieDown' } },
-    // Dinosaurs need landing room (floor and a clear arc) and hold a vulnerable landing for `landHold` ms.
-    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260, landHold: 600,
-      preferredRange: 40, reach: 190, damage: 9, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
-      vulnerable: 2, economy: 'alien', audio: 'alien', climbs: false, hops: true,
+    // Dinosaurs need landing room (floor and a clear arc) and hold an exposed landing for `landHold` ms.
+    // Up close they bite instead: a longer, readable windup (the jaw rears back
+    // for `bite.tellMs` past the clip's windup), a heavy hit and a long exposed
+    // recovery. Exposed (after a landing or a bite), hits land harder, the
+    // hardest-hitting weapons most (`exposed`, a damage multiplier per weapon).
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 9, speed: 1.0, minRun: 260, landHold: 600,
+      preferredRange: 40, reach: 190, damage: 9, landDamage: 12, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
+      bite: { range: 44, tellMs: 200, damage: 13, recoverMs: 750, push: 24 },
+      exposed: { shotgun: 2.25, laser: 2, grenade: 2, rifle: 1.5, pistol: 1.25 },
+      economy: 'alien', audio: 'alien', climbs: false, hops: true,
       cues: { Warn: 'alienWarn', Attack: 'alienAttack', Land: 'robotMove', Impact: 'robotMove', Hurt: 'alienHurt', Down: 'alienDown' } },
     // Laser rangers lead the jungle roster and return as guests at the ruins.
     // A lance broken by cover or leaving its line costs the ranger `losPenalty` ms before it can try again.
-    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05, losPenalty: 1500,
+    // Tough and quick: they vault low cover and leap up ladders (the same
+    // ladder edges the navigation uses). They evade a shot they can see coming
+    // (`dodge`): a short crouch tell, then a high leap back, only with headroom
+    // and only when the shot is far enough out to clear; then a recovery on
+    // landing with no attack and no dodge, and a cooldown before the next. A
+    // player baits the leap with one shot and lands the follow-up.
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 6, speed: 1.4, losPenalty: 1500,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
-      economy: 'robot', audio: 'alien', climbs: true,
+      dodge: { tellMs: 120, vy: -6.8, drift: 1.4, recoverMs: 700, cooldown: { easy: 3800, normal: 3000, hard: 2400 }, react: 420, clearTicks: 9, headroom: 78 },
+      leap: { up: 4.2, down: 3.2 },
+      economy: 'robot', audio: 'alien', climbs: true, hops: true,
       cues: { Warn: 'ghostWarn', Attack: 'laserFire', Hurt: 'ghostHurt', Down: 'ghostDown' } }
   };
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
@@ -1611,7 +1625,7 @@
             // Retry the stage from how it was entered.
             retryStage();
           } else if (mainMenuSelection === 2) {
-            openStarMap();
+            if (playMode === 'firefight' && ffOrigin === 'setup') openFirefightSetup(true); else openStarMap();
           } else if (mainMenuSelection === 3) {
             // Open settings menu
             prevSettingsState = 'menu';
@@ -1673,22 +1687,22 @@
           gameState = prevSettingsState || 'start';
         }
       } else if (gameState === 'start') {
-        // Start menu options: 0 Star map, 1 Settings, 2 Credits
-        const optionsCount = 3;
+        // Start menu options: 0 Story mode (the Star Map), 1 FIREFIGHT, 2 Settings, 3 Credits
+        const optionsCount = 4;
         if (e.key === 'ArrowUp') {
           startMenuSelection = (startMenuSelection + optionsCount - 1) % optionsCount;
         } else if (e.key === 'ArrowDown') {
           startMenuSelection = (startMenuSelection + 1) % optionsCount;
         } else if (e.key === 'Enter') {
-          if (startMenuSelection === 0) {
+          if (startMenuSelection === 0 || startMenuSelection === 1) {
             if (!artReady) { uiCue('denied'); return; }
-            openStarMap();
-          } else if (startMenuSelection === 1) {
+            if (startMenuSelection === 0) openStarMap(); else openFirefightSetup();
+          } else if (startMenuSelection === 2) {
             // open settings from start menu
             prevSettingsState = 'start';
             settingsSelection = 0;
             gameState = 'settings';
-          } else if (startMenuSelection === 2) {
+          } else if (startMenuSelection === 3) {
             openCredits('start');
           }
           uiCue('confirm');
@@ -1721,6 +1735,24 @@
         if (e.key === 'Escape') closeScene(true);
         // One line per press: not within TALK_PRESS_GUARD_MS of the last one appearing.
         else if ((e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') && performance.now() - (scene?.shownAt || 0) >= TALK_PRESS_GUARD_MS) advanceScene();
+      } else if (gameState === 'ffsetup') {
+        // Rows: the destinations, the game types, Start and Back. Moving onto a
+        // destination previews it (as the Star Map's waypoints do); a game type
+        // is chosen with Enter or a tap, so walking past one never changes it.
+        const rows = FF_ROW.back + 1;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') ffSetup.row = (ffSetup.row + rows - 1) % rows;
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') ffSetup.row = (ffSetup.row + 1) % rows;
+        if (ffSetup.row < STAGES.length && e.key.startsWith('Arrow')) ffSetup.dest = STAGES[ffSetup.row].id;
+        if (e.key === 'Enter') {
+          const row = ffSetup.row;
+          if (row < STAGES.length) { ffSetup.dest = STAGES[row].id; uiCue('tick'); }
+          else if (row < FF_ROW.start) { ffSetup.type = FF_TYPES[row - FF_ROW.types].id; uiCue('tick'); }
+          else if (row === FF_ROW.start) launchFirefightSetup();
+          else { uiCue('back'); leaveFirefightSetup(); }
+        } else if (e.key === 'Escape') {
+          uiCue('back');
+          leaveFirefightSetup();
+        }
       } else if (gameState === 'map') {
         // Rows: the four waypoints, then Continue, Quickplay, FIREFIGHT and Back.
         const rows = STAGES.length + 4;
@@ -1733,7 +1765,7 @@
           else if (mapRow === STAGES.length) { uiCue('confirm'); prepareStage(campaign.entry?.stage || 'station', continueCampaign); }
           // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
           else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); if (campaign.unlocked.includes(picked)) prepareStage(picked, () => startQuickplay(picked)); }
-          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => startFirefight(picked)); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => { ffOrigin = 'map'; startFirefight(picked); }); }
           else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           uiCue('back');
@@ -1742,7 +1774,7 @@
         }
       }
       // Moving focus with the keys ticks (only when the selection really moved).
-      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
+      if (e.key?.startsWith('Arrow') && gameState === previousState && ['start', 'menu', 'settings', 'shop', 'map', 'ffsetup', 'gameover'].includes(gameState) && selectedRow() !== previousRow) uiCue('tick');
       if (gameState !== previousState && (previousState === 'play' || gameState === 'play')) {
         resetGameplayInput();
         // Story cues (the self-destruct alarm, door seals) stop with play
@@ -2123,7 +2155,14 @@
     const RANGED = {
       // Sentry: holds its lane, braces visibly (longer windup), fires one
       // bolt, then stands down for `hold` before moving again.
-      robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70 },
+      // Armoured and heavy: frontal plating (`armor.front`), closed tighter
+      // while it braces (`armor.brace`); after each bolt it vents for
+      // `armor.ventMs` (the glowing window: hits land at `armor.vent`). Hits
+      // from behind skip the plating; grenades always do. It isn't knocked
+      // back, and it presses in: each bolt shortens its range by
+      // `pressure.step`, down to `pressure.min`.
+      robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70,
+        armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } },
       // Ravel Scout: a brief two-bolt volley (the same total damage as its
       // old single bolt) from a fair lane, never point-blank (`minRange`),
       // then repositions for `reposition` ms before it can volley again.
@@ -2206,6 +2245,12 @@
     const END_ARM_MS = 280;
     let mapRow = 0;
     let mapPick = 0;
+    // FIREFIGHT setup (title → FIREFIGHT): the destination, the game type and
+    // the selected row; kept for the session, so a run returns to the same
+    // choices. `ffOrigin` is where the run was launched from (its results and
+    // pause menu go back there).
+    const ffSetup = { dest: null, type: 'survival', row: 0 };
+    let ffOrigin = 'map';
     // Campaign story: placement, the running attempt and the open scene.
     let storyPlan = null;
     let story = null;
@@ -2337,7 +2382,7 @@
       const g = window.commandoPreload?.status().groups[preparing.id];
       return `Preparing ${preparing.name} · ${Math.floor((g?.progress || 0) * 100)}%`;
     }
-    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'gameover')) syncMenu(); });
+    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'ffsetup' || gameState === 'gameover')) syncMenu(); });
 
     function continueCampaign() {
       const entry = campaign.entry;
@@ -2363,16 +2408,75 @@
     // destination's own kit on a seeded arena.
     const FF = window.SpaceFirefight;
     function firefightOpen(id) { return Boolean(FF) && campaign.cleared.includes(id); }
-    function startFirefight(id, seed = freshSeed(id)) {
+    // The game type of the run being started (Survival Waves from the Star Map).
+    let ffType = 'survival';
+    function startFirefight(id, seed = freshSeed(id), type = 'survival') {
       if (!firefightOpen(id)) return;
+      ffType = FF.TYPES?.includes(type) ? type : 'survival';
       startStage('firefight', id, seed >>> 0, FF.KITS[id]);
     }
-    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed); }
+    // Retry Same Map: the same destination, type and seed. New Map: the same type, a new seed.
+    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed, ff.type); }
+
+    // ---- FIREFIGHT setup: title → FIREFIGHT. Pick a destination (its arena
+    // opens once that stage is cleared in the campaign, as on the Star Map),
+    // see a representative preview made from the destination's shipped art,
+    // pick a game type and Start. Survival Waves is the current mode; the
+    // other two are listed for the next pass and can't be started yet.
+    const FF_TYPES = [
+      { name: 'Survival Waves', id: 'survival', ready: true,
+        text: () => `Hold a seeded arena through ${FF?.WAVE_COUNT || 5} waves drawn from the destination's own hostiles. Recovery points refill between waves.` },
+      { name: 'Capture the Flag', id: 'ctf', ready: true,
+        text: () => `Take the hostile flag from their base and carry it to yours while your own flag is home. Raiders try the same with yours. First to ${FF_RULES.ctf?.CAPTURES ?? 3} captures, or ahead when ${Math.round((FF_RULES.ctf?.TIME_MS ?? 300000) / 60000)} minutes are up.` },
+      { name: 'Infiltrate and Destroy', id: 'infiltrate', ready: true,
+        text: () => `Disable ${FF_RULES.infiltrate?.TARGETS ?? 3} guarded terminals in order with Use, then reach extraction within ${Math.round((FF_RULES.infiltrate?.TIME_MS ?? 360000) / 60000)} minutes. A hit or leaving the terminal interrupts a disable.` }
+    ];
+    const FF_ROW = { types: STAGES.length, start: STAGES.length + FF_TYPES.length, back: STAGES.length + FF_TYPES.length + 1 };
+    // Preview art per destination, bottom layer first: the Station's parallax
+    // plates stacked, the planets' level backdrops. (All shipped runtime art.)
+    const FF_PREVIEW = {
+      station: ['assets/station/distant.webp', 'assets/station/middle.webp', 'assets/station/near.webp', 'assets/station/terrain.webp'],
+      jungle: ['assets/environments/jungle-planet/background.webp'],
+      cyber: ['assets/environments/cyberpunk-city/background.webp'],
+      desert: ['assets/environments/desert-temple-ruins/background.webp']
+    };
+    const ffTypeById = id => FF_TYPES.find(t => t.id === id) || FF_TYPES[0];
+    function firefightLockText(stage) { return `Clear ${stage.name} in the campaign to open its arena.`; }
+    // Why Start can't run, or '' when it can.
+    function firefightBlock() {
+      const stage = stageById(ffSetup.dest), type = ffTypeById(ffSetup.type);
+      if (!FF) return 'FIREFIGHT is unavailable in this build';
+      if (!firefightOpen(stage.id)) return 'Locked';
+      if (!type.ready) return 'Coming in the next pass';
+      return '';
+    }
+    function openFirefightSetup(fromRun = false) {
+      resetGameplayInput();
+      stopStorySfx();
+      if (!ffSetup.dest || !stageById(ffSetup.dest)) {
+        // The furthest destination already open, else the first.
+        const open = STAGES.filter(stage => firefightOpen(stage.id));
+        ffSetup.dest = (open.at(-1) || STAGES[0]).id;
+      }
+      // Back from a run: on Start; from the title: on the destination.
+      ffSetup.row = fromRun ? FF_ROW.start : stageOrder(ffSetup.dest);
+      gameState = 'ffsetup';
+    }
+    function leaveFirefightSetup() {
+      gameState = 'start';
+      startMenuSelection = 1;
+    }
+    function launchFirefightSetup() {
+      const id = ffSetup.dest;
+      if (firefightBlock()) { uiCue('denied'); return; }
+      uiCue('confirm');
+      prepareStage(id, () => { ffOrigin = 'setup'; startFirefight(id, freshSeed(id), ffSetup.type); });
+    }
     function newFirefightMap() {
       const id = STAGES[stageIndex].id;
       let seed = freshSeed(id);
       if (seed === ff.seed) seed = (seed + 0x9E3779B9) >>> 0;
-      startFirefight(id, seed);
+      startFirefight(id, seed, ff.type);
     }
 
     function startQuickplay(id) {
@@ -2396,7 +2500,7 @@
     // (whose credits track carries on) or the title.
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
-      else { gameState = 'start'; startMenuSelection = 2; }
+      else { gameState = 'start'; startMenuSelection = 3; }
     }
 
     function openStarMap() {
@@ -2421,7 +2525,7 @@
           : checkpoint ? [['Retry checkpoint', retryCheckpoint], ['Restart mission', retryStage], ['Back', openStarMap]]
           : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
-        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
+        firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ffOrigin === 'setup' ? ['FIREFIGHT setup', () => openFirefightSetup(true)] : ['Return to Star Map', openStarMap]],
         cleared: [[`Continue to ${next?.name}`, () => prepareStage(next?.id, continueCampaign)], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
@@ -2483,7 +2587,7 @@
     // destination's known-safe arena (see firefight.js).
     function buildArena(stage) {
       const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
-      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config);
+      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config, ffType);
       layout = built.layout;
       layout.arena = built;
       worldWidth = layout.world.width;
@@ -3409,7 +3513,7 @@
       const show = (Boolean(story) || Boolean(ff)) && gameState === 'play';
       setCached('show', show, v => { storyHud.hidden = !v; });
       setCached('motion', effectsReduced(), v => { storyHud.classList.toggle('reduce-motion', v); });
-      const prompt = show && story?.near ? story.data.anchors[story.near].prompt : '';
+      const prompt = show && story?.near ? story.data.anchors[story.near].prompt : show ? ffPrompt() : '';
       setCached('interact', prompt, v => {
         interactButton.hidden = !v;
         interactButton.setAttribute('aria-label', v ? `Use: ${v}` : 'Use');
@@ -3429,7 +3533,7 @@
         if (box.top >= canvasBox.top - 1 && bottom > covered) covered = bottom;
       }
       screenBandPx = Math.min(height * 0.4, covered);
-      setCached('label', ff ? 'FIREFIGHT' : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
+      setCached('label', ff ? ({ ctf: 'Capture the Flag', infiltrate: 'Infiltrate and Destroy' }[ff.type] || 'FIREFIGHT') : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
       if (ff) { syncFirefightHud(); return; }
       const step = story.data.steps[story.step];
       setCached('objective', step?.text || '', v => { objectiveText.textContent = v; if (v) announceStatus(`Objective: ${v}`); });
@@ -3456,9 +3560,72 @@
       });
     }
 
+    // Where a point lies from the player: an arrow, metres and above/below.
+    function ffBearing(p) {
+      if (!p) return '';
+      const dx = p.x - (player.x + player.width / 2), dy = p.y - (player.y + player.height);
+      const m = Math.round(Math.abs(dx) / 40);
+      const v = dy < -60 ? ' · above' : dy > 60 ? ' · below' : '';
+      return m < 1 ? `here${v}` : `${dx < 0 ? '◀' : '▶'} ${m} m${v}`;
+    }
+    // The Use prompt: only at Infiltrate and Destroy's next terminal.
+    function ffPrompt() {
+      const inf = ff?.inf;
+      if (!inf || ff.result || ff.phase !== 'active' || inf.disabling) return '';
+      return ffNearTerminal(inf.targets[inf.index]) ? 'Disable terminal' : '';
+    }
+    // The point the objective panel and the edge pointer lead to.
+    function ffObjectivePoint() {
+      if (!ff || ff.phase !== 'active') return null;
+      if (ff.ctf) {
+        const { enemy: theirs, player: ours } = ff.ctf.flags;
+        if (ours.state !== 'home' && ours.carrier !== 'player') return { x: ours.x, y: ours.y, kind: 'ours' };
+        if (theirs.carrier === 'player') return { ...ff.ctf.playerBase, kind: 'base' };
+        return { x: theirs.x, y: theirs.y, kind: 'theirs' };
+      }
+      if (ff.inf) return ff.inf.alarm ? { ...ff.inf.extract, kind: 'extract' } : { ...ff.inf.targets[ff.inf.index], kind: 'target' };
+      return null;
+    }
+    function syncObjectiveHud(title, meta, urgent, bar) {
+      setCached('objective', title, v => { objectiveText.textContent = v; });
+      setCached('meta', meta, v => { objectiveMeta.textContent = v; });
+      setCached('urgent', urgent, v => { objectivePanel.dataset.urgent = String(v); });
+      setCached('bar', bar, v => {
+        objectiveBar.hidden = v < 0;
+        objectiveBar.firstElementChild.style.width = `${Math.max(0, v)}%`;
+      });
+    }
+    // Capture the Flag: the score, both flags' states and the clock.
+    function syncCtfHud() {
+      const run = ff, c = run.ctf, R = FF_RULES.ctf;
+      const left = Math.max(0, R.TIME_MS - Math.max(0, run.time - FF.INTRO_MS));
+      if (run.phase === 'intro') { syncObjectiveHud(`Capture the Flag · first to ${R.CAPTURES}`, `Round starts in ${Math.ceil(run.timer / 1000)} · ${clockText(R.TIME_MS)} on the clock`, false, -1); return; }
+      const { enemy: theirs, player: ours } = c.flags;
+      const back = s => `returns in ${Math.max(0, Math.ceil((R.RETURN_MS - (run.time - s.droppedAt)) / 1000))} s`;
+      const theirText = theirs.carrier === 'player' ? `Their flag: yours · your base ${ffBearing(c.playerBase)}`
+        : theirs.state === 'dropped' ? `Their flag: dropped ${ffBearing(theirs)} · ${back(theirs)}` : `Their flag: at their base ${ffBearing(theirs)}`;
+      const ourText = ours.state === 'home' ? 'Your flag: home'
+        : ours.state === 'carried' ? `Your flag: stolen ${ffBearing(ours)}` : `Your flag: dropped ${ffBearing(ours)} · touch it · ${back(ours)}`;
+      const urgent = ours.state !== 'home' || left <= 30000;
+      syncObjectiveHud(`You ${c.score.player} – ${c.score.enemy} Raiders · first to ${R.CAPTURES}`, `${theirText} · ${ourText} · ${clockText(left)} left`, urgent, Math.round((1 - left / R.TIME_MS) * 100));
+    }
+    // Infiltrate and Destroy: the next target (or extraction), the disable and the clock.
+    function syncInfiltrateHud() {
+      const run = ff, inf = run.inf, R = FF_RULES.infiltrate;
+      const left = Math.max(0, R.TIME_MS - Math.max(0, run.time - FF.INTRO_MS));
+      if (run.phase === 'intro') { syncObjectiveHud(`Infiltrate and Destroy · ${inf.targets.length} targets`, `Moving in ${Math.ceil(run.timer / 1000)} · ${clockText(R.TIME_MS)} on the clock`, false, -1); return; }
+      if (inf.alarm) { syncObjectiveHud('Extraction open · get out', `Extraction ${ffBearing(inf.extract)} · ${clockText(left)} left`, true, -1); return; }
+      const t = inf.targets[inf.index];
+      const title = `Target ${inf.index + 1} of ${inf.targets.length} · disable the terminal`;
+      if (inf.disabling) { syncObjectiveHud(title, `Disabling ${Math.floor(inf.progress / R.DISABLE_MS * 100)}% · stay at the terminal · ${clockText(left)} left`, true, Math.round(inf.progress / R.DISABLE_MS * 100)); return; }
+      const prompt = ffPrompt();
+      syncObjectiveHud(title, `${prompt ? `${isMobile ? 'Use' : 'E'} · ${prompt}` : `Terminal ${ffBearing(t)}`} · extraction locked · ${clockText(left)} left`, left <= 30000, -1);
+    }
     // FIREFIGHT's panel: the wave, what is left of it, and the next wave.
     function syncFirefightHud() {
       const run = ff;
+      if (run.type === 'ctf') { syncCtfHud(); return; }
+      if (run.type === 'infiltrate') { syncInfiltrateHud(); return; }
       const wave = run.waves[Math.min(run.wave, FF.WAVE_COUNT - 1)];
       const n = Math.min(run.wave + 1, FF.WAVE_COUNT);
       let title, meta, bar = -1;
@@ -4673,9 +4840,9 @@
         e.changeDirTimer = 900 + Math.random() * 900;
       } else if (type === 'robot') {
         e.y = groundY - e.height;
-        e.health = 4;
-        e.maxHealth = 4;
-        e.speed = 0.85;
+        e.health = 10;
+        e.maxHealth = 10;
+        e.speed = 0.72;
         e.preferredRange = 240;
         e.shootTimer = 1200 + Math.random() * 700;
       } else if (type === 'alien') {
@@ -4721,9 +4888,9 @@
       const fair = (x, y) => {
         // Authored entries are vents and doorways: in a room narrower than
         // the view an enemy may breach in on screen, but never close by.
-        if (opts) { if (Math.hypot(x - player.x, y - player.y) < 220) return false; }
+        if (opts) { if (Math.hypot(x - player.x, y - player.y) < (opts.near ?? 220)) return false; }
         else if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
-        if (Math.abs(x - player.x) < 196) return false;
+        if (Math.abs(x - player.x) < (opts?.near ?? 196)) return false;
         const zone = { x: x - clearance, y, width: e.width + clearance * 2, height: e.height };
         return !obstacles.some(obstacle => rectIntersect(zone, obstacle)) &&
           !enemies.some(enemy => rectIntersect(zone, enemy));
@@ -4755,7 +4922,7 @@
       const barrier = closedDoorX();
       for (const point of opts?.points || layout.encounters) {
         const dx = point.x - player.x;
-        if (Math.abs(dx) > 1400 || point.x + e.width > barrier) continue;
+        if ((!opts?.far && Math.abs(dx) > 1400) || point.x + e.width > barrier) continue;
         let y = point.y - e.height;
         if (type === 'ghost') {
           const low = point.y - e.height - 12;
@@ -4791,45 +4958,83 @@
     // the queue to re-enter from a fair lane (twice), then is given up too.
     let ff = null;
     const FF_BEST_KEY = 'space-commando.firefight';
+    const FF_RULES = FF?.RULES || {};
     function newFirefightRun() {
       const stageId = STAGES[stageIndex].id;
-      return {
-        seed: levelSeed, stage: stageId, difficulty: SETTINGS.difficulty, version: FF.VERSION,
-        waves: FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)),
+      const type = layout.arena?.type || 'survival';
+      const run = {
+        seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.VERSION,
+        waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)) : [],
         wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
-        spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null,
-        fallback: Boolean(layout.arena?.fallback), attempt: layout.arena?.attempt ?? 0
+        spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null, reason: null,
+        fallback: Boolean(layout.arena?.fallback), placementFallback: Boolean(layout.arena?.placementFallback), attempt: layout.arena?.attempt ?? 0,
+        obj: layout.arena?.objectives || null,
+        roster: type === 'survival' ? [] : FF.roster(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)), rosterIndex: 0
       };
+      const region = p => p ? layout.regions.find(r => r.id === p.region) || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) : null;
+      const point = p => p && { x: p.x, y: p.y, reg: region(p) };
+      if (type === 'ctf') {
+        const o = run.obj;
+        const flag = (home, team) => ({ team, home: point(home), x: home.x, y: home.y, state: 'home', carrier: null, droppedAt: 0 });
+        run.ctf = { score: { player: 0, enemy: 0 }, playerBase: point(o.playerBase), enemyBase: point(o.enemyBase), posts: o.posts.map(point),
+          flags: { enemy: flag(o.enemyBase, 'enemy'), player: flag(o.playerBase, 'player') }, carryDamage: 0, timers: { defender: 0, raider: 0 }, captures: [] };
+      } else if (type === 'infiltrate') {
+        run.extractPosts = (run.obj.extractPosts || []).map(point);
+        run.inf = { targets: run.obj.targets.map(t => ({ ...point(t), posts: (t.posts || []).map(point), done: false })), extract: point(run.obj.extract),
+          index: 0, disabling: false, progress: 0, interrupts: 0, alarm: false, hunterTimer: 0 };
+      }
+      return run;
     }
-    // An opponent that left without a kill goes back to the queue (twice at most).
+    // An opponent that left without a kill goes back to the queue (twice at
+    // most). An objective role isn't queued: its mode refills the role (a
+    // carrier drops its flag first).
     function firefightRequeue(e) {
       if (!ff || ff.result) return;
+      if (e.ffRole) { ffCarrierLost(e); return; }
       if ((e.ffRequeue || 0) < 2) { ff.pending.unshift({ type: e.type, requeue: (e.ffRequeue || 0) + 1 }); ff.requeued++; } else ff.dropped++;
     }
     const firefightLiving = () => enemies.filter(e => e.firefight != null).length;
     const firefightRemaining = () => ff ? ff.pending.length + firefightLiving() : 0;
+    const ffAlive = role => enemies.filter(e => e.ffRole === role && !e.defeated).length;
+    let ffUseTap = false;
 
     function updateFirefight(dt) {
       const run = ff;
       if (!run || run.result) return;
       run.time += dt;
-      if (run.phase !== 'active') {
+      if (run.phase === 'intro') {
+        run.timer -= dt;
+        if (run.timer <= 0) {
+          if (run.type === 'ctf') beginCtf(); else if (run.type === 'infiltrate') beginInfiltrate(); else beginFirefightWave();
+        }
+        return;
+      }
+      if (run.type === 'survival' && run.phase !== 'active') {
         run.timer -= dt;
         if (run.timer <= 0) beginFirefightWave();
         return;
       }
-      const wave = run.waves[run.wave];
       // Out of sight too long (stuck behind a ledge, wandered off): requeue.
+      // Posted defenders and guards hold their ground and are left alone.
       const view = { x: camera.x - 40, y: camera.y - 40, width: viewWidth + 80, height: viewHeight + 80 };
       for (const e of [...enemies]) {
         if (e.firefight == null) continue;
         e.ffHidden = rectIntersect(e, view) ? 0 : (e.ffHidden || 0) + dt;
-        // Idle: neither hit nor attacking (stranded on a ledge nobody can reach, say).
-        e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special ? 0 : (e.ffIdle || 0) + dt;
-        if (e.ffHidden < 20000 && e.ffIdle < 30000) continue;
+        // Idle: neither hit nor attacking nor on its way (stranded on a ledge nobody can reach, say).
+        const moving = e.ffRole && Math.abs(e.x - (e.ffLastX ?? e.x)) > 0.2;
+        e.ffLastX = e.x;
+        e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special || moving ? 0 : (e.ffIdle || 0) + dt;
+        if (e.ffRole === 'defender' || e.ffRole === 'guard' || (e.ffRole === 'raider' && !e.ffRunning)) continue;
+        if (e.ffHidden < (e.ffRole ? 40000 : 20000) && e.ffIdle < 30000) continue;
         enemies.splice(enemies.indexOf(e), 1);
         firefightRequeue(e);
       }
+      if (run.type === 'ctf') { updateCtf(dt); return; }
+      if (run.type === 'infiltrate') { updateInfiltrate(dt); return; }
+      const wave = run.waves[run.wave];
+      // A stalemate (the player holed up where ranged fire can't reach) is
+      // broken the same way as in the objective types: wave opponents walk in.
+      for (const e of enemies) if (e.firefight != null && !e.ffRole && !e.defeated) ffPress(e);
       run.next -= dt;
       const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
       if (run.pending.length && run.next <= 0 && firefightLiving() < cap) spawnFirefightOpponent(run, wave);
@@ -4873,6 +5078,307 @@
       if (run.time - run.failSince > 15000) { run.pending.shift(); run.dropped++; run.failSince = null; }
     }
 
+    // An objective role from the seeded roster, at given points (posts or the
+    // raiders' lanes): the next eligible family, a fair point, the role set.
+    function spawnRole(role, points, extra = {}) {
+      const run = ff;
+      // Hunters and interceptors carry the pressure: they keep slots above the
+      // cap, so posted guards and defenders filling it never leave a round
+      // without anyone coming for the player.
+      const cap = (FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal) + (role === 'hunter' ? 2 : role === 'interceptor' ? 1 : 0);
+      if (firefightLiving() >= cap || !points.length) return null;
+      let type = null;
+      for (let k = 0; k < run.roster.length && !type; k++) {
+        const t = run.roster[(run.rosterIndex + k) % run.roster.length];
+        if (enemyEligible(run.stage, t)) { type = t; run.rosterIndex = (run.rosterIndex + k + 1) % run.roster.length; }
+      }
+      type ||= stageEnemies(run.stage).find(t => enemyEligible(run.stage, t));
+      if (!type) return null;
+      const pts = points.map(p => ({ x: p.x - 16, y: p.y, region: p.reg?.id ?? regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 })?.id })).filter(p => p.region != null);
+      const before = enemies.length;
+      if (!pts.length || !spawnEnemy({ type, points: pts, far: true, near: role === 'raider' || role === 'hunter' ? 260 : 300 }) || enemies.length === before) return null;
+      const e = enemies.at(-1);
+      Object.assign(e, { firefight: 0, ffRole: role, ffRequeue: 0 }, extra);
+      run.spawned++;
+      spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+      return e;
+    }
+    // Distance tests on feet: a body's centre within dx of a point, its feet within dy.
+    const nearPoint = (b, p, dx, dy = 40) => Math.abs(b.x + b.width / 2 - p.x) <= dx && Math.abs(b.y + b.height - p.y) <= dy;
+    // The highest surface at or below a point (where a dropped flag comes to rest).
+    function restingY(x, y) {
+      let best = groundY;
+      for (const o of obstacles) if (o.y >= y - 4 && o.y < best && x >= o.x && x <= o.x + o.width) best = o.y;
+      return best;
+    }
+    // A post the player is close to draws its guard out; otherwise it holds.
+    const ffEngaged = (post, radius) => post && Math.abs(player.x + player.width / 2 - post.x) < radius && Math.abs(player.y + player.height - post.y) < 170;
+    const ffGoalAt = p => p && ({ x: p.x, y: p.y, reg: p.reg || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) });
+    // Hunters and interceptors normally hunt the player by the usual means.
+    // In a stalemate (no hit on the player for 8 s: the player holed up behind
+    // cover where ranged fire can't reach), they walk in on the player's spot,
+    // vaulting cover on the way, until a hit lands again.
+    function ffPress(e) {
+      const calm = elapsedTime - (lastHit?.at ?? -Infinity) > 8000 && elapsedTime - (e.ffSince ??= elapsedTime) > 8000;
+      e.ffGoal = calm ? ffGoalAt({ x: player.x + player.width / 2, y: player.y + player.height }) : null;
+    }
+    // Bounded coordination: who may leave its post to chase the player. The
+    // always-on chasers (interceptors, hunters) count first; then the posted
+    // roles that want to engage, most urgent and nearest first, up to the cap.
+    const ffChaseLog = [];
+    function ffEngagement(wanting) {
+      const cap = FF_RULES.CHASE_CAP?.[SETTINGS.difficulty] ?? 3;
+      const always = enemies.filter(e => !e.defeated && (e.ffRole === 'interceptor' || e.ffRole === 'hunter')).length;
+      const px = player.x + player.width / 2;
+      const order = wanting.sort((a, b) => b.urgent - a.urgent || Math.abs(a.e.x - px) - Math.abs(b.e.x - px));
+      const engaged = new Set(order.slice(0, Math.max(0, cap - always)).map(w => w.e));
+      const total = always + engaged.size;
+      if (!ffChaseLog.length || ffChaseLog.at(-1).n !== total) { ffChaseLog.push({ t: Math.round(ff.time), n: total, cap }); if (ffChaseLog.length > 200) ffChaseLog.shift(); }
+      return engaged;
+    }
+
+    // ---- Capture the Flag.
+    function beginCtf() {
+      const run = ff, R = FF_RULES.ctf, c = run.ctf, d = SETTINGS.difficulty;
+      run.phase = 'active';
+      for (let i = 0; i < (R.defenders[d] ?? 3); i++) spawnRole('defender', [c.posts[i % c.posts.length]], { ffPost: c.posts[i % c.posts.length] });
+      stageBanner = { text: 'Capture the Flag', at: performance.now() };
+      announceStatus(`Capture the Flag. Take their flag and bring it to your base. First to ${R.CAPTURES} captures.`);
+    }
+    function flagHome(flag) { Object.assign(flag, { state: 'home', carrier: null, x: flag.home.x, y: flag.home.y }); }
+    function dropFlag(flag, x, y) {
+      Object.assign(flag, { state: 'dropped', carrier: null, x: clamp(x, 24, worldWidth - 24), droppedAt: ff.time });
+      flag.y = restingY(flag.x, y);
+    }
+    // A carrier gone (downed, despawned) drops its flag where it was.
+    function ffCarrierLost(e) {
+      const c = ff?.ctf;
+      if (!c) return;
+      for (const flag of Object.values(c.flags)) if (flag.state === 'carried' && flag.carrier === e) {
+        dropFlag(flag, e.x + e.width / 2, e.y + e.height);
+        showStatus('flag', flag.team === 'player' ? 'Raider down. Your flag dropped: touch it to send it home.' : 'Their flag dropped.', { ms: 3600 });
+      }
+    }
+    // The player's own hits while carrying: DROP_DAMAGE knocks the flag loose.
+    function ffPlayerHit(amount) {
+      if (!ff || ff.result) return;
+      const c = ff.ctf;
+      if (c && c.flags.enemy.state === 'carried' && c.flags.enemy.carrier === 'player') {
+        c.carryDamage += amount;
+        if (c.carryDamage >= FF_RULES.ctf.DROP_DAMAGE && player.health > 0) {
+          dropFlag(c.flags.enemy, player.x + player.width / 2, player.y + player.height);
+          showStatus('flag', 'Hit hard: you dropped their flag. Touch it to pick it up.', { critical: true, ms: 3600 });
+        }
+      }
+      const inf = ff.inf;
+      if (inf?.disabling) interruptDisable('Hit: the disable was interrupted. Use the terminal again.');
+    }
+    function updateCtf(dt) {
+      const run = ff, R = FF_RULES.ctf, c = run.ctf, d = SETTINGS.difficulty;
+      const { enemy: theirs, player: ours } = c.flags;
+      // Carriers that fell drop their flags.
+      for (const flag of [theirs, ours]) if (flag.state === 'carried' && flag.carrier !== 'player' && (flag.carrier.defeated || !enemies.includes(flag.carrier))) ffCarrierLost(flag.carrier);
+      // Carried flags ride on their carrier.
+      for (const flag of [theirs, ours]) if (flag.state === 'carried') {
+        const b = flag.carrier === 'player' ? player : flag.carrier;
+        flag.x = b.x + b.width / 2; flag.y = b.y + b.height;
+      }
+      // Dropped flags left alone go home.
+      for (const flag of [theirs, ours]) if (flag.state === 'dropped' && run.time - flag.droppedAt >= R.RETURN_MS) {
+        flagHome(flag);
+        showStatus('flag', flag.team === 'player' ? 'Your flag returned to your base.' : 'Their flag returned to their base.', { ms: 3000 });
+      }
+      // The player touches flags: theirs is taken; their own dropped one goes home.
+      if (theirs.state !== 'carried' && nearPoint(player, theirs, R.TOUCH, 44)) {
+        Object.assign(theirs, { state: 'carried', carrier: 'player' });
+        c.carryDamage = 0;
+        playFoley('interact', selectSfx);
+        showStatus('flag', ours.state === 'home' ? 'You have their flag. Bring it to your base.' : 'You have their flag. Your own must be home to score.', { ms: 3600 });
+      }
+      if (ours.state === 'dropped' && nearPoint(player, ours, R.TOUCH, 44)) {
+        flagHome(ours);
+        playFoley('interact', selectSfx);
+        showStatus('flag', 'Your flag recovered and sent home.', { ms: 3000 });
+      }
+      // A capture: their flag carried onto your base while yours is home.
+      if (theirs.carrier === 'player' && nearPoint(player, c.playerBase, R.BASE_HALF, 6)) {
+        if (ours.state === 'home') {
+          c.score.player++;
+          c.captures.push({ by: 'player', at: Math.round(run.time) });
+          flagHome(theirs);
+          addFloatingText(player.x + player.width / 2, player.y - 10, 'CAPTURE', '#8adddf');
+          storySfx([['seal-release', 0]]);
+          announceStatus(`Capture. You ${c.score.player}, raiders ${c.score.enemy}.`);
+          if (c.score.player >= R.CAPTURES) { endFirefight(true, 'captures'); return; }
+        } else if (!c.waitHint || run.time - c.waitHint > 5000) { c.waitHint = run.time; showStatus('flag', 'Your flag must be home to score. Get it back.', { critical: true, ms: 3600 }); }
+      }
+      // Hostiles. Defenders hold the routes into their base and send a dropped
+      // flag of theirs home. While the player carries their flag, interceptors
+      // (defenders first) pursue the carrier. Raiders go for your flag one at a
+      // time (a staggered start), and escort a raider that has it. Engaging
+      // the player is bounded (ffEngagement).
+      const carrying = theirs.carrier === 'player';
+      const wantI = carrying ? (R.interceptors?.[d] ?? 2) : 0;
+      let interceptors = enemies.filter(e => e.ffRole === 'interceptor' && !e.defeated);
+      if (!carrying) for (const e of interceptors) { e.ffRole = 'defender'; e.ffPost ||= c.posts[0]; }
+      else if (interceptors.length < wantI) {
+        const px = player.x + player.width / 2;
+        for (const e of enemies.filter(x => x.ffRole === 'defender' && !x.defeated).sort((a, b) => Math.abs(a.x - px) - Math.abs(b.x - px)).slice(0, wantI - interceptors.length)) e.ffRole = 'interceptor';
+      }
+      const raiders = enemies.filter(e => e.ffRole === 'raider' && !e.defeated);
+      const carrier = raiders.find(e => ours.carrier === e);
+      // The staggered raid: one raider at a time is released onto its run.
+      if (!raiders.some(e => e.ffRunning && ours.carrier !== e) && run.time >= (c.nextRaid || 0)) {
+        const next = raiders.find(e => !e.ffRunning);
+        if (next) { next.ffRunning = true; c.nextRaid = run.time + (R.raidGapMs?.[d] ?? 4500); }
+      }
+      const wanting = [];
+      for (const e of enemies) {
+        if (!e.ffRole || e.defeated) continue;
+        if (e.ffRole === 'interceptor') { ffPress(e); continue; }
+        if (e.ffRole === 'defender') {
+          if (theirs.state === 'dropped' && nearPoint(e, theirs, R.TOUCH, e.type === 'ghost' ? 80 : 44)) { flagHome(theirs); showStatus('flag', 'A defender returned their flag.', { ms: 3000 }); }
+          e.ffGoal = theirs.state === 'dropped' ? ffGoalAt(theirs) : ffGoalAt(e.ffPost);
+          if (ffEngaged(e.ffPost, R.AGGRO)) wanting.push({ e, urgent: 0 });
+        } else if (e.ffRole === 'raider') {
+          const tol = e.type === 'ghost' ? 80 : 44;
+          if (ours.state !== 'carried' && e.ffRunning && nearPoint(e, ours, R.TOUCH, tol)) {
+            Object.assign(ours, { state: 'carried', carrier: e });
+            showStatus('flag', 'Your flag has been taken!', { critical: true, ms: 3600 });
+            storySfx([['station-alarm', 0]]);
+          }
+          if (ours.carrier === e) {
+            e.ffGoal = c.enemyBase;
+            if (nearPoint(e, c.enemyBase, R.BASE_HALF, tol) && theirs.state === 'home') {
+              c.score.enemy++;
+              c.captures.push({ by: 'enemy', at: Math.round(run.time) });
+              flagHome(ours);
+              e.ffRunning = false;
+              showStatus('flag', `Raiders captured your flag. You ${c.score.player}, raiders ${c.score.enemy}.`, { critical: true, ms: 4200 });
+              if (c.score.enemy >= R.CAPTURES) { endFirefight(false, 'captures'); return; }
+            }
+          } else if (carrier) {
+            // Escort: a step behind the raider carrying your flag.
+            e.ffGoal = ffGoalAt({ x: carrier.x + carrier.width / 2 - Math.sign(c.enemyBase.x - carrier.x) * 60, y: carrier.y + carrier.height });
+          } else if (e.ffRunning) e.ffGoal = ffGoalAt(ours);
+          else e.ffGoal = e.ffStage || (e.ffStage = ffGoalAt({ x: e.x + e.width / 2, y: e.y + e.height }));   // waits its turn where it entered
+        }
+      }
+      const engaged = ffEngagement(wanting);
+      for (const w of wanting) if (engaged.has(w.e)) w.e.ffGoal = null;
+      // Roles refill over time: defenders at their posts, raiders from the lanes on their side.
+      c.timers.defender -= dt; c.timers.raider -= dt; c.timers.interceptor = (c.timers.interceptor ?? 0) - dt;
+      // Not enough hostiles to intercept the carrier: fresh ones from the lanes nearest your base.
+      if (carrying && ffAlive('interceptor') < wantI && !enemies.some(e => e.ffRole === 'defender' && !e.defeated) && c.timers.interceptor <= 0) {
+        const lanes = (layout.encounters || []).map(l => ({ x: l.x + 16, y: l.y })).sort((a, b) => Math.abs(a.x - c.playerBase.x) - Math.abs(b.x - c.playerBase.x)).slice(0, 4);
+        c.timers.interceptor = spawnRole('interceptor', lanes) ? R.respawnMs.interceptor : 1500;
+      }
+      if (ffAlive('defender') < (R.defenders[d] ?? 3) && c.timers.defender <= 0) {
+        const taken = enemies.filter(e => e.ffRole === 'defender').map(e => e.ffPost);
+        const post = c.posts.find(p => !taken.includes(p)) || c.posts[0];
+        c.timers.defender = spawnRole('defender', [post], { ffPost: post }) ? R.respawnMs.defender : 1200;
+      }
+      if (ffAlive('raider') < (R.raiders[d] ?? 2) && c.timers.raider <= 0) {
+        const lanes = (run.obj.raiderLanes || []).map(([x, y]) => ({ x: x + 16, y }));
+        c.timers.raider = spawnRole('raider', lanes.length ? lanes : [c.enemyBase]) ? R.respawnMs.raider : 1500;
+      }
+      if (run.time >= R.TIME_MS + FF.INTRO_MS) endFirefight(c.score.player > c.score.enemy, 'time');
+    }
+
+    // ---- Infiltrate and Destroy.
+    function beginInfiltrate() {
+      const run = ff, R = FF_RULES.infiltrate, inf = run.inf, d = SETTINGS.difficulty;
+      run.phase = 'active';
+      // Every terminal's guards; any that can't enter yet (a sheet still loading, the cap) wait their turn.
+      inf.pendingGuards = [];
+      inf.targets.forEach((t, i) => { for (let k = 0; k < (R.guards[d] ?? 2) && k < t.posts.length; k++) inf.pendingGuards.push({ post: t.posts[k], target: i }); });
+      inf.pendingGuards = inf.pendingGuards.filter(g => !spawnRole('guard', [g.post], { ffPost: g.post, ffTarget: g.target }));
+      inf.guardTimer = 500;
+      inf.hunterTimer = R.hunterMs[d] ?? 24000;
+      stageBanner = { text: 'Infiltrate and Destroy', at: performance.now() };
+      announceStatus(`Infiltrate and Destroy. Disable ${R.TARGETS} terminals in order, then reach extraction.`);
+    }
+    function ffNearTerminal(t) { return t && !player.isClimbing && nearPoint(player, t, FF_RULES.infiltrate.RANGE, 4); }
+    function interruptDisable(text) {
+      const inf = ff.inf;
+      inf.disabling = false;
+      inf.progress = 0;
+      inf.interrupts++;
+      showStatus('disable', text, { critical: true, ms: 3600 });
+    }
+    // Guards rotate toward the active terminal, or after the alarm toward
+    // extraction's approaches, each to its own post.
+    function ffRotateGuards() {
+      const inf = ff.inf;
+      const t = inf.targets[inf.index];
+      const posts = t ? (t.posts.length ? t.posts : [t]) : (ff.extractPosts?.length ? ff.extractPosts : [inf.extract]);
+      let k = 0;
+      for (const e of enemies) {
+        if (e.ffRole !== 'guard' || e.defeated || (t && e.ffTarget === inf.index)) continue;
+        if (t && e.ffTarget > inf.index) continue;   // later terminals keep their own guards
+        e.ffTarget = t ? inf.index : -1;
+        e.ffPost = posts[k++ % posts.length];
+        e.ffRotated = (e.ffRotated || 0) + 1;
+      }
+    }
+    function updateInfiltrate(dt) {
+      const run = ff, R = FF_RULES.infiltrate, inf = run.inf, d = SETTINGS.difficulty;
+      const t = inf.targets[inf.index];
+      if (t) {
+        if (!inf.disabling && ffUseTap && ffNearTerminal(t)) {
+          inf.disabling = true; inf.progress = 0;
+          playFoley('interact', selectSfx);
+          announceStatus('Disabling. Stay at the terminal.');
+        }
+        if (inf.disabling) {
+          if (!ffNearTerminal(t)) interruptDisable('You left the terminal: the disable was interrupted.');
+          else {
+            inf.progress += dt;
+            if (inf.progress >= R.DISABLE_MS) {
+              t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
+              addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
+              storySfx([['bulkhead-servo', 0]]);
+              // Its guards rotate: to the next active terminal, or (after the
+              // last) to the approaches to extraction.
+              ffRotateGuards();
+              if (inf.index >= inf.targets.length) {
+                inf.alarm = true;
+                inf.hunterTimer = 2000;
+                storySfx([['station-alarm', 0]]);
+                showStatus('disable', 'All targets down. Extraction is open: get out.', { critical: true, ms: 4200 });
+              } else announceStatus(`Target ${inf.index} down. Next: target ${inf.index + 1} of ${inf.targets.length}.`);
+            }
+          }
+        }
+      }
+      // Guards still waiting to enter (only for terminals not yet down).
+      inf.guardTimer -= dt;
+      if (inf.pendingGuards.length && inf.guardTimer <= 0) {
+        inf.guardTimer = 500;
+        inf.pendingGuards = inf.pendingGuards.filter(g => g.target >= inf.index && !spawnRole('guard', [g.post], { ffPost: g.post, ffTarget: g.target }));
+      }
+      for (const e of enemies) if (e.ffRole === 'hunter' && !e.defeated) ffPress(e);
+      // Guards hold their posts; the ones at the terminal being disabled press
+      // in first; any near the player may engage, within the chase cap.
+      const wanting = [];
+      for (const e of enemies) {
+        if (e.ffRole !== 'guard' || e.defeated) continue;
+        e.ffGoal = ffGoalAt(e.ffPost);
+        if (inf.disabling && e.ffTarget === inf.index) wanting.push({ e, urgent: 2 });
+        else if (ffEngaged(e.ffPost, R.AGGRO)) wanting.push({ e, urgent: inf.alarm ? 1 : 0 });
+      }
+      const engaged = ffEngagement(wanting);
+      for (const w of wanting) if (engaged.has(w.e)) w.e.ffGoal = null;
+      // Hunters come in from the lanes now and then; after the alarm, often.
+      inf.hunterTimer -= dt;
+      if (inf.hunterTimer <= 0) {
+        const lanes = (layout.encounters || []).map(l => ({ x: l.x + 16, y: l.y }));
+        inf.hunterTimer = spawnRole('hunter', lanes) ? (inf.alarm ? R.alarmHunterMs : R.hunterMs[d] ?? 24000) : 1500;
+      }
+      if (inf.alarm && nearPoint(player, inf.extract, R.EXTRACT_HALF, 6)) { endFirefight(true, 'extracted'); return; }
+      if (run.time >= R.TIME_MS + FF.INTRO_MS) endFirefight(false, 'time');
+    }
+
     function beginFirefightWave() {
       const run = ff;
       const wave = run.waves[run.wave];
@@ -4904,24 +5410,97 @@
       announceStatus(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
     }
 
+    // Records, by game type and destination, under their own key (the
+    // campaign save is never touched). Survival's stay under `stages`, where
+    // they always were; the other types under `types.<type>`.
     function loadFirefightBests() {
-      try { const raw = JSON.parse(localStorage.getItem(FF_BEST_KEY) || 'null'); return raw && raw.version === 1 && raw.stages && typeof raw.stages === 'object' ? raw : { version: 1, stages: {} }; }
-      catch { return { version: 1, stages: {} }; }
+      const fresh = () => ({ version: 1, stages: {}, types: { ctf: {}, infiltrate: {} } });
+      try {
+        const raw = JSON.parse(localStorage.getItem(FF_BEST_KEY) || 'null');
+        if (!raw || raw.version !== 1 || !raw.stages || typeof raw.stages !== 'object') return fresh();
+        const types = raw.types && typeof raw.types === 'object' ? raw.types : {};
+        raw.types = { ctf: types.ctf && typeof types.ctf === 'object' ? types.ctf : {}, infiltrate: types.infiltrate && typeof types.infiltrate === 'object' ? types.infiltrate : {} };
+        return raw;
+      } catch { return fresh(); }
     }
     let firefightBests = loadFirefightBests();
-    function endFirefight(won) {
+    const ffRecords = type => (type === 'survival' || !type ? firefightBests.stages : firefightBests.types[type]);
+    const ffRecord = (type, stage) => ffRecords(type)?.[stage];
+    function endFirefight(won, reason = won ? 'cleared' : 'downed') {
       const run = ff;
       if (!run || run.result) return;
       run.result = won ? 'won' : 'lost';
-      run.cleared = won ? FF.WAVE_COUNT : run.wave;
-      // Local bests only, under their own key: the campaign save is never touched.
-      const best = firefightBests.stages[run.stage] ||= { runs: 0, wins: 0, bestWaves: 0, bestTime: null };
-      best.runs++;
-      run.newBest = run.cleared > best.bestWaves || (won && (best.bestTime === null || run.time < best.bestTime));
-      best.bestWaves = Math.max(best.bestWaves, run.cleared);
-      if (won) { best.wins++; best.bestTime = best.bestTime === null ? Math.round(run.time) : Math.min(best.bestTime, Math.round(run.time)); }
+      run.reason = reason;
+      if (run.inf) run.inf.disabling = false;
+      const t = Math.round(run.time);
+      const faster = best => won && (best.bestTime === null || t < best.bestTime);
+      const records = ffRecords(run.type);
+      if (run.type === 'ctf') {
+        const c = run.ctf, margin = c.score.player - c.score.enemy;
+        const best = records[run.stage] ||= { runs: 0, wins: 0, bestCaptures: 0, bestMargin: null, bestTime: null };
+        best.runs++;
+        run.newBest = c.score.player > best.bestCaptures || (best.bestMargin === null || margin > best.bestMargin) || faster(best);
+        best.bestCaptures = Math.max(best.bestCaptures, c.score.player);
+        best.bestMargin = best.bestMargin === null ? margin : Math.max(best.bestMargin, margin);
+        if (won) { best.wins++; best.bestTime = best.bestTime === null ? t : Math.min(best.bestTime, t); }
+      } else if (run.type === 'infiltrate') {
+        const done = run.inf.targets.filter(x => x.done).length;
+        const best = records[run.stage] ||= { runs: 0, wins: 0, bestTargets: 0, bestTime: null };
+        best.runs++;
+        run.newBest = done > best.bestTargets || faster(best);
+        best.bestTargets = Math.max(best.bestTargets, done);
+        if (won) { best.wins++; best.bestTime = best.bestTime === null ? t : Math.min(best.bestTime, t); }
+      } else {
+        run.cleared = won ? FF.WAVE_COUNT : run.wave;
+        const best = records[run.stage] ||= { runs: 0, wins: 0, bestWaves: 0, bestTime: null };
+        best.runs++;
+        run.newBest = run.cleared > best.bestWaves || faster(best);
+        best.bestWaves = Math.max(best.bestWaves, run.cleared);
+        if (won) { best.wins++; best.bestTime = best.bestTime === null ? t : Math.min(best.bestTime, t); }
+      }
       try { localStorage.setItem(FF_BEST_KEY, JSON.stringify(firefightBests)); } catch { /* bests stay for the session */ }
       showEnd('firefight');
+    }
+    // A record in a few words: for a destination row (short) or a status line.
+    function ffBestText(type, best, short = false) {
+      if (type === 'ctf') return short ? `${best.wins} won · best ${best.bestCaptures} flags` : `${best.wins} of ${best.runs} won · best ${best.bestCaptures} captures${best.bestTime !== null ? ` · fastest ${clockText(best.bestTime)}` : ''}`;
+      if (type === 'infiltrate') return short ? `${best.wins} won · best ${best.bestTargets}/${FF_RULES.infiltrate.TARGETS}` : `${best.wins} of ${best.runs} extracted · best ${best.bestTargets}/${FF_RULES.infiltrate.TARGETS} targets${best.bestTime !== null ? ` · fastest ${clockText(best.bestTime)}` : ''}`;
+      return short ? `Best ${best.bestWaves}/${FF?.WAVE_COUNT || 5}` : `best ${best.bestWaves}/${FF.WAVE_COUNT} waves`;
+    }
+    function ffHeading() {
+      if (!ff) return 'Overrun';
+      if (ff.type === 'ctf') return ff.result === 'won' ? 'Flags taken' : ff.reason === 'downed' ? 'Downed' : ff.reason === 'time' ? 'Time up' : 'Flag lost';
+      if (ff.type === 'infiltrate') return ff.result === 'won' ? 'Extracted' : ff.reason === 'time' ? 'Window closed' : 'Mission failed';
+      return ff.result === 'won' ? 'Arena held' : 'Overrun';
+    }
+    function ffHudTag() {
+      if (ff?.type === 'ctf') return `FLAGS ${ff.ctf.score.player}–${ff.ctf.score.enemy}`;
+      if (ff?.type === 'infiltrate') return ff.inf.alarm ? 'EXTRACT' : `TARGET ${Math.min(ff.inf.index + 1, ff.inf.targets.length)}/${ff.inf.targets.length}`;
+      return `WAVE ${Math.min(FF.WAVE_COUNT, (ff?.wave ?? 0) + 1)}/${FF.WAVE_COUNT}`;
+    }
+    // The results of a Capture the Flag or Infiltrate and Destroy run.
+    function ffReport() {
+      const run = ff, stage = STAGES[stageIndex], out = [];
+      const diff = `${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`;
+      const best = ffRecord(run.type, run.stage);
+      if (run.type === 'ctf') {
+        const c = run.ctf, R = FF_RULES.ctf;
+        out.push(['gameover-story', run.result === 'won'
+          ? (run.reason === 'time' ? `Time ran out with you ahead on ${stage.name}.` : `${R.CAPTURES} flags carried home across ${stage.name}.`)
+          : run.reason === 'downed' ? `Downed on ${stage.name} with the score at ${c.score.player}–${c.score.enemy}.`
+          : run.reason === 'time' ? `Time ran out on ${stage.name} without a lead.` : `The raiders carried your flag home ${R.CAPTURES} times.`]);
+        if (run.reason === 'downed' && fatalHit) out.push(['gameover-summary', `Downed by ${article(fatalHit.label)}.`]);
+        out.push(['gameover-summary', `Captures ${c.score.player}–${c.score.enemy} · Time ${clockText(run.time)} · ${diff}`]);
+      } else {
+        const inf = run.inf, done = inf.targets.filter(t => t.done).length;
+        out.push(['gameover-story', run.result === 'won' ? `All ${inf.targets.length} targets down on ${stage.name}, and out through extraction.`
+          : run.reason === 'time' ? `The extraction window closed with ${done} of ${inf.targets.length} targets down.` : `Downed on ${stage.name} with ${done} of ${inf.targets.length} targets down.`]);
+        if (run.reason === 'downed' && fatalHit) out.push(['gameover-summary', `Downed by ${article(fatalHit.label)}.`]);
+        out.push(['gameover-summary', `Targets ${done}/${inf.targets.length} · Time ${clockText(run.time)} · Interruptions ${inf.interrupts} · ${diff}`]);
+      }
+      out.push(['gameover-summary', `${run.type === 'ctf' ? 'Capture the Flag' : 'Infiltrate and Destroy'} · Seed ${run.seed} · Map v${run.version}${run.fallback ? ' · standby arena' : ''}`]);
+      if (best) out.push(['gameover-summary', `${run.newBest ? 'New best · ' : 'Best · '}${ffBestText(run.type, best)} · campaign progress unchanged`]);
+      return out;
     }
     const clockText = ms => { const sec = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
 
@@ -5385,45 +5964,69 @@
     // Gold: each family's range, then GOLD_SCALE with unbiased rounding (a
     // 5.28 rounds up 28% of the time), so the expected cut is exact on every
     // destination's kill mix.
-    const KILL_GOLD = { zombie: [4, 7], ghost: [6, 10], robot: [5, 8], alien: [5, 9] };
-    const GOLD_SCALE = { easy: 1, normal: 0.88, hard: 0.88 };
-    const AMMO_DROP_CHANCE = {
-      easy:   { zombie: 0.7, ghost: 0.0, robot: 0.8, alien: 0.75 },
-      normal: { zombie: 0.62, ghost: 0.0, robot: 0.72, alien: 0.66 },
-      hard:   { zombie: 0.54, ghost: 0.0, robot: 0.64, alien: 0.58 }
+    // Per family (every family has its own row; the expansion families no
+    // longer borrow another's): gold range, Normal ammo chance (Easy +0.08,
+    // Hard −0.08), which ammo table, rounds per pack (× the weapon's pack),
+    // health chance multiplier and the health pack's value. Tougher families
+    // pay more: the armoured Sentry, the dinosaur and the dark elf take more
+    // to bring down and carry more.
+    const FAMILY_DROPS = {
+      zombie:             { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      ghost:              { gold: [6, 10], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
+      robot:              { gold: [7, 11], ammo: 0.85, table: 'robot',  rounds: 1.5, health: 1.25, heal: 10 },
+      alien:              { gold: [5, 9],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-police': { gold: [5, 8],  ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-thug':   { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      'jungle-dinosaur':  { gold: [8, 12], ammo: 0.7,  table: 'alien',  rounds: 1,   health: 1.5,  heal: 10 },
+      'jungle-dark-elf':  { gold: [7, 10], ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 }
     };
+    // Per game type: Survival restocks between waves, so its kills pay less
+    // health and a little less ammo; Capture the Flag has no restocks and long
+    // runs; Infiltrate and Destroy sits between. The campaign and Quickplay are 1.
+    const MODE_DROPS = {
+      campaign:   { gold: 1,    ammo: 1,    health: 1 },
+      survival:   { gold: 0.85, ammo: 0.9,  health: 0.6 },
+      ctf:        { gold: 0.9,  ammo: 1.15, health: 1.3 },
+      infiltrate: { gold: 1,    ammo: 1.1,  health: 1.15 }
+    };
+    const dropMode = () => (playMode === 'firefight' ? MODE_DROPS[ff?.type || 'survival'] : MODE_DROPS.campaign) || MODE_DROPS.campaign;
+    const KILL_GOLD = Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.gold]));
+    const GOLD_SCALE = { easy: 1, normal: 0.88, hard: 0.88 };
+    const AMMO_DROP_CHANCE = Object.fromEntries([['easy', 0.08], ['normal', 0], ['hard', -0.08]].map(([d, step]) =>
+      [d, Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.ammo ? +(v.ammo + step).toFixed(2) : 0]))]));
     const AMMO_SCALE = { easy: 1, normal: 0.88, hard: 0.95 };
+    const HEALTH_CHANCE = { easy: 0.22, normal: 0.16, hard: 0.1 };
     function nextWeapon() {
       return WEAPON_KEYS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0] || null;
     }
     const relevantAmmo = key => Boolean(WEAPONS[key]) && (player.ownedWeapons[key] || key === nextWeapon());
-    function rollKillDrops(family) {
+    function rollKillDrops(family, mode = dropMode()) {
       const diff = SETTINGS.difficulty in AMMO_DROP_CHANCE ? SETTINGS.difficulty : 'normal';
-      const [goldMin, goldMax] = KILL_GOLD[family] || [4, 7];
-      const raw = (goldMin + Math.floor(Math.random() * (goldMax - goldMin + 1))) * GOLD_SCALE[diff];
+      const fam = FAMILY_DROPS[family] || FAMILY_DROPS.zombie;
+      const [goldMin, goldMax] = fam.gold;
+      const raw = (goldMin + Math.floor(Math.random() * (goldMax - goldMin + 1))) * GOLD_SCALE[diff] * mode.gold;
       const gold = Math.max(1, Math.floor(raw + Math.random()));
       let ammo = null;
-      const table = ENEMY_DROP_TABLES[family] || [];
+      const table = ENEMY_DROP_TABLES[fam.table] || [];
       const owned = table.filter(entry => relevantAmmo(entry.item));
       const total = table.reduce((sum, entry) => sum + entry.weight, 0);
       const ownedWeight = owned.reduce((sum, entry) => sum + entry.weight, 0);
       // Same expected rounds per owned type as the old roll, times the scale.
-      const chance = total > 0 ? (AMMO_DROP_CHANCE[diff][family] ?? 0.6) * AMMO_SCALE[diff] * ownedWeight / total : 0;
+      const chance = total > 0 ? Math.min(1, (AMMO_DROP_CHANCE[diff][family] ?? 0.6) * AMMO_SCALE[diff] * mode.ammo * ownedWeight / total) : 0;
       if (owned.length && Math.random() < chance) {
         const key = weightedChoice(owned);
-        ammo = { key, value: WEAPONS[key].ammoDrop };
+        ammo = { key, value: Math.max(1, Math.round(WEAPONS[key].ammoDrop * fam.rounds)) };
       }
-      const health = Math.random() < (diff === 'easy' ? 0.22 : (diff === 'hard' ? 0.1 : 0.16));
-      return { gold, ammo, health };
+      const health = Math.random() < Math.min(1, HEALTH_CHANCE[diff] * fam.health * mode.health);
+      return { gold, ammo, health, heal: fam.heal };
     }
 
     function spawnPickups(enemy) {
-      // Expansion enemies use an existing family's drops, keeping the economy.
-      const family = EXPANSION[enemy.type]?.economy || enemy.type;
-      const drop = rollKillDrops(family);
+      // Each family rolls its own row, scaled by the game type.
+      const drop = rollKillDrops(enemy.type);
       dropPickup(enemy, { x: enemy.x, width:12, height:12, type:'gold', value: drop.gold });
       if (drop.ammo) dropPickup(enemy, { x: enemy.x + 16, width:12, height:12, type:'ammo', ammoType: drop.ammo.key, value: drop.ammo.value });
-      if (drop.health) dropPickup(enemy, { x: enemy.x + 8, width:12, height:12, type:'health', value: 5 });
+      if (drop.health) dropPickup(enemy, { x: enemy.x + 8, width:12, height:12, type:'health', value: drop.heal || 5 });
       return drop;
     }
 
@@ -5466,7 +6069,7 @@
 
     function spawnHitSparks(x, y, weapon) {
       if (!SETTINGS.particles) return;
-      const tint = { laser: '#9dfdff', shotgun: '#ffd8a0', police: '#6fc8ff', elf: '#c58bff', thug: '#ffb36b' }[weapon] || '#fff59a';
+      const tint = { laser: '#9dfdff', shotgun: '#ffd8a0', police: '#6fc8ff', elf: '#c58bff', thug: '#ffb36b', armor: '#c9d6e6' }[weapon] || '#fff59a';
       const count = weapon === 'shotgun' ? 8 : 5;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * Math.PI * 2;
@@ -5587,18 +6190,45 @@
       return [`+${drop.gold}G`, drop.ammo && `+${AMMO_LABEL[drop.ammo.key] || drop.ammo.key.toUpperCase()}`, drop.health && '+HP'].filter(Boolean).join(' ');
     }
 
+    // How much of a hit lands. A dinosaur exposed after a landing or a bite
+    // takes more, by weapon. A Sentry's frontal plating turns part of a hit
+    // (more while it braces); hits from behind skip it, grenades always do,
+    // and while it vents every hit lands harder.
+    function hitMultiplier(enemy, weapon, direction) {
+      const def = EXPANSION[enemy.type];
+      if (def?.exposed && enemy.special?.vulnerable) return def.exposed[weapon] ?? 1.5;
+      const armor = RANGED[enemy.type]?.armor;
+      if (armor) {
+        if (enemy.ventTimer > 0) return armor.vent;
+        if (weapon === 'grenade') return 1;
+        const facing = enemy.targetDir || enemy.dir || 1;
+        const fromFront = direction === -facing || direction === 0;
+        if (!fromFront) return 1;
+        return enemy.queuedShot ? armor.brace : armor.front;
+      }
+      return 1;
+    }
+    const robotArmored = e => e.type === 'robot' && !(e.ventTimer > 0);
+
     function damageEnemy(enemy, amount, weapon, direction) {
       const index = enemies.indexOf(enemy);
       if (index < 0 || enemy.defeated) return false;
-      // A dinosaur caught in its landing recovery takes extra damage.
-      const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
-      enemy.health -= amount * vulnerable;
+      const mult = hitMultiplier(enemy, weapon, direction);
+      enemy.health -= amount * mult;
       enemy.hitTimer = 170;
       enemy.lastHurtAt = elapsedTime;
       if (enemy.health > 0) playEnemyHurt(enemy);
-      const force = HIT_FORCE[weapon] ?? 1.8;
-      enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
-      if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      // Plating that turned a hit shows it (sparks; a callout at most every 1.2 s).
+      if (mult < 1 && enemy.health > 0) {
+        spawnHitSparks(enemy.x + enemy.width / 2 - direction * 10, enemy.y + enemy.height / 2, 'armor');
+        if (elapsedTime - (enemy.armorTextAt ?? -Infinity) > 1200) { enemy.armorTextAt = elapsedTime; addFloatingText(enemy.x + enemy.width / 2, enemy.y - 10, 'ARMOR', '#b7c7dc'); }
+      }
+      // A Sentry is too heavy to knock back.
+      if (enemy.type !== 'robot') {
+        const force = HIT_FORCE[weapon] ?? 1.8;
+        enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
+        if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      }
       if (weapon === 'shotgun') {
         screenShakeTimer = Math.max(screenShakeTimer, 55);
         screenShakeStrength = Math.max(screenShakeStrength, 2.2);
@@ -5851,7 +6481,7 @@
       alien: { shot: 'Ravel Scout volley', contact: 'Ravel Scout contact' },
       'cybercity-police': { special: 'CyberCity police breach pulse' },
       'cybercity-thug': { special: 'CyberCity thug shock dash' },
-      'jungle-dinosaur': { special: 'Jungle dinosaur pounce' },
+      'jungle-dinosaur': { special: 'Jungle dinosaur pounce', bite: 'Jungle dinosaur bite' },
       // A ranger, until the Fleet Commander names her people (see SPEAKERS.priestess).
       'jungle-dark-elf': { special: 'Ranger violet lance' }
     };
@@ -5884,6 +6514,7 @@
       hitLog.push(lastHit);
       if (hitLog.length > 100) hitLog.shift();
       markHit(side);
+      if (playMode === 'firefight') ffPlayerHit(amount);
       if (player.health <= 0) {
         fatalHit = lastHit;
         // The cause goes in the results screen; a mission's own failure reasons (the countdown) are set elsewhere.
@@ -6408,6 +7039,12 @@
     }
     const shotLineClear = (muzzle, dir) => Boolean(shotLine(muzzle, dir)?.clear);
 
+    // A base damage with the usual difficulty step (±2).
+    function scaledDamage(base) {
+      if (SETTINGS.difficulty === 'easy') return Math.max(1, base - 2);
+      if (SETTINGS.difficulty === 'hard') return base + 2;
+      return base;
+    }
     function specialDamage(def) {
       if (SETTINGS.difficulty === 'easy') return Math.max(1, def.damage - 2);
       if (SETTINGS.difficulty === 'hard') return def.damage + 2;
@@ -6429,11 +7066,11 @@
     }
 
     // One melee contact zone per attack; it can only hurt the player once.
-    function meleeHit(e, def, zone) {
+    function meleeHit(e, def, zone, damage = specialDamage(def), pushPx = 14) {
       if (e.special.hit || !rectIntersect(zone, player)) return;
       e.special.hit = true;
-      if (damagePlayer(specialDamage(def), attackSource(e.type, 'special', e.x + e.width / 2))) {
-        const push = 14 * e.special.dir;
+      if (damagePlayer(damage, attackSource(e.type, e.special.kind === 'bite' ? 'bite' : 'special', e.x + e.width / 2))) {
+        const push = pushPx * e.special.dir;
         const from = player.x;
         player.x = clamp(player.x + push, 0, worldWidth - player.width);
         if (!player.isClimbing && obstacles.some(ob => rectIntersect(player, ob))) player.x = from;
@@ -6456,12 +7093,20 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        if (e.shootTimer || e.spawnGrace || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        let kind = def.kind;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
         } else {
           const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           if (gap > def.reach || gap < -8 || Math.abs(dy) > 30) return;
+          // Up close a dinosaur bites (no leap, no landing needed).
+          if (def.bite && gap <= def.bite.range) kind = 'bite';
+        }
+        if (kind === 'bite') {
+          if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
+        } else if (!ranged) {
+          const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           // A locally tuned pounce never starts from point blank: it needs room to land.
           if (e.pounceTune && gap < e.pounceTune.minGap) return;
           if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
@@ -6471,7 +7116,7 @@
         }
         threatCount++;
         markAttack(e);
-        e.special = { kind: def.kind, t: 0, dir, fired: false, hit: false, airborne: false };
+        e.special = { kind, t: 0, dir, fired: false, hit: false, airborne: false, tell: kind === 'bite' ? def.bite.tellMs : 0 };
         e.targetDir = dir;
         e.dir = dir;
         if (elapsedTime - (e.warnCueAt ?? -Infinity) >= WARN_CUE_GAP_MS) {
@@ -6497,6 +7142,8 @@
           return;
         }
         if (sp.t < art.triggerAt) return;
+        // A bite holds its reared-back frame a little longer: the readable tell.
+        if (sp.tell > 0) { sp.tell -= dt; sp.t = art.triggerAt - 1; return; }
         // Checked again as it resolves: a pounce whose landing has gone, or
         // whose target left its level, stands down instead of leaping.
         if (sp.kind === 'pounce' && (!pounceLandingSupported(e, def, sp.dir) || Math.abs(dy) > 30)) {
@@ -6514,6 +7161,17 @@
         meleeHit(e, def, { x: Math.min(contact.x, e.x + e.width / 2), y: contact.y - 10, width: Math.abs(contact.x - (e.x + e.width / 2)) + 6, height: 20 });
         if (SETTINGS.particles && Math.random() < 0.6) spawnHitSparks(contact.x, contact.y, 'thug');
       } else if (sp.kind === 'dash') e.moveVx = 0;
+      if (sp.kind === 'bite' && sp.fired && !wasFired) {
+        // The bite resolves once at the jaw, then a long exposed recovery.
+        const frame = art.clips.special[art.trigger];
+        const jaw = framePoint(e, frame, frame.contact, sp.dir);
+        const chest = e.x + e.width / 2;
+        meleeHit(e, def, { x: Math.min(chest, jaw.x) - 6, y: e.y - 4, width: Math.abs(jaw.x - chest) + 18, height: e.height + 8 }, scaledDamage(def.bite.damage), def.bite.push);
+        sp.t = art.triggerEnd;
+        sp.vulnerable = true;
+        sp.hold = def.bite.recoverMs;
+        slashes.push({ e, life: 200, maxLife: 200 });
+      }
       if (sp.kind === 'pounce' && sp.fired) {
         if (wasFired && sp.airborne && e.onGround) {
           // Landing: the bite closes from the chest to the jaw (it can still
@@ -6524,7 +7182,7 @@
           const frame = art.clips.special[art.trigger];
           const jaw = framePoint(e, frame, frame.contact, sp.dir);
           const chest = e.x + e.width / 2;
-          meleeHit(e, def, { x: Math.min(chest, jaw.x), y: e.y, width: Math.abs(jaw.x - chest) + 4, height: e.height });
+          meleeHit(e, def, { x: Math.min(chest, jaw.x), y: e.y, width: Math.abs(jaw.x - chest) + 4, height: e.height }, def.landDamage ? scaledDamage(def.landDamage) : specialDamage(def));
           sp.t = art.triggerEnd;
           sp.vulnerable = true;
           // The landing recovery is held a while: the punish window.
@@ -6580,6 +7238,50 @@
       let reach = x0;
       for (const [a, b] of spans) { if (a > reach + 0.5) break; reach = Math.max(reach, b); }
       return spans.length > 0 && spans[0][0] <= x0 + 0.5 && reach >= x1 - 0.5;
+    }
+
+    // The Dark Elf's evasive leap. It reacts to a player shot it can see:
+    // coming at it on its level, from in front, inside `react` px and far
+    // enough out that a leap clears it (`clearTicks` after the tell). Only on
+    // its feet, with headroom, off cooldown and outside spawn grace; a lance
+    // still winding up is abandoned. Tell, leap, then a recovery on landing.
+    const dodgeLog = [];
+    function updateDodge(e, dt) {
+      const def = EXPANSION[e.type], D = def.dodge;
+      const d = e.dodge;
+      if (d) {
+        d.t += dt;
+        if (d.phase === 'tell' && d.t >= D.tellMs) {
+          d.phase = 'air'; d.t = 0;
+          e.vy = D.vy; e.onGround = false;
+          // Back, away from the shot, when the floor carries on behind; else straight up.
+          const back = -d.from;
+          const feet = e.y + e.height, aheadX = back > 0 ? e.x + e.width + 60 : e.x - 60;
+          const floor = feet >= groundY - 0.5 || obstacles.some(o => Math.abs(o.y - feet) < 0.6 && aheadX >= o.x && aheadX <= o.x + o.width);
+          e.moveVx = floor ? back * D.drift : 0;
+          dodgeLog.push({ at: Math.round(elapsedTime), phase: 'leap', x: Math.round(e.x) });
+        } else if (d.phase === 'air' && d.t > 50 && e.onGround) {
+          d.phase = 'recover'; d.t = 0; e.moveVx = 0;
+        } else if (d.phase === 'recover' && d.t >= D.recoverMs) e.dodge = null;
+        return;
+      }
+      if (e.dodgeCooldown > 0 || !e.onGround || e.ladder || e.spawnGrace || (e.special && e.special.fired) || e.stagger > 0) return;
+      const cx = e.x + e.width / 2, top = e.y + e.height - def.hurt[1], feet = e.y + e.height;
+      const tellTicks = Math.ceil(D.tellMs / STEP_MS);
+      const threat = bullets.find(b => {
+        if (!b.vx) return false;
+        const bx = b.x + b.width / 2, by = b.y + b.height / 2;
+        const gap = (cx - bx) * Math.sign(b.vx);
+        return gap > 0 && gap <= D.react && by >= top - 4 && by <= feet + 2 && gap / Math.abs(b.vx) >= tellTicks + D.clearTicks;
+      });
+      if (!threat || !inCameraView(e, 0)) return;
+      // Headroom for the leap.
+      if (e.y - ceilingAbove(cx, e.y) < D.headroom) return;
+      if (e.special) { e.special = null; e.shootTimer = Math.max(e.shootTimer, 600); }
+      e.dodge = { phase: 'tell', t: 0, from: Math.sign(threat.vx) * -1 };
+      e.dodgeCooldown = D.cooldown[SETTINGS.difficulty] ?? D.cooldown.normal;
+      dodgeLog.push({ at: Math.round(elapsedTime), phase: 'tell', x: Math.round(e.x) });
+      if (dodgeLog.length > 50) dodgeLog.shift();
     }
 
     function resolveSpecial(e, def, art, sp) {
@@ -6649,6 +7351,7 @@
       }
       updateStatus(dt);
       if (ambient.length) updateAmbient(dt);
+      ffUseTap = interactTap;
       if (story) {
         updateStory(dt, interactTap);
         if (gameState !== 'play') return;
@@ -6675,9 +7378,12 @@
         const wantsStrike = closeAttack && e.attackTimer > 115;
         // Expansion specials hold the enemy in place except for their own dash or pounce.
         // Downtime after a Sentry's shot, a whiff's rooted recovery and a lane held: no walking.
-        const braced = (ranged && (e.queuedShot || e.volleyLeft > 0 || e.attackTimer > 75 || e.holdTimer > 0 || e.holdsLane)) || Boolean(e.special) || e.recoverTimer > 0 || e.stagger > 0;
+        // (A raider on its way to a flag or a base keeps moving while it shoots.)
+        const braced = Boolean(e.dodge && e.dodge.phase !== 'air') || (ranged && !(e.ffRole === 'raider' && e.ffGoal) && (e.queuedShot || e.volleyLeft > 0 || e.attackTimer > 75 || e.holdTimer > 0 || e.holdsLane)) || Boolean(e.special) || e.recoverTimer > 0 || e.stagger > 0;
         const closeWindup = closeAttack && e.windupTimer > 0;
-        for (const k of ['recoverTimer', 'retreatTimer', 'holdTimer', 'repositionTimer', 'stagger']) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt);
+        for (const k of ['recoverTimer', 'retreatTimer', 'holdTimer', 'repositionTimer', 'stagger', 'ventTimer', 'dodgeCooldown']) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt);
+        // A Dark Elf's evasive leap (its tell, the leap, the landing recovery).
+        if (EXPANSION[e.type]?.dodge) updateDodge(e, dt);
         // A close strike that ends without landing is a whiff: rooted (Breach
         // Infantry), and every Phase Echo strike, hit or not, ends in a retreat.
         if (closeAttack && e.strikeOpen && e.attackTimer <= 115) {
@@ -6699,7 +7405,17 @@
         e.changeDirTimer -= dt;
         e.pathRecalcTimer -= dt;
 
-        if (e.type === 'ghost') {
+        // A FIREFIGHT objective role (a post, a flag, a base) walks to its
+        // goal by the same navigation; with no goal it hunts the player.
+        const goal = e.ffGoal || null;
+        if (e.type === 'ghost' && goal) {
+          const gdx = goal.x - (e.x + e.width / 2);
+          e.dir = Math.abs(gdx) < 8 ? 0 : Math.sign(gdx);
+          e.phase += dt * 0.0017;
+          const hover = goal.y - e.height - 22;
+          if (!closeWindup) { e.baseY += (hover - e.baseY) * 0.04; e.x += e.speed * e.dir; }
+          e.y = clamp(e.baseY + Math.sin(e.phase * 4) * 6, 4, groundY - e.height - 12);
+        } else if (e.type === 'ghost') {
           if (e.pathRecalcTimer <= 0) {
             const comfort = e.preferredRange;
             if (absDx > comfort + 20) e.dir = dx < 0 ? -1 : 1;
@@ -6724,7 +7440,8 @@
           // Climbing follows the ladder's own span, then steps off at its end.
           const lad = e.ladder;
           e.x = lad.x + lad.width / 2 - e.width / 2;
-          e.y += e.climbDir * (e.type === 'alien' ? 1.7 : (e.type === 'robot' ? 1.35 : 1.2));
+          const leap = EXPANSION[e.type]?.leap;
+          e.y += e.climbDir * (leap ? (e.climbDir < 0 ? leap.up : leap.down) : e.type === 'alien' ? 1.7 : (e.type === 'robot' ? 1.35 : 1.2));
           e.vy = 0;
           e.onGround = false;
           const feet = e.y + e.height;
@@ -6741,15 +7458,17 @@
           if (e.pathRecalcTimer <= 0) {
             const region = regionAt(e);
             const climbs = EXPANSION[e.type]?.climbs ?? true;
-            const primary = e.onGround && region !== playerRegion ? navRoute(region, playerRegion, climbs) : null;
+            const targetRegion = goal ? (goal.reg || playerRegion) : playerRegion;
+            const primary = e.onGround && region !== targetRegion ? navRoute(region, targetRegion, climbs) : null;
             e.navEdge = primary?.edge || null;
             // A flanker takes the other way round when it is not much longer.
-            if (e.flank && primary) {
+            if (e.flank && primary && !goal) {
               const alt = navRoute(region, playerRegion, climbs, primary.edge);
               if (alt && alt.depth <= primary.depth + 2) e.navEdge = alt.edge;
             }
+            if (goal) e.goalX = region === targetRegion && region ? clamp(goal.x - e.width / 2, region.x0, region.x1 - e.width) : null;
             // A ranged anchor decides its firing spot (bounded: about once a second).
-            if (isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
+            else if (isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
               e.decideTimer = 900 + Math.random() * 400;
               const spot = firingSpot(e, region);
               const ex = EXPANSION[e.type];
@@ -6762,11 +7481,17 @@
                 e.goalX = clamp(player.x + (e.x < player.x ? -ex.pushRange : ex.pushRange), region.x0, region.x1 - e.width);
               } else e.goalX = spot?.los ? spot.x : null;   // no fair spot: the usual lane approach
             }
-            if (e.goalX != null && region !== playerRegion && e.navEdge) e.goalX = null;
-            e.offRoute = region !== playerRegion && !e.navEdge && e.goalX == null;
+            if (e.goalX != null && region !== targetRegion && e.navEdge) e.goalX = null;
+            e.offRoute = region !== targetRegion && !e.navEdge && e.goalX == null;
             if (e.navEdge) {
-              const goal = e.navEdge.kind === 'drop' ? e.navEdge.x + e.navEdge.dir * 30 : e.navEdge.x;
-              e.dir = goal > e.x + e.width / 2 ? 1 : -1;
+              const edgeX = e.navEdge.kind === 'drop' ? e.navEdge.x + e.navEdge.dir * 30 : e.navEdge.x;
+              e.dir = edgeX > e.x + e.width / 2 ? 1 : -1;
+            } else if (goal && e.goalX != null) {
+              // At its goal: hold there, facing the player.
+              const off = e.goalX - e.x;
+              e.holdPos = Math.abs(off) <= 6;
+              e.holdsLane = false;
+              e.dir = e.holdPos ? (dx < 0 ? -1 : 1) : Math.sign(off);
             } else if (e.type === 'zombie') {
               e.dir = dx < 0 ? -1 : 1;
             } else if (e.goalX != null) {
@@ -6839,9 +7564,10 @@
                 e.vy = 0;
               }
               if (rectIntersect(e, ob)) {
-                // Zombies and aliens hop low cover; bulkheads turn everyone back.
+                // Zombies and aliens hop low cover, as does any FIREFIGHT role on
+                // its way to an objective; bulkheads turn everyone back.
                 const canHop = ob.role === 'cover' && wasEnemyGrounded && !braced && !closeWindup &&
-                  (e.type === 'zombie' || e.type === 'alien' || EXPANSION[e.type]?.hops);
+                  (e.type === 'zombie' || e.type === 'alien' || EXPANSION[e.type]?.hops || Boolean(e.ffRole && e.ffGoal));
                 if (prevX + e.width <= ob.x) {
                   e.x = ob.x - e.width;
                   if (canHop && !e.special) hop = true;
@@ -6861,7 +7587,7 @@
               e.vy = 0;
               e.onGround = true;
             }
-            if (hop) e.vy = -5.6;
+            if (hop) e.vy = EXPANSION[e.type]?.leap ? -6.4 : -5.6;
           }
         }
 
@@ -6903,6 +7629,9 @@
             e.volleyLeft = 0;
             e.shootTimer = ranged.recovery + Math.random() * 900;
             if (ranged.hold) e.holdTimer = ranged.hold;
+            // A Sentry vents after its bolt (its open window), then presses in.
+            if (ranged.armor) e.ventTimer = ranged.armor.ventMs;
+            if (ranged.pressure) e.preferredRange = Math.max(ranged.pressure.min, e.preferredRange - ranged.pressure.step);
             if (ranged.reposition) {
               // Off to a new spot: away when crowded, otherwise either way.
               e.repositionTimer = ranged.reposition;
@@ -8058,7 +8787,24 @@
         ctx.fillStyle = sp.kind === 'laser' ? `rgba(214,170,255,${0.35 + charge * 0.6})` : `rgba(160,220,255,${0.35 + charge * 0.6})`;
         ctx.beginPath(); ctx.arc(muzzle.x, muzzle.y, 1.5 + charge * 2.2, 0, Math.PI * 2); ctx.fill();
       }
+      // A Dark Elf's dodge tell: a violet crouch flare and a rising chevron; its landing recovery: a dim, slowed flicker.
+      if (e.dodge?.phase === 'tell') {
+        ctx.fillStyle = 'rgba(197,139,255,0.35)';
+        ctx.fillRect(footX - 18, footY - 8, 36, 8);
+        ctx.strokeStyle = '#d9b8ff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(footX - 7, top - 12); ctx.lineTo(footX, top - 19); ctx.lineTo(footX + 7, top - 12); ctx.stroke();
+      }
+      // A bite's tell: the jaw rears back under a red flare.
+      if (sp?.kind === 'bite' && !sp.fired) {
+        const charge = Math.min(1, sp.t / (expansionArt[e.type].triggerAt || 1));
+        ctx.fillStyle = `rgba(255,90,70,${0.18 + charge * 0.3})`;
+        ctx.beginPath(); ctx.arc(footX + sp.dir * 30, footY - 30, 12 + charge * 8, 0, Math.PI * 2); ctx.fill();
+      }
       drawExpansionFrame(e.type, frame, footX, footY, facing);
+      if (e.dodge?.phase === 'recover' && Math.floor(performance.now() / 90) % 2) {
+        ctx.fillStyle = 'rgba(120,110,140,0.35)';
+        ctx.fillRect(footX - 16, footY - 50, 32, 50);
+      }
       // A pulsing glow marks the dinosaur's vulnerable landing.
       if (sp?.vulnerable) {
         ctx.globalAlpha = 0.25 + Math.sin(performance.now() / 70) * 0.12;
@@ -8098,6 +8844,87 @@
       }
     }
 
+    // FIREFIGHT objectives in the world: bases as lit floor strips, flags on
+    // poles (riding on a carrier's back), terminals as consoles, extraction
+    // as a beacon. Colours pair with labels and shapes (cyan yours, red
+    // theirs; amber the next terminal, grey the later ones, dim when done).
+    function drawBaseStrip(p, half, color, label) {
+      ctx.fillStyle = color + '55';
+      ctx.fillRect(p.x - half, p.y - 4, half * 2, 4);
+      ctx.fillStyle = color;
+      ctx.fillRect(p.x - half, p.y - 2, 6, 2); ctx.fillRect(p.x + half - 6, p.y - 2, 6, 2);
+      ctx.font = font(700, 9); ctx.textAlign = 'center';
+      ctx.fillText(label, p.x, p.y + 12);
+    }
+    function drawFlag(f, color, now, still) {
+      const carried = f.state === 'carried';
+      const h = carried ? 30 : 44;
+      const x = carried ? f.x - (f.carrier === 'player' ? player.facing || 1 : f.carrier.dir || 1) * 10 : f.x;
+      const top = f.y - h - (carried ? 22 : 0);
+      ctx.fillStyle = '#d7dde3';
+      ctx.fillRect(x - 1, top, 2, h);
+      const wave = still ? 0 : Math.sin(now * 0.008 + f.x) * 3;
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(x + 1, top); ctx.lineTo(x + 22, top + 7 + wave); ctx.lineTo(x + 1, top + 15); ctx.closePath(); ctx.fill();
+      if (f.state === 'dropped') {
+        ctx.font = font(700, 9); ctx.textAlign = 'center'; ctx.fillStyle = color;
+        ctx.fillText('DROPPED', f.x, f.y - h - 6);
+      }
+    }
+    function drawObjectives(view) {
+      const now = performance.now(), still = effectsReduced();
+      if (ff.ctf) {
+        const c = ff.ctf, half = FF_RULES.ctf.BASE_HALF;
+        drawBaseStrip(c.playerBase, half, '#5fd4d8', 'YOUR BASE');
+        drawBaseStrip(c.enemyBase, half, '#ff6f5e', 'THEIR BASE');
+        drawFlag(c.flags.player, '#5fd4d8', now, still);
+        drawFlag(c.flags.enemy, '#ff6f5e', now, still);
+        return;
+      }
+      const inf = ff.inf;
+      inf.targets.forEach((t, i) => {
+        if (!onScreen(view, t.x - 20, t.y - 50, 40, 50, 30)) return;
+        const next = i === inf.index && !inf.alarm;
+        const x = t.x - 14, top = t.y - 38;
+        ctx.fillStyle = t.done ? '#1a1d22' : '#232c36';
+        ctx.fillRect(x, top, 28, 38);
+        ctx.fillStyle = t.done ? '#3a2422' : next ? (still || Math.sin(now * 0.006) > -0.4 ? '#ffcf7a' : '#c99a4a') : '#5a6673';
+        ctx.fillRect(x + 4, top + 5, 20, 12);
+        ctx.fillStyle = '#0c1014';
+        ctx.fillRect(x + 6, top + 22, 16, 3); ctx.fillRect(x + 6, top + 28, 16, 3);
+        ctx.font = font(700, 9); ctx.textAlign = 'center';
+        ctx.fillStyle = t.done ? '#a86b62' : next ? '#ffcf7a' : '#8c97a3';
+        ctx.fillText(t.done ? 'OFFLINE' : `TARGET ${i + 1}`, t.x, top - 6);
+        if (next && inf.disabling) {
+          const f = inf.progress / FF_RULES.infiltrate.DISABLE_MS;
+          ctx.strokeStyle = '#ffcf7a'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(t.x, top - 22, 9, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2); ctx.stroke();
+          ctx.lineWidth = 1;
+        }
+      });
+      const ex = inf.extract, half = FF_RULES.infiltrate.EXTRACT_HALF;
+      const open = inf.alarm;
+      ctx.fillStyle = open ? '#7ee08f44' : '#5a667333';
+      ctx.fillRect(ex.x - half, ex.y - 70, half * 2, 70);
+      ctx.fillStyle = open ? '#7ee08f' : '#5a6673';
+      ctx.fillRect(ex.x - half, ex.y - 3, half * 2, 3);
+      ctx.font = font(700, 10); ctx.textAlign = 'center';
+      ctx.fillText(open ? 'EXTRACTION' : 'EXTRACTION · LOCKED', ex.x, ex.y - 78);
+    }
+    // When the objective is off screen, a small arrow at the playfield edge points to it.
+    function drawObjectivePointer(view, zoom, offset) {
+      const p = ffObjectivePoint();
+      if (!p || onScreen(view, p.x - 10, p.y - 40, 20, 40, 0)) return;
+      const sx = (p.x - view.x) * zoom + offset.x, sy = (p.y - 30 - view.y) * zoom + offset.y;
+      const pad = 22, x = clamp(sx, pad, width - pad), y = clamp(sy, pad + screenBandPx, height - pad);
+      const a = Math.atan2(sy - y, sx - x);
+      ctx.save();
+      ctx.translate(x, y); ctx.rotate(a);
+      ctx.fillStyle = { ours: '#5fd4d8', base: '#5fd4d8', theirs: '#ff6f5e', target: '#ffcf7a', extract: '#7ee08f' }[p.kind] || '#ffffff';
+      ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-6, -7); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
     function drawGame() {
       const reduced = effectsReduced();
       const view = renderView();
@@ -8119,6 +8946,7 @@
       drawTerrain(view);
       drawStory(view);
       drawQuotaHint(view);
+      if (ff && ff.type !== 'survival') drawObjectives(view);
       // Draw pickups: each type on its own plate silhouette, so they tell
       // apart without colour at phone size: ammo an upright capsule, health
       // a bold cross, gold a round coin. On small screens the plate grows to
@@ -8165,6 +8993,20 @@
           ctx.stroke();
         }
 
+        // A Sentry's plating: a bright plate on the side facing the player (tighter
+        // while it braces); venting, it glows orange behind (the open window).
+        if (e.type === 'robot') {
+          const f = e.targetDir || e.dir || 1;
+          if (e.ventTimer > 0) {
+            ctx.globalAlpha = 0.35 + Math.sin(performance.now() / 60) * 0.15;
+            ctx.fillStyle = '#ff8a3d';
+            ctx.fillRect(px + (f > 0 ? -6 : e.width - 2), e.y + 2, 8, e.height - 4);
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillStyle = e.queuedShot ? 'rgba(220,232,245,0.85)' : 'rgba(183,199,220,0.55)';
+            ctx.fillRect(px + (f > 0 ? e.width + 1 : -4), e.y + 3, 3, e.height - 6);
+          }
+        }
         if (!drawSprite('enemies', frame, px + e.width / 2, originY, facing)) {
           const frames = LEGACY[e.type];
           const tile = frames?.[Math.floor(e.animTime / 140) % frames.length];
@@ -8298,6 +9140,7 @@
       });
       ctx.globalAlpha = 1;
       ctx.textAlign = 'left';
+      if (ff && ff.type !== 'survival' && gameState === 'play') drawObjectivePointer(view, zoom, offset);
 
       if (damageOverlayTimer > 0) {
         const alpha = (damageOverlayTimer / 120) * (reduced ? 0.055 : 0.18);
@@ -8528,7 +9371,7 @@
         health, healthStatus: health <= 30 ? 'low' : 'ok',
         gold: player.gold,
         grenades: player.grenades, grenadeMax: GRENADE_MAX,
-        stage: playMode === 'quickplay' ? 'QUICKPLAY' : playMode === 'firefight' ? `WAVE ${Math.min(FF.WAVE_COUNT, (ff?.wave ?? 0) + 1)}/${FF.WAVE_COUNT}` : `STAGE ${stageIndex + 1}/${STAGES.length}`
+        stage: playMode === 'quickplay' ? 'QUICKPLAY' : playMode === 'firefight' ? ffHudTag() : `STAGE ${stageIndex + 1}/${STAGES.length}`
       };
     }
 
@@ -8858,6 +9701,7 @@
       if (gameState === 'settings') return settingsSelection;
       if (gameState === 'shop') return menuSelection;
       if (gameState === 'map') return mapRow;
+      if (gameState === 'ffsetup') return ffSetup.row;
       if (gameState === 'gameover') return endSelection;
       if (gameState === 'credits') return 0;
       return 0;
@@ -8871,6 +9715,10 @@
       if (gameState === 'map') {
         mapRow = index;
         if (index < STAGES.length) mapPick = index;
+      }
+      if (gameState === 'ffsetup') {
+        ffSetup.row = index;
+        if (index < STAGES.length) ffSetup.dest = STAGES[index].id;
       }
       if (gameState === 'gameover') endSelection = index;
     }
@@ -9033,11 +9881,142 @@
       quick.row.setAttribute('aria-disabled', String(locked));
       const fire = menuRows[STAGES.length + 2];
       const fireOpen = firefightOpen(picked.id);
-      const best = firefightBests.stages[picked.id];
+      const best = ffRecord('survival', picked.id);
       fire.name.textContent = `FIREFIGHT · ${picked.name}`;
       fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
       fire.row.setAttribute('aria-disabled', String(!fireOpen));
       mapParts.notice.textContent = preparing ? preparingText() : storageNotice;
+    }
+
+    // ---- FIREFIGHT setup screen. Two views: Destination (the preview and the
+    // four destinations) and Game type (the three types and what each is).
+    // The preview is a fixed part of the Destination view: only its rows page.
+    // Wide screens show both at once; narrow ones make them tabs, paged like
+    // any menu. Start and Back stay in the footer, always in view.
+    let ffParts = null;
+    const ffPreviewFailed = new Set();
+    function buildFirefightSetup(panel) {
+      const body = element('div', 'ff-body');
+      const where = element('section', 'ff-col ff-where');
+      const preview = element('figure', 'ff-preview');
+      const frame = element('div', 'ff-frame');
+      frame.setAttribute('role', 'img');
+      const layers = element('div', 'ff-layers');
+      const lock = element('p', 'ff-lock');
+      const missing = element('p', 'ff-missing');
+      frame.append(layers, missing, lock);
+      const caption = element('figcaption', 'ff-caption');
+      preview.append(frame, caption);
+      const destHead = element('h3', 'ff-head', 'Destination');
+      const dests = element('div', 'menu-options ff-dests');
+      dests.setAttribute('role', 'group');
+      dests.setAttribute('aria-label', 'Destination');
+      STAGES.forEach((stage, i) => addMenuRow(dests, stage.name, i, true).classList.add('ff-dest'));
+      where.append(destHead, preview, dests);
+      const how = element('section', 'ff-col ff-how');
+      const typeHead = element('h3', 'ff-head', 'Game type');
+      const types = element('div', 'menu-options ff-types');
+      types.setAttribute('role', 'group');
+      types.setAttribute('aria-label', 'Game type');
+      FF_TYPES.forEach((type, i) => {
+        const row = addMenuRow(types, type.name, FF_ROW.types + i, true);
+        row.classList.add('ff-type');
+        row.dataset.type = type.id;
+        row.dataset.ready = String(type.ready);
+      });
+      const typeText = element('p', 'ff-type-text');
+      typeText.id = 'ff-type-text';
+      const status = element('p', 'ff-status');
+      status.id = 'ff-status';
+      const notice = element('p', 'map-notice ff-notice');
+      notice.setAttribute('role', 'status');
+      how.append(typeHead, types, typeText, status, notice);
+      body.append(where, how);
+      panel.append(body);
+      const footer = element('div', 'menu-options ff-footer');
+      const back = addMenuRow(footer, 'Back', FF_ROW.back, false);
+      back.classList.add('ff-back');
+      const start = addMenuRow(footer, 'Start', FF_ROW.start, true);
+      start.classList.add('primary', 'ff-start');
+      start.setAttribute('aria-describedby', 'ff-status');
+      panel.append(footer);
+      const destRows = [...dests.children];
+      const typeRows = [...types.children];
+      setupViews(panel, {
+        tabs: [{ label: 'Destination', host: where, items: [destHead, ...destRows] }, { label: 'Game type', host: how, items: [typeHead, ...typeRows, typeText, status] }],
+        merge: true, tabsLabel: 'FIREFIGHT setup', tabsBefore: body, pagerBefore: footer
+      });
+      ffParts = { frame, layers, lock, missing, caption, typeText, status, notice, start, shown: null };
+    }
+
+    // The preview: the destination's art, bottom layer first. A base layer
+    // that fails shows a labelled stand-in; a failed overlay is just left out.
+    function showFirefightPreview(stage) {
+      const P = ffParts;
+      if (P.shown === stage.id) return;
+      P.shown = stage.id;
+      const srcs = FF_PREVIEW[stage.id] || [];
+      const fail = () => { P.frame.classList.add('no-art'); P.frame.classList.remove('has-art'); };
+      P.frame.classList.remove('has-art', 'no-art');
+      P.layers.replaceChildren();
+      if (!srcs.length || ffPreviewFailed.has(srcs[0])) { fail(); return; }
+      srcs.forEach((src, i) => {
+        const img = element('img', 'ff-layer');
+        img.alt = '';
+        img.decoding = 'async';
+        img.draggable = false;
+        img.addEventListener('load', () => { if (i === 0 && P.shown === stage.id) P.frame.classList.add('has-art'); });
+        img.addEventListener('error', () => {
+          img.remove();
+          if (i === 0) { ffPreviewFailed.add(src); if (P.shown === stage.id) fail(); }
+        });
+        img.src = src;
+        P.layers.append(img);
+      });
+    }
+
+    function syncFirefightSetup() {
+      const P = ffParts;
+      const stage = stageById(ffSetup.dest);
+      const type = ffTypeById(ffSetup.type);
+      const open = firefightOpen(stage.id);
+      if (open) warmStageArt(stage.id);
+      STAGES.forEach((s, i) => {
+        const { row, value } = menuRows[i];
+        const isOpen = firefightOpen(s.id);
+        const best = ffRecord(ffSetup.type, s.id);
+        const picked = s.id === stage.id;
+        row.dataset.status = isOpen ? 'open' : 'locked';
+        row.setAttribute('aria-pressed', String(picked));
+        value.textContent = !isOpen ? '🔒 Locked' : best ? ffBestText(ffSetup.type, best, true) : 'Open';
+        row.setAttribute('aria-label', `${s.name}. ${isOpen ? 'Open' : 'Locked'}${picked ? ', selected' : ''}.${isOpen ? '' : ' ' + firefightLockText(s)}`);
+      });
+      FF_TYPES.forEach((t, i) => {
+        const { row, value } = menuRows[FF_ROW.types + i];
+        const picked = t.id === type.id;
+        row.setAttribute('aria-pressed', String(picked));
+        value.textContent = !t.ready ? 'Coming in the next pass' : t.id === 'ctf' ? `First to ${FF_RULES.ctf?.CAPTURES ?? 3}` : t.id === 'infiltrate' ? `${FF_RULES.infiltrate?.TARGETS ?? 3} targets` : `${FF?.WAVE_COUNT || 5} waves`;
+        row.setAttribute('aria-label', `${t.name}. ${t.ready ? 'Available' : 'Coming in the next pass, not playable yet'}${picked ? ', selected' : ''}.`);
+      });
+      showFirefightPreview(stage);
+      P.frame.dataset.locked = String(!open);
+      P.frame.setAttribute('aria-label', `Representative view of the ${stage.name} arena${open ? '' : ', locked'}`);
+      // Long and short wordings: the short ones fit a phone on its side.
+      const both = (el, long, short) => el.replaceChildren(...(long ? [element('span', 'ff-long', long), element('span', 'ff-short', short)] : []));
+      both(P.lock, open ? '' : `🔒 Locked · ${firefightLockText(stage)}`, `🔒 Locked · clear ${stage.name} first`);
+      P.missing.textContent = `${stage.name} · preview unavailable`;
+      both(P.caption, `Representative of the ${stage.name} arena · the layout is seeded fresh each run`, 'Representative arena view');
+      P.typeText.textContent = type.text() + (type.ready ? '' : ' Coming in the next pass.');
+      const block = firefightBlock();
+      const best = ffRecord(type.id, stage.id);
+      P.status.textContent = block === 'Locked' ? `${stage.name} is locked. ${firefightLockText(stage)}`
+        : block === 'Coming in the next pass' ? `${type.name} is coming in the next pass. Choose Survival Waves to play now.`
+        : block ? `${block}.`
+        : `${type.name} on ${stage.name}${best ? ` · ${ffBestText(type.id, best)}` : ''} · campaign progress unchanged`;
+      P.status.dataset.blocked = String(Boolean(block));
+      P.start.setAttribute('aria-disabled', String(Boolean(block)));
+      menuRows[FF_ROW.start].value.textContent = block || `${type.name} · ${stage.name}`;
+      P.notice.textContent = preparing ? preparingText() : '';
     }
 
     function addMenuRow(parent, label, index, detail) {
@@ -9292,15 +10271,15 @@
       menuLayer.classList.remove('menu-compact');
       menuLayer.replaceChildren();
       menuLayer.classList.toggle('title-art', mode === 'start');
-      menuLayer.classList.toggle('map-layer', mode === 'map');
+      menuLayer.classList.toggle('map-layer', mode === 'map' || mode === 'ffsetup');
       menuLayer.classList.remove('map-fallback');
       menuLayer.hidden = mode === 'play' || mode === 'boot' || mode === 'scene' || mode === 'cinematic';
       if (menuLayer.hidden) return;
 
-      const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : 'menu-panel'));
-      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ff?.result === 'won' ? 'Arena held' : 'Overrun' }[endKind] || 'Game over';
+      const panel = element('section', mode === 'shop' ? 'menu-panel shop-panel' : (mode === 'map' ? 'menu-panel map-panel' : mode === 'ffsetup' ? 'menu-panel ff-panel' : 'menu-panel'));
+      const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ffHeading() }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
-        start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', credits: 'Credits',
+        start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', ffsetup: 'FIREFIGHT', credits: 'Credits',
         gameover: endHeading
       }[mode]);
       heading.id = 'menu-heading';
@@ -9308,7 +10287,7 @@
       menuLayer.append(panel);
       // A short tactical label above each heading.
       const kicker = {
-        menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', credits: 'Roll call',
+        menu: 'Operation on hold', settings: 'Systems', shop: 'Armory · requisition', map: 'Operation map', ffsetup: 'Single player · setup', credits: 'Roll call',
         gameover: { dead: 'Mission report · KIA', quickplay: 'Quickplay report', cleared: 'Mission report', complete: 'Operation complete', firefight: 'FIREFIGHT report' }[endKind] || 'Mission report'
       }[mode];
       if (kicker) panel.append(element('p', 'kicker', kicker));
@@ -9389,6 +10368,10 @@
         buildStarMap(panel);
         return;
       }
+      if (mode === 'ffsetup') {
+        buildFirefightSetup(panel);
+        return;
+      }
       if (mode === 'credits') {
         panel.classList.add('credits-panel');
         // Fixed pages, as many sections as fit; Previous / Next and the arrow keys turn them.
@@ -9414,14 +10397,16 @@
       }
       const options = element('div', 'menu-options');
       const labels = {
-        start: ['Star map', 'Settings', 'Credits'],
-        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', 'Star map', 'Settings'],
+        start: ['Story mode', 'FIREFIGHT', 'Settings', 'Credits'],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings'],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
         gameover: endOptions.map(([label]) => label)
       }[mode];
-      if (mode === 'gameover' && endKind === 'firefight' && ff) {
+      if (mode === 'gameover' && endKind === 'firefight' && ff && ff.type !== 'survival') {
+        for (const [cls, text] of ffReport()) panel.append(element('p', cls, text));
+      } else if (mode === 'gameover' && endKind === 'firefight' && ff) {
         const stage = STAGES[stageIndex];
-        const best = firefightBests.stages[ff.stage];
+        const best = ffRecord('survival', ff.stage);
         const lastWave = ff.waves[Math.min(ff.wave, FF.WAVE_COUNT - 1)];
         panel.append(element('p', 'gameover-story', ff.result === 'won'
           ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
@@ -9482,7 +10467,7 @@
         const panel = menuLayer.hidden ? null : menuLayer.querySelector('.menu-panel');
         if (panel && !motionOff()) panel.classList.add('is-entering');
         if (panel) panelObserver.observe(panel);
-        if (mode === 'start' && ['gameover', 'map', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
+        if (mode === 'start' && ['gameover', 'map', 'ffsetup', 'menu', 'credits'].includes(previous)) dipCurtain('reveal');
         document.body.toggleAttribute('data-playing', mode === 'play' || mode === 'scene' || mode === 'cinematic');
         document.body.dataset.effects = effectsReduced() ? 'reduced' : 'full';
         document.body.dataset.state = mode;
@@ -9495,7 +10480,10 @@
 
       if (mode === 'start') {
         menuRows[0].row.disabled = !artReady;
-        menuRows[0].name.textContent = artReady ? 'Star map' : 'Loading sprites…';
+        menuRows[1].row.disabled = !artReady;
+        menuRows[0].name.textContent = artReady ? 'Story mode' : 'Loading sprites…';
+      } else if (mode === 'ffsetup') {
+        syncFirefightSetup();
       } else if (mode === 'settings') {
         const effectText = SETTINGS.effects === 'system' ? (effectsReduced() ? 'System · Reduced' : 'System · Full') :
           SETTINGS.effects === 'full' ? 'Full' : 'Reduced';

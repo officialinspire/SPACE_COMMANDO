@@ -545,6 +545,53 @@ const quotaIds = new Set();
     const kit = FF.KITS[stage];
     check(`firefight ${stage}: a standalone kit of known weapons`, kit && kit.owned.every(w => weapons.includes(w)) && kit.owned.includes(kit.weapon) && kit.health === 100);
   }
+  // Objective types: bases, flags, posts, terminals and extraction on routes the player can reach and come back from.
+  const oseeds = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, ...Array.from({ length: 17 }, (_, i) => Math.imul(i + 11, 2654435761) >>> 0)];
+  for (const stage of stages) for (const type of ['ctf', 'infiltrate']) {
+    const bad = [];
+    let firstTry = 0, sameAsSurvival = 0;
+    for (const seed of oseeds) {
+      const r = FF.build(stage, seed, LAYOUT, config, type);
+      const reasons = [...FF.checkArena(r.layout, r.mission, LAYOUT), ...FF.checkObjectives(type, r.objectives, r.layout, r.mission, LAYOUT)];
+      if (reasons.length) bad.push(`${seed}: ${reasons[0]}`);
+      if (r.attempt === 0) firstTry++;
+      const o = r.objectives;
+      if (type === 'ctf' && (o.enemyBase.y !== r.mission.start.y || Math.abs(o.enemyBase.x - o.playerBase.x) < FF.PLACE.minBaseDistance || o.posts.length < 2)) bad.push(`${seed}: base or posts`);
+      if (type === 'infiltrate' && (o.targets.length !== 3 || o.targets.some((t, i) => i && Math.abs(t.x - o.targets[i - 1].x) < FF.PLACE.minTargetSpacing) || !o.extract)) bad.push(`${seed}: targets or extraction`);
+      // The arena itself is the one Survival gets for the seed (objectives are laid over it).
+      if (r.attempt === 0 && JSON.stringify(r.layout.solids) === JSON.stringify(FF.build(stage, seed, LAYOUT, config).layout.solids)) sameAsSurvival++;
+    }
+    check(`firefight ${stage} ${type}: ${oseeds.length} seeds each place their objectives on reachable routes, both ways (${firstTry} on the first try; same arena as Survival on ${sameAsSurvival})`, !bad.length && sameAsSurvival === firstTry, bad.slice(0, 3).join('; '));
+    const safe = FF.safeArena(stage);
+    const safeLayout = LAYOUT.buildAuthored(safe, config, { validate: true });
+    const placed = FF.placeObjectives(type, safe, safeLayout, LAYOUT);
+    check(`firefight ${stage} ${type}: the known-safe arena places its objectives`, placed.ok, placed.reasons.join('; '));
+    const floor = FF.floorObjectives(type, safe, safeLayout);
+    const floorReasons = FF.checkObjectives(type, floor, safeLayout, safe, LAYOUT);
+    check(`firefight ${stage} ${type}: the floor fallback placement (the last resort) validates on the safe arena`, !floorReasons.length, floorReasons.join('; '));
+  }
+  // Unreachable placements are rejected: a point in mid-air, or on a surface cut off from the start.
+  {
+    const r = FF.build('station', 5, LAYOUT, config, 'ctf');
+    const air = { ...r.objectives, enemyBase: { x: r.objectives.enemyBase.x, y: 120, region: null } };
+    const ra = FF.checkObjectives('ctf', air, r.layout, r.mission, LAYOUT);
+    const ri = FF.build('desert', 5, LAYOUT, config, 'infiltrate');
+    const cut = { ...ri.objectives, targets: ri.objectives.targets.map((t, i) => (i === 1 ? { ...t, y: t.y - 37 } : t)) };
+    const rc = FF.checkObjectives('infiltrate', cut, ri.layout, ri.mission, LAYOUT);
+    check('firefight objectives: a base in mid-air and a terminal off any surface are reported unreachable', ra.some(x => /hostile base .* not reachable/.test(x)) && rc.some(x => /target 2 .* not reachable/.test(x)), [...ra, ...rc].join('; '));
+    // Every placement failing (no route from the start): the generated seeds are given up and the safe arena's floor placement is used, which validates.
+    const blind = { ...LAYOUT, reach: (edges, from) => new Set([from]) };
+    const fb = FF.build('jungle', 77, blind, config, 'infiltrate');
+    const fbReasons = FF.checkObjectives('infiltrate', fb.objectives, fb.layout, fb.mission, LAYOUT);
+    const fc = FF.build('cyber', 77, blind, config, 'ctf');
+    const fcReasons = FF.checkObjectives('ctf', fc.objectives, fc.layout, fc.mission, LAYOUT);
+    check('firefight objectives: when no placement can be reached, the build falls back to the known-safe arena with the floor placement, which validates', fb.fallback && fb.placementFallback && fb.objectives.floor && !fbReasons.length && fc.fallback && fc.placementFallback && !fcReasons.length, [...fbReasons, ...fcReasons].join('; '));
+    // Same seed and type: the same objectives.
+    check('firefight objectives: the same seed and type give the same objectives', JSON.stringify(FF.build('cyber', 4242, LAYOUT, config, 'infiltrate').objectives) === JSON.stringify(FF.build('cyber', 4242, LAYOUT, config, 'infiltrate').objectives));
+    // Rosters for the objective types: only the destination's registry families, deterministic by seed.
+    const rosterOk = stages.every(st => FF.roster(st, 9, 'normal', STORY.ENEMIES[st]).every(t => STORY.ENEMIES[st].includes(t))) && JSON.stringify(FF.roster('desert', 9, 'hard', STORY.ENEMIES.desert)) === JSON.stringify(FF.roster('desert', 9, 'hard', STORY.ENEMIES.desert));
+    check('firefight objectives: defenders, raiders, guards and hunters come only from the destination\'s registry families, in a seeded order', rosterOk);
+  }
   // Bounded retry: with every generated arena failing, the build gives up after its attempts and returns the destination's safe arena.
   let calls = 0;
   const flaky = { ...LAYOUT, buildAuthored: (m, c, o) => { calls++; if (!m.safe) throw new Error('probe'); return LAYOUT.buildAuthored(m, c, o); } };
