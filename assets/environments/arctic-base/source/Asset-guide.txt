@@ -1,0 +1,38 @@
+ARCTIC BASE / SPACE COMMANDO FIREFIGHT
+
+A-rooms
+Four opaque 2560 × 1440 backgrounds. Tundra approach, cargo intake,
+generator hall, and radar control and extraction.
+
+B-parallax
+Separate transparent far mountains, middle outpost, and near framing
+layers. Composite in that order behind the playable terrain. The snow
+effect sheet is independent of the backgrounds.
+Four individual wisp PNGs are in B-parallax/wisp-sprites.
+
+C-terrain
+Transparent terrain and structures atlas. Use independent collision
+geometry. Crop sprites to their actual artwork bounds and keep source
+padding until atlas packing is complete.
+
+D-props
+Transparent prop, objective-state, and effect atlas. Align the flag base
+and generator terminal by a shared anchor when swapping their states.
+
+E-preview
+Opaque 960 × 540 map-select image.
+
+D-props atlas, rows from top to bottom and left to right
+1. Radar dish · pipe elbows · floodlight · airlock panel assembly · heater
+2. Battery cabinet · sample rack · utility sled · supply locker · ice-coated cables
+3. Frost patch · low snow wisp · radiator steam · resupply station · neutral flag pedestal
+4. Cyan flag pedestal · amber flag pedestal · intact terminal · disabled terminal · ice particles
+
+C-terrain atlas, rows from top to bottom and left to right
+1. Straight exterior deck · left cap · right cap · grated interior floor · ceiling strip
+2. Exterior wall · ladder · service hatch · maintenance catwalk · ramp
+3. Snowbank transition · blast-door frame · movable blast-door leaf · low cover · tall barrier
+
+Set the common steel deck lip as the alignment reference for the
+straight run and its caps. Use the door frame opening as the
+registration reference when positioning the movable leaf.
