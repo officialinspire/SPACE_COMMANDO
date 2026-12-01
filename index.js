@@ -1550,6 +1550,7 @@
         } else if (e.key === 'Enter') {
           const item = SHOP_ITEMS[menuSelection];
           shopNotice = '';
+          const beforePurchase = player.gold;
           if (item.type === 'weapon') {
             const key = item.key;
             const w = WEAPONS[key];
@@ -1596,6 +1597,7 @@
               shopNotice = `Requires ${item.cost} gold`;
             }
           }
+          if (player.gold < beforePurchase) recordAwards({ '44': 1 });
           // A purchase or equip confirms; a refused one (short of gold, pouch full) is denied.
           uiCue(/^Requires|full/.test(shopNotice) ? 'denied' : 'confirm');
         } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
@@ -2252,6 +2254,72 @@
     // 'campaign', 'quickplay' or 'firefight'. Quickplay and FIREFIGHT never
     // read or write campaign data.
     let playMode = 'campaign';
+    const awards = SpaceAchievements;
+    let awardTimer = null;
+    let awardQueue = new Map();
+    function flushAwards() {
+      clearTimeout(awardTimer);
+      awardTimer = null;
+      if (activeProfile) profiles.flush();
+    }
+    window.addEventListener('pagehide', () => { if (awardTimer !== null) flushAwards(); });
+
+    function recordAwards(deltas = {}, commit = false) {
+      const record = activeProfile?.awards;
+      if (!record) return;
+      awards.add(record, deltas);
+      const totals = awards.metrics(record, campaign, firefightBests);
+      const today = new Date();
+      const date = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
+      const changes = awards.grant(record, totals, date);
+      for (const { id, tier } of changes) awardQueue.set(id, tier);
+      if (commit || changes.length) flushAwards();
+      else if (awardTimer === null) awardTimer = setTimeout(flushAwards, 450);
+    }
+
+    function trackCampaignDifficulty() {
+      if (!activeProfile?.awards || playMode !== 'campaign' || !sessionEntry) return;
+      const record = activeProfile.awards;
+      const run = record.campaignRun;
+      const difficulty = record.missionDifficulty;
+      const rank = awards.rank(SETTINGS.difficulty);
+      let changed = false;
+      if (run?.expected === sessionEntry.stage && (rank < run.low || rank > run.high)) {
+        run.low = Math.min(run.low, rank);
+        run.high = Math.max(run.high, rank);
+        changed = true;
+      }
+      if (difficulty?.stage === sessionEntry.stage && rank < difficulty.low) {
+        difficulty.low = rank;
+        changed = true;
+      }
+      if (changed) flushAwards();
+    }
+
+    function recordCampaignClear(id, next) {
+      const record = activeProfile?.awards;
+      if (!record) return {};
+      const index = awards.stageIds.indexOf(id);
+      const delta = { [String(11 + index)]: 1 };
+      if (record.missionDifficulty?.stage === id && record.missionDifficulty.low === 2) {
+        delta['17'] = 1;
+        if (!record.hardClears.includes(id)) record.hardClears.push(id);
+      }
+      record.missionDifficulty = null;
+      const run = record.campaignRun;
+      if (run?.expected === id) {
+        if (next) run.expected = next.id;
+        else {
+          delta['15'] = 1;
+          if (run.low >= 1) delta['16'] = 1;
+          if (run.low === run.high) delta['18'] = 1;
+          if (run.low === 2) delta['20'] = 1;
+          record.campaignRun = null;
+        }
+      }
+      return delta;
+    }
+
     let campaign = loadCampaign();
     // How the current stage was entered, for Retry: { stage, seed, loadout, elapsed }.
     let sessionEntry = null;
@@ -2331,6 +2399,15 @@
       if (sessionEntry.checkpoint) applyLoadout(checkpoint.loadout);
       elapsedTime = sessionEntry.checkpoint ? checkpoint.elapsed : elapsed;
       if (mode === 'campaign') {
+        const record = activeProfile?.awards;
+        if (record) {
+          const rank = awards.rank(SETTINGS.difficulty);
+          if (id === 'station' && !campaign.entry && !retry) {
+            record.campaignRun = { id: crypto.randomUUID?.() || String(Date.now()), expected: id, low: rank, high: rank };
+          }
+          if (record.missionDifficulty?.stage !== id) record.missionDifficulty = { stage: id, low: rank };
+          trackCampaignDifficulty();
+        }
         campaign.entry = sessionEntry;
         saveCampaign(campaign);
       }
@@ -2802,16 +2879,20 @@
       leaving = true;
       if (playMode === 'quickplay') { showEnd('quickplay'); return; }
       const id = STAGES[stageIndex].id;
-      if (!campaign.cleared.includes(id)) campaign.cleared.push(id);
+      trackCampaignDifficulty();
       const next = STAGES[stageIndex + 1];
+      const delta = recordCampaignClear(id, next);
+      if (!campaign.cleared.includes(id)) campaign.cleared.push(id);
       if (next) {
         if (!campaign.unlocked.includes(next.id)) campaign.unlocked.push(next.id);
         campaign.entry = { stage: next.id, seed: freshSeed(next.id), loadout: captureLoadout(), elapsed: elapsedTime };
-        saveCampaign(campaign);
+        if (activeProfile) activeProfile.campaign = { version: SAVE_VERSION, ...campaign };
+        recordAwards(delta, true);
         showEnd('cleared');
       } else {
         campaign.entry = null;
-        saveCampaign(campaign);
+        if (activeProfile) activeProfile.campaign = { version: SAVE_VERSION, ...campaign };
+        recordAwards(delta, true);
         showEnd('complete');
       }
     }
@@ -5034,6 +5115,7 @@
       const type = layout.arena?.type || 'survival';
       const run = {
         seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.arenaVersion(stageId),
+        hardOnly: SETTINGS.difficulty === 'hard', weaponsWithKills: new Set(),
         waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)) : [],
         wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
         spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null, reason: null,
@@ -5090,6 +5172,7 @@
       const run = ff;
       if (!run || run.result) return;
       run.time += dt;
+      if (SETTINGS.difficulty !== 'hard') run.hardOnly = false;
       updateArenaDoors(run, dt);
       if (run.phase === 'intro') {
         run.timer -= dt;
@@ -5292,6 +5375,7 @@
       }
       if (ours.state === 'dropped' && nearPoint(player, ours, R.TOUCH, 44)) {
         flagHome(ours);
+        recordAwards({ '32': 1 });
         playFoley('interact', selectSfx);
         showStatus('flag', 'Your flag recovered and sent home.', { ms: 3000 });
       }
@@ -5299,6 +5383,7 @@
       if (theirs.carrier === 'player' && nearPoint(player, c.playerBase, R.BASE_HALF, 6)) {
         if (ours.state === 'home') {
           c.score.player++;
+          recordAwards({ '31': 1 });
           c.captures.push({ by: 'player', at: Math.round(run.time) });
           flagHome(theirs);
           addFloatingText(player.x + player.width / 2, player.y - 10, 'CAPTURE', '#8adddf');
@@ -5432,6 +5517,7 @@
             inf.progress += dt;
             if (inf.progress >= R.DISABLE_MS) {
               t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
+              recordAwards({ '33': 1 });
               addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
               if (customArenaMap()) arenaSignal();
               else storySfx([['bulkhead-servo', 0]]);
@@ -5495,8 +5581,10 @@
     function completeFirefightWave() {
       const run = ff;
       run.wave++;
+      if (activeProfile?.awards) awards.add(activeProfile.awards, { '34': 1 });
       if (run.wave >= FF.WAVE_COUNT) { endFirefight(true); return; }
       run.phase = 'intermission';
+      recordAwards({}, true);
       run.timer = FF.INTERMISSION_MS;
       // A short restock: the kit's reserves, some health, a grenade, and a
       // medkit at the start bay's recovery point.
@@ -5505,7 +5593,7 @@
       player.health = Math.min(100, player.health + 30);
       player.grenades = Math.min(GRENADE_MAX, player.grenades + 1);
       const [rx, ry] = layout.arena.mission.recovery[0];
-      if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
+      if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', resupply: true, value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
       addFloatingText(player.x + player.width / 2, player.y - 10, 'RESTOCK', '#8adddf');
       announceStatus(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
     }
@@ -5549,7 +5637,17 @@
         best.bestWaves = Math.max(best.bestWaves, run.cleared);
         if (won) { best.wins++; best.bestTime = best.bestTime === null ? t : Math.min(best.bestTime, t); }
       }
-      if (activeProfile) { activeProfile.firefight = firefightBests; profiles.flush(); }
+      if (activeProfile) activeProfile.firefight = firefightBests;
+      const delta = won ? {
+        '25': Number(run.hardOnly),
+        '35': Number(run.type === 'infiltrate' && run.inf.interrupts === 0),
+        '36': Number(run.type === 'ctf' && run.ctf.score.enemy === 0),
+        '37': Number(run.type === 'infiltrate' && t <= 90000),
+        '38': Number(run.type === 'survival' && player.health >= 75),
+        '45': Number(WEAPON_KEYS.every(key => player.ownedWeapons[key])),
+        '50': Number(run.weaponsWithKills.size >= 3)
+      } : {};
+      recordAwards(delta, true);
       showEnd('firefight');
     }
     // A record in a few words: for a destination row (short) or a status line.
@@ -6301,7 +6399,7 @@
     }
     const robotArmored = e => e.type === 'robot' && !(e.ventTimer > 0);
 
-    function damageEnemy(enemy, amount, weapon, direction) {
+    function damageEnemy(enemy, amount, weapon, direction, shot = null) {
       const index = enemies.indexOf(enemy);
       if (index < 0 || enemy.defeated) return false;
       const mult = hitMultiplier(enemy, weapon, direction);
@@ -6326,6 +6424,15 @@
       }
       if (enemy.health > 0) return false;
       enemy.defeated = true;
+      if (shot) {
+        const weaponAward = { pistol: '02', rifle: '03', shotgun: '04', laser: '05', grenade: '06' }[weapon];
+        const familyAward = { robot: '07', ghost: '08', alien: '09', 'jungle-dark-elf': '10' }[enemy.type];
+        const delta = { '01': 1, '47': Number(Boolean(shot.airborne)), '48': Number(Boolean(shot.crouched)) };
+        if (weaponAward) delta[weaponAward] = 1;
+        if (familyAward) delta[familyAward] = 1;
+        if (playMode === 'firefight' && WEAPON_KEYS.includes(weapon)) ff?.weaponsWithKills.add(weapon);
+        recordAwards(delta);
+      }
       creditDefeat(enemy);
       spawnParticles(enemy);
       // The drop callout names what actually spawned.
@@ -6478,9 +6585,10 @@
         if (lines.every(([x, y]) => sightBlocked(cx, cy, x, y))) { hits.push({ type: enemy.type, blocked: true }); continue; }
         const damage = GRENADE.damage * (1 - (1 - GRENADE.edge) * distance / GRENADE.radius);
         const direction = Math.sign(tx - cx) || 1;
-        const killed = damageEnemy(enemy, damage, 'grenade', direction);
+        const killed = damageEnemy(enemy, damage, 'grenade', direction, g);
         hits.push({ type: enemy.type, damage: +damage.toFixed(2), killed });
       }
+      if (hits.filter(hit => hit.killed).length >= 2) recordAwards({ '49': 1 });
       const reduced = effectsReduced();
       blasts.push({ x: cx, y: cy, at: elapsedTime, life: reduced ? 260 : 420, reduced });
       if (!reduced) {
@@ -6727,6 +6835,7 @@
           vx: (dirX + dirY * angle) * weapon.bulletSpeed,
           vy: (dirY - dirX * angle) * weapon.bulletSpeed,
           width: size, height: size, damage: weapon.damage, weapon: key, origin,
+          airborne: !player.onGround && !player.isClimbing, crouched: player.isDucking,
           muzzleX: muzzle.x, muzzleY: muzzle.y
         });
       }
@@ -7414,6 +7523,7 @@
     }
 
     function updateGame(dt) {
+      trackCampaignDifficulty();
       // A talk holds the world still (see openTalk); only presentation runs.
       if (story?.talk) {
         syncChannelBed(story.caption?.line || null);
@@ -7811,7 +7921,7 @@
         spawnHitSparks(hit.x, hit.y, b.weapon);
         const enemy = hit.target.enemy || hit.target;
         if (enemies.indexOf(enemy) < 0) return;
-        damageEnemy(enemy, b.damage, b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1));
+        damageEnemy(enemy, b.damage, b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1), b);
       });
       updateGrenades(dt);
       advanceProjectiles(enemyBullets, [player], (b, hit) => {
@@ -7881,15 +7991,18 @@
           if (p.type === 'gold') {
             player.gold += p.value;
             addGain('gold', p.value);
+            recordAwards({ '43': p.value });
           } else if (p.type === 'ammo') {
             const key = p.ammoType;
             player.reserveAmmo[key] += p.value;
             addGain('ammo', p.value, key);
+            recordAwards({ '41': Number(p.value > 0) });
           } else if (p.type === 'health') {
             // Health packs restore a small amount of HP but cannot exceed the maximum
             const before = player.health;
             player.health = Math.min(player.health + (p.value || 5), 100);
             addGain('health', Math.round(player.health - before));
+            if (player.health > before) recordAwards({ '42': 1, '46': Number(Boolean(p.resupply)) });
           }
           playFoley(p.type === 'gold' ? 'pickupGold' : p.type === 'health' ? 'pickupHealth' : 'pickupAmmo');
           screenShakeTimer = Math.max(screenShakeTimer, 30);
@@ -10580,6 +10693,8 @@
     function selectProfile(slot) {
       if (!slot || !profiles.slots.includes(slot)) return;
       preparing = null;
+      if (awardTimer !== null) flushAwards();
+      awardQueue = new Map();
       resetRunState();
       playMode = 'campaign';
       ff = null;
@@ -10592,6 +10707,12 @@
       activeProfile = slot;
       campaign = loadCampaign();
       firefightBests = loadFirefightBests();
+      const imported = !slot.awards || slot.awards.version !== 1;
+      slot.awards = awards.restore(slot.awards);
+      if (imported) {
+        awards.importHistory(slot.awards, campaign, firefightBests);
+        profiles.flush();
+      }
       stageIndex = 0;
       generateEnvironment();
       snapCamera();
