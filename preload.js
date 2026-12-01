@@ -109,6 +109,7 @@
   // Bring a group to the front of the queue; resolves once every file in it has settled.
   function ensure(g) {
     if (!byGroup[g]) return Promise.resolve(null);
+    goNow?.();
     const queued = queue.filter(f => f.g === g);
     if (queued.length) queue = [...queued, ...queue.filter(f => f.g !== g)];
     pump();
@@ -116,12 +117,9 @@
     return new Promise(r => (waiters[g] ||= []).push(r));
   }
 
+  // Started early by a stage asked for before the service worker took control.
+  let goNow = null;
   async function start() {
-    // On a first visit, wait (briefly) for the service worker to take
-    // control, so what downloads now is what plays offline later.
-    if ('serviceWorker' in navigator && !navigator.serviceWorker.controller) {
-      await new Promise(r => { const t = setTimeout(r, 5000); navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(t); r(); }, { once: true }); });
-    }
     let list = null;
     for (let attempt = 0; attempt < 3 && !list; attempt++) {
       try {
@@ -130,6 +128,18 @@
         const res = await fetch(url);
         if (res.ok) list = await res.json();
       } catch { await new Promise(r => setTimeout(r, 800 * (attempt + 1))); }
+    }
+    // On a first visit, wait (briefly) for the service worker to take
+    // control, so what downloads now is what plays offline later; a stage
+    // asked for meanwhile doesn't wait (the worker's fill catches up later).
+    if (list && 'serviceWorker' in navigator && !navigator.serviceWorker.controller && !Object.keys(waiters).length
+      && await navigator.serviceWorker.getRegistration().catch(() => null)) {
+      await new Promise(r => {
+        const done = () => { clearTimeout(t); goNow = null; r(); };
+        const t = setTimeout(done, 5000);
+        goNow = done;
+        navigator.serviceWorker.addEventListener('controllerchange', done, { once: true });
+      });
     }
     if (!list) { failedList = true; listed = true; emit(true); resolveWaiters(); return; }
     for (const f of list.files) {

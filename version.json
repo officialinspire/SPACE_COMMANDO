@@ -1,5 +1,5 @@
 {
-  "build": "2026.12.01.2",
+  "build": "2026.12.01.3",
   "files": {
     "styles.css": "6ddfec08dc07",
     "combat-audio.js": "9a208003b9ff",
@@ -13,8 +13,8 @@
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",
     "assets/ui/weapon-icons/manifest.json": "285ada60518f",
     "assets/sprites/squad-leader/manifest.json": "be76a68032db",
-    "preload.js": "8ae0dd0a90bb",
-    "runtime-assets.json": "d8bc4ea5de3f",
+    "preload.js": "c89656516185",
+    "runtime-assets.json": "48e3275a079d",
     "manifest.webmanifest": "99a86c750f64"
   }
 }

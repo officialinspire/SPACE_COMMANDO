@@ -2124,8 +2124,12 @@ const GROUPS = {
     const NEWER = BUILD.split('.').map((n, i, a) => i === a.length - 1 ? Number(n) + 1 : n).join('.');
     // A splash page with version.json answered by `marker` (an object, a status number, 'abort', or 'hang').
     const open = async ({ base = BASE, query = '', marker = null, device, viewport, delay = 0, doc = null } = {}) => {
-      const context = await browser.newContext(device ? { ...devices[device], ...(viewport ? { viewport } : {}) } : { viewport: viewport || { width: 1280, height: 720 } });
+      // (As page(): no service worker, and the preload queue gets the shell only; `pwaupdate` covers the worker's updates.)
+      const context = await browser.newContext({ serviceWorkers: 'block', ...(device ? { ...devices[device], ...(viewport ? { viewport } : {}) } : { viewport: viewport || { width: 1280, height: 720 } }) });
       const p = await context.newPage();
+      await p.route(globPath('**/runtime-assets.json'), async route => {
+        const resp = await route.fetch(); const m = await resp.json(); route.fulfill({ response: resp, body: JSON.stringify({ ...m, files: m.files.filter(f => f.g === 'shell') }) });
+      });
       const errors = [], navs = [], markers = [], requests = [], loads = [];
       p.on('load', () => loads.push(p.url()));
       p.on('pageerror', e => errors.push(String(e)));
@@ -2789,7 +2793,7 @@ const GROUPS = {
       const intro = await g.page.evaluate(() => ({ boot: document.body.dataset.boot }));
       await g.page.waitForFunction(() => document.body.dataset.assets, null, { timeout: 15000 });
       const after = await g.page.evaluate(() => ({ state: document.getElementById('boot-status').dataset.state, changes: window.__statusChanges.slice(), spinner: getComputedStyle(document.querySelector('.boot-status .spinner')).display }));
-      check('loading status: a spinner and "Loading game data…" while the atlases load; Tap to start works meanwhile; then Ready, announced once', loading.state === 'loading' && loading.role === 'status' && loading.spinner !== 'none' && intro.boot === 'intro' && after.state === 'ready' && after.changes.join('|') === 'Ready' && after.spinner === 'none', JSON.stringify({ loading, intro, after }));
+      check('loading status: a spinner and "Loading game data…" while the atlases load; Tap to start works meanwhile; then Ready, announced once', loading.state === 'loading' && loading.role === 'status' && loading.spinner !== 'none' && intro.boot === 'intro' && ['ready', 'complete'].includes(after.state) && after.changes.join('|') === 'Ready' && after.spinner === 'none', JSON.stringify({ loading, intro, after }));
       await g.close();
     }
     {
