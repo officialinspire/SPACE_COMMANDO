@@ -20,7 +20,7 @@
   const BUILD = document.querySelector('meta[name="commando-build"]')?.content || '';
   const LIMIT = 3;
   const RETRY_MS = [800, 2400];
-  const ORDER = ['boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'films'];
+  const ORDER = ['boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'neo-hong-kong', 'films'];
   const saveData = Boolean(navigator.connection?.saveData);
   const files = [];
   const byGroup = Object.fromEntries(ORDER.map(g => [g, []]));

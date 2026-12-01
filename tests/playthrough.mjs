@@ -61,7 +61,7 @@ const ffSeed = arg('seed', '');
 // --type=survival|ctf|infiltrate: the FIREFIGHT game type, started from the title's FIREFIGHT setup screen
 // (without it, Survival Waves from the Star Map's button, as before). --retries=N: after each result,
 // Retry same map N more times (same type and seed), each a run of its own.
-const mapName = { 'arctic-base': 'Arctic Base' }[stage];
+const mapName = { 'arctic-base': 'Arctic Base', 'neo-hong-kong': 'Neo Hong Kong' }[stage];
 const ffType = arg('type', mapName ? 'survival' : '');
 const retries = Number(arg('retries', 0));
 const difficulty = arg('difficulty', 'normal');

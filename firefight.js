@@ -135,6 +135,43 @@
           props: [['dish', 430, L1, 92], ['rack', 276, L0, 48], ['floodlight', 575, L0, 72]], fx: [['beacon', 584, 446]] }
       ]
     },
+    'neo-hong-kong': {
+      name: 'Neo Hong Kong', stage: 'cyber', cue: 'districtRelay', enemies: ['cybercity-thug', 'cybercity-police'],
+      start: [605, 0], recovery: [[658, L0], [610, L1]],
+      bases: [140, 3040], targets: [[155, L0], [1970, L1], [2670, L1]], extract: [2930, L1],
+      art: { backdrop: '#111d29', floor: 'deck', decks: { slab: 'catwalk', catwalk: 'catwalk' },
+        cover: { crate: 'crate', barricade: 'shield', shield: 'shield' } },
+      layers: ['far-towers', 'mid-blocks-and-transit', 'near-awning-framing'],
+      effects: ['rain', 'steam', 'glint', 'jade', 'sparks'],
+      frames: {
+        "left": [2, 2, 140, 73], "deck": [146, 2, 140, 43], "right": [290, 2, 140, 77], "wall": [434, 2, 140, 114], "tenant": [578, 2, 132, 132], "storefront": [722, 2, 140, 120],
+        "shutter": [866, 2, 140, 116], "shutterleaf": [1010, 2, 140, 117], "stairs": [2, 138, 140, 118], "catwalk": [146, 138, 140, 101], "ladder": [290, 138, 52, 132], "landing": [434, 138, 140, 118],
+        "bridge": [578, 138, 140, 55], "grate": [722, 138, 140, 29], "shield": [866, 138, 98, 132], "crate": [1010, 138, 140, 115], "closed-kiosk": [2, 274, 130, 132], "ac": [146, 274, 119, 132],
+        "awning": [290, 274, 140, 78], "meters": [434, 274, 110, 132], "gutter": [578, 274, 118, 132], "dish": [722, 274, 101, 132], "tank": [866, 274, 125, 132], "junction": [1010, 274, 106, 132],
+        "neon": [2, 410, 130, 132], "cart": [146, 410, 140, 93], "puddle": [290, 410, 140, 44], "vent": [434, 410, 104, 132], "sparks": [578, 410, 97, 106], "light": [722, 410, 108, 132],
+        "resupply": [866, 410, 140, 125], "flag-neutral": [1010, 410, 101, 132], "flag-friendly": [2, 546, 101, 132], "flag-hostile": [146, 546, 101, 132], "terminal": [290, 546, 118, 132], "terminal-off": [434, 546, 117, 132]
+      },
+      rooms: [
+        { id: 'street-market', label: 'Street market', bed: 'rain', parallax: true,
+          decks: [['slab', 95, L1, 305], ['catwalk', 457, L1, 343]], ladders: [[258, L1, L0], [713, L1, L0]],
+          cover: [['crate', 346, 43, 23]], lanes: [[70, L0], [114, L1]],
+          props: [['awning', 280, 443, 36], ['closed-kiosk', 455, L0, 58], ['cart', 510, L1, 28], ['neon', 663, 470, 24]], fx: [['rain', 335, 220], ['glint', 473, 523]] },
+        { id: 'service-alley', label: 'Service alley', bed: 'ventilation',
+          decks: [['catwalk', 0, L1, 800], ['slab', 292, 304, 425]],
+          ladders: [[205, L1, L0], [533, L1, L0], [365, 304, L1], [646, 304, L1]],
+          cover: [['crate', 300, 41, 26], ['shield', 604, 37, 34]], lanes: [[414, L0], [730, L1], [466, 304]],
+          props: [['shutter', 135, L0, 99], ['meters', 295, 468, 45], ['ac', 445, 343, 35], ['gutter', 785, L0, 93]], fx: [['steam', 408, 491], ['glint', 609, 525]] },
+        { id: 'bridge-and-transit-underpass', label: 'Bridge and transit underpass', bed: 'transit', deckArt: 'bridge',
+          decks: [['slab', 0, L1, 800], ['catwalk', 108, 300, 425]],
+          ladders: [[130, L1, L0], [674, L1, L0], [170, 300, L1], [466, 300, L1]],
+          cover: [['barricade', 295, 58, 26], ['shield', 527, 41, 37]], lanes: [[245, L0], [465, L1], [380, 300]],
+          props: [['junction', 250, 464, 30], ['neon', 395, 459, 29], ['ac', 693, 330, 34]], fx: [['rain', 310, 240], ['jade', 580, 393], ['sparks', 555, 315]] },
+        { id: 'rooftop-relay-and-extraction', label: 'Rooftop relay and extraction', bed: 'rain', parallax: true,
+          decks: [['slab', 0, L1, 762]], ladders: [[135, L1, L0], [674, L1, L0]],
+          cover: [['barricade', 417, 60, 24]], lanes: [[236, L0], [382, L1], [735, L0]],
+          props: [['tank', 206, L1, 87], ['dish', 452, L1, 48], ['junction', 545, L0, 48]], fx: [['rain', 615, 225], ['steam', 214, 478]] }
+      ]
+    }
   };
   const mapPath = (id, name) => `assets/environments/${id}/runtime/${name}.webp`;
   function mapAssets(id) {
@@ -151,6 +188,14 @@
     { label: 'Generator assault', mix: { robot: 4, alien: 3, zombie: 3 }, every: 1350 },
     { label: 'Whiteout', mix: { robot: 4, alien: 4, zombie: 5 }, every: 1250, final: true }
   ];
+  WAVES['neo-hong-kong'] = [
+    { label: 'Market rush', mix: { 'cybercity-thug': 5 }, every: 1700, approach: 'ground' },
+    { label: 'Transit patrol', mix: { 'cybercity-police': 4, 'cybercity-thug': 3 }, every: 1600, approach: 'upper' },
+    { label: 'Alley crossfire', mix: { 'cybercity-thug': 5, 'cybercity-police': 3 }, every: 1500 },
+    { label: 'Bridge lockdown', mix: { 'cybercity-police': 6, 'cybercity-thug': 4 }, every: 1400 },
+    { label: 'Rooftop siege', mix: { 'cybercity-thug': 6, 'cybercity-police': 7 }, every: 1250, final: true }
+  ];
+
   function customArena(id, seed, safe) {
     const map = CUSTOM_MAPS[id], width = map.rooms.length * 800;
     const rng = mulberry32(seed ^ hash(`ff:${id}:${arenaVersion(id)}`));

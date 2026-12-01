@@ -57,6 +57,8 @@ node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1
 node tests/playthrough.mjs --stage=cyber --short --sound=off
 
 node tests/playthrough.mjs --stage=arctic-base --mode=firefight --type=survival --seed=9 --rng=9
+
+node tests/playthrough.mjs --stage=neo-hong-kong --mode=firefight --type=infiltrate --seed=9 --rng=9 --phone
 ```
 
 - `node-checks.mjs` takes about 40 s. Add `--seeds 50` for more random seeds; each stage build costs about 0.8 s. Set `VERBOSE=1` to print every pass.

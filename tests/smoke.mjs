@@ -694,6 +694,8 @@ const GROUPS = {
     const cases = [
       { id: 'arctic-base', room: 'cargo-intake', music: 'play', bed: 'ventilation',
         device: 'Pixel 5', viewport: { width: 844, height: 390 } },
+      { id: 'neo-hong-kong', room: 'street-market', music: 'cyber', bed: 'rain',
+        device: 'Pixel 5', viewport: { width: 390, height: 844 } },
       { id: 'arctic-base', room: 'cargo-intake', music: 'play', bed: 'ventilation', missing: true }
     ];
     for (const { id, room, music, bed, device, viewport, missing } of cases) {
