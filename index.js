@@ -124,7 +124,7 @@
     shield: [2, 233, 112, 48], barricade: [118, 233, 112, 42]
   };
   const TERRAIN_COLOR = { crate: '#544939', platform: '#2c3b51', shield: '#325b6b', barricade: '#514d43' };
-  const AMMO_COLOR = { pistol: '#eccc87', rifle: '#c3cfe4', shotgun: '#e7a07d', laser: '#8ddfff' };
+  const AMMO_COLOR = { warden: '#ecae7c', lancer: '#eab668', thorn: '#ed9bc6', eclipse: '#ad9dfb', pistol: '#eccc87', rifle: '#c3cfe4', shotgun: '#e7a07d', laser: '#8ddfff' };
   // The first stage's art follows the sprite atlases (which the title waits
   // for), so the two don't compete for a slow connection.
   const station = {};
@@ -203,7 +203,10 @@
   // a fresh campaign; without storage, progress lasts for the session only.
   const SAVE_KEY = 'space-commando.campaign';
   const SAVE_VERSION = 1;
-  const WEAPON_KEYS = ['pistol', 'rifle', 'shotgun', 'laser'];
+  const STANDARD_WEAPONS = ['pistol', 'rifle', 'shotgun', 'laser'];
+  const RARE_WEAPONS = ['warden', 'lancer', 'thorn', 'eclipse'];
+  const WEAPON_KEYS = [...STANDARD_WEAPONS, ...RARE_WEAPONS];
+  const emptyAmmo = () => Object.fromEntries(WEAPON_KEYS.map(key => [key, 0]));
   let storageNotice = '';
   const saveStorage = (() => {
     try {
@@ -654,9 +657,24 @@
     // held until the magazine is depleted.  A reload time of four
     // seconds slows the pace relative to the other guns.  The high
     // damage per shot reflects the weapon's futuristic lethality.
-    laser:   { name:'Laser',   cost:145, damage:11, magazine:30, reloadTime:4000, bulletSpeed:13, fireRate:60, auto:true,  ammoDrop:1 }
+    laser:   { name:'Laser',   cost:145, damage:11, magazine:30, reloadTime:4000, bulletSpeed:13, fireRate:60, auto:true,  ammoDrop:1 },
+    warden: { name: 'Warden Breacher', cost: 185, damage: 9, magazine: 4, reloadTime: 1950, bulletSpeed: 7, fireRate: 720,
+      pellets: 6, spread: 0.19, range: 190, sound: 'shotgun', ammoDrop: 2, gate: 1, ammo: 'Breach shells', pack: 3, price: 8,
+      trait: 'Human · close-range scatter' },
+    lancer: { name: 'Lancer Coilgun', cost: 225, damage: 16, magazine: 7, reloadTime: 1500, bulletSpeed: 18, fireRate: 420,
+      armorFloor: 0.82, range: 520, sound: 'rifle', ammoDrop: 2, gate: 1, ammo: 'Coil slugs', pack: 4, price: 12,
+      trait: 'Human · defeats armor' },
+    thorn: { name: 'Thorn Needler', cost: 265, damage: 3, magazine: 20, reloadTime: 1300, bulletSpeed: 10, fireRate: 150,
+      auto: true, pellets: 3, spread: 0.10, range: 300, sound: 'pistol', ammoDrop: 5, gate: 2, ammo: 'Needle shards', pack: 8, price: 12,
+      trait: 'Dark Elf · rapid three-needle bursts' },
+    eclipse: { name: 'Eclipse Lance', cost: 340, damage: 24, magazine: 5, reloadTime: 2600, bulletSpeed: 20, fireRate: 550,
+      pierce: 1, range: 560, sound: 'laser', ammoDrop: 2, gate: 3, ammo: 'Eclipse cells', pack: 3, price: 15,
+      trait: 'Dark Elf · pierces one extra hostile' }
   };
 
+  const RARE_ART = 'assets/sprites/rare-weapons/';
+  const rareArt = {};
+  const rareArtReady = loadItemArt(RARE_ART, RARE_WEAPONS, rareArt);
   let weaponAtlas;
   const weaponIconsReady = loadWeaponIcons();
 
@@ -676,6 +694,10 @@
   }
 
   function drawWeaponIcon(context, id, variant, x, y, width, height) {
+    if (RARE_WEAPONS.includes(id)) {
+      const frame = variant === 'ammo' ? 2 : variant === 'ammoEmpty' ? 4 : 0;
+      return drawItemSprite(context, rareArt[id], frame, x, y, width, height);
+    }
     if (!weaponAtlas || !Object.hasOwn(WEAPONS, id)) return false;
     const { image, weapons } = weaponAtlas;
     const frame = weapons?.[id]?.[variant];
@@ -735,7 +757,11 @@
     pistol:  { recoil: 1.4, duration: 85,  trail: 9,  kick: 1.5, kickMs: 85,  pulse: 12 },
     rifle:   { recoil: 1.8, duration: 70,  trail: 13, kick: 1.2, kickMs: 65,  pulse: 8 },
     shotgun: { recoil: 3.2, duration: 125, trail: 6,  kick: 3.5, kickMs: 130, pulse: 28 },
-    laser:   { recoil: 0.65, duration: 48, trail: 24, kick: 0.6, kickMs: 50,  pulse: 6 }
+    laser:   { recoil: 0.65, duration: 48, trail: 24, kick: 0.6, kickMs: 50,  pulse: 6 },
+    warden:  { recoil: 4, duration: 150, trail: 7, kick: 4, kickMs: 135, pulse: 30 },
+    lancer:  { recoil: 2.5, duration: 115, trail: 23, kick: 2, kickMs: 95, pulse: 15 },
+    thorn:   { recoil: 1, duration: 80, trail: 14, kick: 0.8, kickMs: 65, pulse: 9 },
+    eclipse: { recoil: 2, duration: 145, trail: 36, kick: 2.4, kickMs: 130, pulse: 20 }
   };
   // Combined kick and shake never move the world more than this (canvas px);
   // the background is drawn with matching overscan so edges stay covered.
@@ -793,18 +819,18 @@
   const SUPPORT_IDS = ['turret', 'drone'];
   const EQUIPMENT_ART = 'assets/sprites/equipment/';
   const EQUIPMENT_KEYS = { ballistic: 'H', energy: 'H', turret: 'T', drone: 'V' };
-  let equipmentArt = {};
-  const equipmentArtReady = loadEquipmentArt();
+  const equipmentArt = {};
+  const equipmentArtReady = loadItemArt(EQUIPMENT_ART, Object.keys(EQUIPMENT), equipmentArt);
 
-  async function loadEquipmentArt() {
+  async function loadItemArt(directory, ids, output) {
     try {
-      const url = versioned(EQUIPMENT_ART + 'manifest.json');
+      const url = versioned(directory + 'manifest.json');
       const response = await fetch(url);
       if (!response.ok) return;
       const entries = await response.json();
-      await Promise.allSettled(Object.keys(EQUIPMENT).map(async id => {
+      await Promise.allSettled(ids.map(async id => {
         const entry = entries[id];
-        if (!entry || entry.file !== id + '.webp' || entry.frames?.length !== 4) return;
+        if (!entry || entry.file !== id + '.webp' || !Array.isArray(entry.frames) || entry.frames.length < 4) return;
         const asset = loadSpriteImage(new URL(entry.file, url));
         await asset.ready;
         const image = asset.image;
@@ -812,7 +838,7 @@
         if (frames.every(f => f?.length === 4 && f.every(Number.isInteger) &&
             f[0] >= 0 && f[1] >= 0 && f[2] > 0 && f[3] > 0 &&
             f[0] + f[2] <= image.naturalWidth && f[1] + f[3] <= image.naturalHeight)) {
-          equipmentArt[id] = { image, frames };
+          output[id] = { image, frames };
         }
       }));
     } catch {
@@ -821,8 +847,11 @@
   }
 
   function drawEquipmentSprite(context, id, frame, x, y, w, h, facing = 1) {
-    const art = equipmentArt[id];
-    if (!art) return false;
+    return drawItemSprite(context, equipmentArt[id], frame, x, y, w, h, facing);
+  }
+
+  function drawItemSprite(context, art, frame, x, y, w, h, facing = 1) {
+    if (!art?.frames[frame]) return false;
     const [sx, sy, sw, sh] = art.frames[frame];
     const scale = Math.min(w / sw, h / sh);
     const dw = sw * scale, dh = sh * scale;
@@ -840,6 +869,7 @@
     { type: 'weapon', key: 'rifle' },
     { type: 'weapon', key: 'shotgun' },
     { type: 'weapon', key: 'laser' },
+    ...RARE_WEAPONS.map(key => ({ type: 'weapon', key })),
     // Ammo – each entry defines a human‑readable name, cost per purchase
     // and the quantity of rounds provided.  These values reflect
     // balanced pricing: pistol bullets and shotgun shells are cheap,
@@ -849,6 +879,7 @@
     { type: 'ammo', ammoType: 'rifle', name: 'Rifle ammo', cost: 7, qty: 10 },
     { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 4, qty: 5 },
     { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 7, qty: 1 },
+    ...RARE_WEAPONS.map(key => ({ type: 'ammo', ammoType: key, name: WEAPONS[key].ammo, cost: WEAPONS[key].price, qty: WEAPONS[key].pack })),
     // One grenade per purchase, up to the carry cap.
     { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 },
     ...Object.entries(EQUIPMENT).map(([key, item]) => ({ type: 'equipment', key, ...item }))
@@ -1045,6 +1076,7 @@
 
   function playShot(key) {
     if (!SETTINGS.sfx) return;
+    key = WEAPONS[key]?.sound || key;
     const level = key === 'shotgun' ? 0.60 : key === 'laser' ? 0.34 : 0.46;
     if (window.combatAudio?.play(key + 'Fire', 'fire', level)) return;
     const voices = shotVoices[key];
@@ -1331,7 +1363,9 @@
         const cue = scene && STORY.SCENES[scene.id].music;
         return cue ? { name: cue, key: `scene:${musicEntry.scene}` } : stageTrack;
       }
-      if (gameState === 'play' || gameState === 'menu' || gameState === 'shop' || (gameState === 'record' && recordReturn === 'menu')) return stageTrack;
+      const inRunGear = loadoutFrom === 'menu' && (gameState === 'loadout' || (gameState === 'shop' && shopFrom === 'loadout'));
+      if (gameState === 'play' || gameState === 'menu' || (gameState === 'shop' && shopFrom === 'play') ||
+          inRunGear || (gameState === 'record' && recordReturn === 'menu')) return stageTrack;
       if (gameState === 'settings') return prevSettingsState === 'menu' ? stageTrack : { name: 'menu', key: 'menu' };
       if (gameState === 'credits') return { name: 'credits', key: `credits:${musicEntry.credits}` };
       if (gameState === 'gameover') {
@@ -1662,13 +1696,15 @@
             if (alreadyOwned) {
               player.weapon = key;
               shopNotice = `${w.name} equipped`;
+            } else if (w.gate && campaign.cleared.length < w.gate) {
+              shopNotice = requisitionLock(key);
             } else if (player.gold >= w.cost) {
               player.gold -= w.cost;
               player.ownedWeapons[key] = true;
               player.weapon = key;
               // refill clip and grant two extra magazines of reserve
               player.ammoInClip[key] = w.magazine;
-              player.reserveAmmo[key] += w.magazine * 2;
+              player.reserveAmmo[key] += w.magazine * (w.gate ? 1 : 2);
               shopNotice = `${w.name} purchased and equipped`;
             } else {
               shopNotice = `Requires ${w.cost} gold`;
@@ -1692,8 +1728,9 @@
           } else if (item.type === 'equipment') {
             purchaseEquipment(item);
           } else if (item.type === 'ammo') {
-            // purchase ammunition
-            if (player.gold >= item.cost) {
+            if (RARE_WEAPONS.includes(item.ammoType) && !player.ownedWeapons[item.ammoType]) {
+              shopNotice = `Requires ${WEAPONS[item.ammoType].name}`;
+            } else if (player.gold >= item.cost) {
               player.gold -= item.cost;
               player.reserveAmmo[item.ammoType] += item.qty;
               shopNotice = `Added ${item.qty} to reserve`;
@@ -1701,13 +1738,13 @@
               shopNotice = `Requires ${item.cost} gold`;
             }
           }
+          persistInventory(shopFrom === 'loadout' && loadoutFrom === 'start');
           if (player.gold < beforePurchase) recordAwards({ '44': 1 });
           // A purchase or equip confirms; a refused one (short of gold, pouch full) is denied.
-          uiCue(/^Requires|full/.test(shopNotice) ? 'denied' : 'confirm');
+          uiCue(/^Requires|^Clear|full/.test(shopNotice) ? 'denied' : 'confirm');
         } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
-          // Close shop and resume play
           uiCue('back');
-          gameState = 'play';
+          gameState = shopFrom;
         }
       } else if (gameState === 'play' && talkOpen()) {
         // An open talk: Next (Enter, Space, E, Right) or Skip (Escape); nothing else.
@@ -1717,6 +1754,7 @@
         if (e.key === 'p' || e.key === 'P') {
           // Open purchase menu
           uiCue('tick');
+          shopFrom = 'play';
           gameState = 'shop';
           shopNotice = '';
           // Highlight the current weapon if present in the shop items.
@@ -1729,7 +1767,7 @@
           mainMenuSelection = 0;
         }
       } else if (gameState === 'menu') {
-        const optionsCount = activeProfile ? 5 : 4;
+        const optionsCount = activeProfile ? 6 : 4;
         if (e.key === 'ArrowUp') {
           mainMenuSelection = (mainMenuSelection + optionsCount - 1) % optionsCount;
         } else if (e.key === 'ArrowDown') {
@@ -1750,6 +1788,8 @@
             gameState = 'settings';
           } else if (mainMenuSelection === 4 && activeProfile) {
             openServiceRecord('menu');
+          } else if (mainMenuSelection === 5 && activeProfile) {
+            openLoadout('menu');
           }
           uiCue(mainMenuSelection === 0 ? 'back' : 'confirm');
         } else if (e.key === 'Escape') {
@@ -1757,6 +1797,9 @@
           uiCue('back');
           gameState = 'play';
         }
+      } else if (gameState === 'loadout') {
+        if (e.key === 'Escape') gameState = loadoutFrom;
+        else if (e.key.toLowerCase() === 'p') openLoadoutShop();
       } else if (gameState === 'settings') {
         const at = SETTINGS_ORDER.indexOf(settingsSelection);
         if (e.key === 'ArrowUp') {
@@ -1830,6 +1873,8 @@
             openCredits('start');
           } else if (startMenuSelection === START_OPTIONS.indexOf('Service Record')) {
             openServiceRecord('start');
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Loadout')) {
+            openLoadout('start');
           } else if (startMenuSelection === START_OPTIONS.indexOf('Change Profile')) {
             gameState = 'profiles';
           }
@@ -1907,7 +1952,7 @@
         resetGameplayInput();
         // Story cues (the self-destruct alarm, door seals) stop with play
         // rather than sounding over the pause menu or the shop.
-        if (previousState === 'play') stopStorySfx();
+        if (previousState === 'play') { persistInventory(); stopStorySfx(); }
       }
       syncMenu(e.key.startsWith('Arrow'));
     }
@@ -1942,6 +1987,7 @@
     // never run while the player can't see or control the game.
     function autoPause() {
       resetGameplayInput();
+      if (gameState === 'play') persistInventory();
       if (gameState === 'play' && document.body.dataset.boot === 'ready') {
         gameState = 'menu';
         mainMenuSelection = 0;
@@ -1949,6 +1995,7 @@
         syncMenu();
       }
     }
+    window.addEventListener('pagehide', () => persistInventory());
     window.addEventListener('blur', () => { windowFocused = false; autoPause(); });
     window.addEventListener('focus', () => { windowFocused = true; });
     document.addEventListener('visibilitychange', () => { if (document.hidden) autoPause(); else resetGameplayInput(); });
@@ -2480,6 +2527,43 @@
         reserve: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 }, grenades: GRENADE_START };
     }
 
+    let shopFrom = 'play';
+    let loadoutFrom = 'start';
+    let inventorySignature = '';
+    let inventorySaveAt = 0;
+
+    // Only inventory is shared. World state and health still come from the
+    // mission checkpoint (or the arena's entry health).
+    function inventoryOf(loadout) {
+      const clean = sanitizeLoadout(loadout);
+      if (!clean) return null;
+      delete clean.health;
+      return clean;
+    }
+
+    function storedInventory() {
+      return inventoryOf(activeProfile?.loadout || campaign.entry?.checkpoint?.loadout || campaign.entry?.loadout);
+    }
+
+    function sharedKit(fallback, health = fallback.health) {
+      return { ...fallback, ...storedInventory(), health };
+    }
+
+    function persistInventory(fromTitle = false) {
+      if (!activeProfile || (!fromTitle && (!sessionEntry || playMode === 'quickplay'))) return;
+      const inventory = inventoryOf(captureLoadout());
+      const signature = JSON.stringify(inventory);
+      if (signature === inventorySignature) return;
+      inventorySignature = signature;
+      activeProfile.loadout = inventory;
+      profiles.flush();
+    }
+
+    function requisitionLock(key) {
+      const gate = WEAPONS[key]?.gate;
+      return gate && campaign.cleared.length < gate ? `Clear ${STAGES[gate - 1].name} to requisition` : '';
+    }
+
     function captureLoadout() {
       return sanitizeLoadout({
         health: Math.max(1, Math.min(100, Math.ceil(player.health))), gold: player.gold, weapon: player.weapon,
@@ -2494,8 +2578,8 @@
       player.gold = l.gold;
       player.weapon = l.weapon;
       player.ownedWeapons = Object.fromEntries(WEAPON_KEYS.map(key => [key, l.owned.includes(key)]));
-      player.ammoInClip = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.clip };
-      player.reserveAmmo = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.reserve };
+      player.ammoInClip = { ...emptyAmmo(), ...l.clip };
+      player.reserveAmmo = { ...emptyAmmo(), ...l.reserve };
       player.grenades = l.grenades;
       player.equipment = l.equipment || {};
       player.shield = l.shield || null;
@@ -2513,6 +2597,8 @@
       applyLoadout(loadout);
       sessionEntry = { stage: id, seed, loadout: captureLoadout(), elapsed, checkpoint: mode === 'campaign' ? checkpoint || null : null };
       if (sessionEntry.checkpoint) applyLoadout(checkpoint.loadout);
+      inventorySignature = JSON.stringify(inventoryOf(captureLoadout()));
+      inventorySaveAt = 0;
       elapsedTime = sessionEntry.checkpoint ? checkpoint.elapsed : elapsed;
       if (mode === 'campaign') {
         const record = activeProfile?.awards;
@@ -2603,21 +2689,33 @@
 
     function continueCampaign() {
       const entry = campaign.entry;
-      if (entry) startStage('campaign', entry.stage, entry.seed, entry.loadout, entry.elapsed || 0, entry.checkpoint);
-      else startStage('campaign', 'station', freshSeed('station'), defaultLoadout());
+      if (entry) {
+        const checkpoint = entry.checkpoint && { ...entry.checkpoint, loadout: sharedKit(entry.checkpoint.loadout) };
+        startStage('campaign', entry.stage, entry.seed, sharedKit(entry.loadout), entry.elapsed || 0, checkpoint);
+      } else startStage('campaign', 'station', freshSeed('station'), sharedKit(defaultLoadout()));
     }
 
     // Retry stage starts over from the stage entry: objectives, timer, doors
     // and one-shot triggers all reset, and any checkpoint is dropped.
     function retryStage() {
       const entry = sessionEntry || { stage: 'station', seed: freshSeed('station'), loadout: defaultLoadout(), elapsed: 0 };
-      startStage(playMode, entry.stage, entry.seed, entry.loadout, entry.elapsed, null, Boolean(sessionEntry));
+      startStage(playMode, entry.stage, entry.seed, retryKit(entry.loadout), entry.elapsed, null, Boolean(sessionEntry));
     }
 
     function retryCheckpoint() {
       const entry = sessionEntry;
       if (!entry?.checkpoint) { retryStage(); return; }
-      startStage(playMode, entry.stage, entry.seed, entry.loadout, entry.elapsed, entry.checkpoint, true);
+      const checkpoint = { ...entry.checkpoint, loadout: retryKit(entry.checkpoint.loadout) };
+      startStage(playMode, entry.stage, entry.seed, retryKit(entry.loadout), entry.elapsed, checkpoint, true);
+    }
+
+    function retryKit(fallback) {
+      if (playMode === 'quickplay') return fallback;
+      const kit = sharedKit(fallback);
+      if (!kit.grenades && kit.owned.every(key => !kit.clip[key] && !kit.reserve[key])) {
+        kit.reserve = { ...kit.reserve, pistol: 6 };
+      }
+      return kit;
     }
 
     // FIREFIGHT: a destination is open only once its campaign stage is
@@ -2670,7 +2768,17 @@
     function startFirefight(id, seed = freshSeed(id), type = 'survival') {
       if (!firefightOpen(id)) return;
       ffType = FF.TYPES?.includes(type) ? type : 'survival';
-      startStage('firefight', id, seed >>> 0, FF.KITS[id]);
+      const stock = storedInventory();
+      const fallback = FF.KITS[id];
+      let kit = sharedKit(fallback);
+      if (stock && !kit.grenades && kit.owned.every(key => !kit.clip[key] && !kit.reserve[key])) {
+        kit = { ...kit, reserve: { ...kit.reserve, pistol: 6 } };
+      }
+      startStage('firefight', id, seed >>> 0, kit);
+      if (activeProfile && !stock) {
+        activeProfile.loadout = inventoryOf(captureLoadout());
+        profiles.flush();
+      }
     }
     // Retry Same Map: the same destination, type and seed. New Map: the same type, a new seed.
     function retrySameMap() { startFirefight(ff.stage, ff.seed, ff.type); }
@@ -2776,6 +2884,7 @@
 
     // End screens list their actions; Enter runs the selected one.
     function showEnd(kind) {
+      persistInventory();
       endKind = kind;
       setCrouchLatch(false);
       endSelection = 0;
@@ -2997,6 +3106,7 @@
       const id = STAGES[stageIndex].id;
       trackCampaignDifficulty();
       const next = STAGES[stageIndex + 1];
+      persistInventory();
       const delta = recordCampaignClear(id, next);
       if (!campaign.cleared.includes(id)) campaign.cleared.push(id);
       if (next) {
@@ -4936,7 +5046,7 @@
      */
     // A fresh campaign attempt from the station (unlocks are kept).
     function restart() {
-      startStage('campaign', 'station', freshSeed('station'), defaultLoadout());
+      startStage('campaign', 'station', freshSeed('station'), sharedKit(defaultLoadout()));
     }
 
     // Clear everything a stage attempt touches; startStage applies the loadout.
@@ -4991,9 +5101,9 @@
       player.equipment = {};
       player.shield = null;
       player.weapon = 'pistol';
-      player.ammoInClip = { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 };
-      player.reserveAmmo = { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 };
-      player.ownedWeapons = { pistol: true, rifle: false, shotgun: false, laser: false };
+      player.ammoInClip = { ...emptyAmmo(), pistol: WEAPONS.pistol.magazine };
+      player.reserveAmmo = { ...emptyAmmo(), pistol: WEAPONS.pistol.magazine * 2 };
+      player.ownedWeapons = Object.fromEntries(WEAPON_KEYS.map(key => [key, key === 'pistol']));
       player.reloading = false;
       player.reloadTimer = 0;
       player.reloadWeaponKey = null;
@@ -5727,7 +5837,7 @@
       // A short restock: the kit's reserves, some health, a grenade, and a
       // medkit at the start bay's recovery point.
       const kit = FF.KITS[run.stage];
-      for (const key of WEAPON_KEYS) if (player.ownedWeapons[key]) player.reserveAmmo[key] = Math.max(player.reserveAmmo[key], kit.reserve[key] || 0);
+      for (const key of WEAPON_KEYS) if (player.ownedWeapons[key]) player.reserveAmmo[key] = Math.max(player.reserveAmmo[key], kit.reserve[key] || (RARE_WEAPONS.includes(key) ? WEAPONS[key].magazine : 0));
       player.health = Math.min(100, player.health + 30);
       player.grenades = Math.min(GRENADE_MAX, player.grenades + 1);
       const [rx, ry] = layout.arena.mission.recovery[0];
@@ -5782,7 +5892,7 @@
         '36': Number(run.type === 'ctf' && run.ctf.score.enemy === 0),
         '37': Number(run.type === 'infiltrate' && t <= 90000),
         '38': Number(run.type === 'survival' && player.health >= 75),
-        '45': Number(WEAPON_KEYS.every(key => player.ownedWeapons[key])),
+        '45': Number(STANDARD_WEAPONS.every(key => player.ownedWeapons[key])),
         '50': Number(run.weaponsWithKills.size >= 3)
       } : {};
       recordAwards(delta, true);
@@ -6313,7 +6423,7 @@
     const AMMO_SCALE = { easy: 1, normal: 0.88, hard: 0.95 };
     const HEALTH_CHANCE = { easy: 0.22, normal: 0.16, hard: 0.1 };
     function nextWeapon() {
-      return WEAPON_KEYS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0] || null;
+      return STANDARD_WEAPONS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0] || null;
     }
     const relevantAmmo = key => Boolean(WEAPONS[key]) && (player.ownedWeapons[key] || key === nextWeapon());
     function rollKillDrops(family, mode = dropMode()) {
@@ -6334,6 +6444,10 @@
         ammo = { key, value: Math.max(1, Math.round(WEAPONS[key].ammoDrop * fam.rounds)) };
       }
       const health = Math.random() < Math.min(1, HEALTH_CHANCE[diff] * fam.health * mode.health);
+      const rare = RARE_WEAPONS.includes(player.weapon) && player.ownedWeapons[player.weapon];
+      if (rare && ['robot', 'jungle-dark-elf', 'jungle-dinosaur'].includes(family) && Math.random() < 0.12 * mode.ammo) {
+        ammo = { key: player.weapon, value: WEAPONS[player.weapon].ammoDrop };
+      }
       return { gold, ammo, health, heal: fam.heal };
     }
 
@@ -6442,7 +6556,7 @@
     function spawnMuzzleParticles(x, y, dirX, dirY, kind) {
       if (!SETTINGS.particles) return;
       const count = kind === 'shotgun' ? 10 : (kind === 'laser' ? 7 : 5);
-      const color = kind === 'laser' ? '#8cf6ff' : '#ffdca8';
+      const color = SHOT_COLORS[kind]?.[1] || '#ffdca8';
       for (let i = 0; i < count; i++) {
         const spread = (Math.random() - 0.5) * (kind === 'shotgun' ? 1.1 : 0.55);
         const speed = 1 + Math.random() * (kind === 'shotgun' ? 4 : 2.6);
@@ -6551,7 +6665,7 @@
         const facing = enemy.targetDir || enemy.dir || 1;
         const fromFront = direction === -facing || direction === 0;
         if (!fromFront) return 1;
-        return enemy.queuedShot ? armor.brace : armor.front;
+        return Math.max(WEAPONS[weapon]?.armorFloor || 0, enemy.queuedShot ? armor.brace : armor.front);
       }
       return 1;
     }
@@ -7176,6 +7290,7 @@
       let target = null;
       for (const group of [obstacles, targets]) {
         for (const candidate of group) {
+          if (bullet.struck?.has(candidate.enemy || candidate)) continue;
           const contact = projectileEntry(x, y, dx, dy, bullet, candidate);
           if (contact < time) {
             time = contact;
@@ -7201,14 +7316,21 @@
         }
         if (!hit) hit = projectileHit(b, x, y, b.vx, b.vy, targets);
         if (hit) {
-          projectiles.splice(i, 1);
+          const pierces = b.pierce > 0 && targets.includes(hit.target);
+          if (pierces) {
+            b.pierce--;
+            (b.struck ||= new Set()).add(hit.target.enemy || hit.target);
+            b.x = hit.x - b.width / 2;
+            b.y = hit.y - b.height / 2;
+          } else projectiles.splice(i, 1);
           onHit(b, hit);
           if (gameState !== 'play') return;
           continue;
         }
         b.x += b.vx;
         b.y += b.vy;
-        if (b.x < 0 || b.x > worldWidth || b.y < -50 || b.y > worldHeight + 50) {
+        if (b.x < 0 || b.x > worldWidth || b.y < -50 || b.y > worldHeight + 50 ||
+            (b.range && Math.hypot(b.x - b.muzzleX, b.y - b.muzzleY) > b.range)) {
           projectiles.splice(i, 1);
         }
       }
@@ -7217,6 +7339,9 @@
     function playerMuzzle(up, frame, kick) {
       const center = player.x + player.width / 2;
       const offset = frameMuzzle(frame, player.facing, kick);
+      if (RARE_WEAPONS.includes(player.weapon)) {
+        return { x: center + (up ? 0 : 24 * player.facing), y: player.y + (up ? -12 : player.height * 0.49) };
+      }
       if (offset) {
         return { x: center + offset.x, y: player.y + player.height + offset.y };
       }
@@ -7246,7 +7371,7 @@
           x: muzzle.x - size / 2, y: muzzle.y - size / 2,
           vx: (dirX + dirY * angle) * weapon.bulletSpeed,
           vy: (dirY - dirX * angle) * weapon.bulletSpeed,
-          width: size, height: size, damage: weapon.damage, weapon: key, origin,
+          width: size, height: size, damage: weapon.damage, weapon: key, origin, range: weapon.range, pierce: weapon.pierce,
           airborne: !player.onGround && !player.isClimbing, crouched: player.isDucking,
           muzzleX: muzzle.x, muzzleY: muzzle.y
         });
@@ -7344,7 +7469,7 @@
         player.reloading = true;
         player.reloadTimer = weapon.reloadTime;
         player.reloadWeaponKey = key;
-        if (SETTINGS.sfx) window.combatAudio?.play(key + 'Reload', 'reload', 0.42);
+        if (SETTINGS.sfx) window.combatAudio?.play((WEAPONS[key].sound || key) + 'Reload', 'reload', 0.42);
       }
 
       if (player.isClimbing) {
@@ -7384,7 +7509,7 @@
           const reloadKey = player.reloadWeaponKey;
           const needed = WEAPONS[reloadKey].magazine - player.ammoInClip[reloadKey];
           const used = Math.min(needed, player.reserveAmmo[reloadKey]);
-          if (SETTINGS.sfx) window.combatAudio?.play(reloadKey + 'Ready', 'reload', 0.46);
+          if (SETTINGS.sfx) window.combatAudio?.play((WEAPONS[reloadKey].sound || reloadKey) + 'Ready', 'reload', 0.46);
           player.ammoInClip[reloadKey] += used;
           player.reserveAmmo[reloadKey] -= used;
           player.reloading = false;
@@ -8532,6 +8657,22 @@
       return true;
     }
 
+    function drawCarriedRareWeapon() {
+      const key = player.weapon;
+      if (!rareArt[key] || player.isClimbing || player.health <= 0 || player.hitFlashTimer > 0 || gameState === 'start') return;
+      const shot = playerShot?.key === key && elapsedTime - playerShot.at < SHOT_FEEDBACK[key].duration;
+      const up = shot && playerShot.up;
+      const center = player.x + player.width / 2;
+      const y = player.y + player.height * 0.49;
+      ctx.save();
+      ctx.translate(center, y);
+      if (up) ctx.rotate(-Math.PI / 2);
+      else ctx.scale(player.facing, 1);
+      const recoil = shot ? SHOT_FEEDBACK[key].recoil * (player.recoilTimer / SHOT_FEEDBACK[key].duration) : 0;
+      drawItemSprite(ctx, rareArt[key], shot ? 1 : 0, (up ? 5 : -3) - recoil, -10, 32, 15);
+      ctx.restore();
+    }
+
     function playerSprite() {
       const get = (name, time, loop) => clipFrame('player', name, time, loop);
       const key = player.weapon;
@@ -9650,6 +9791,8 @@
     // Keep high-energy rounds distinct through shape, hue and a pale core.
     const SHOT_COLORS = {
       pistol: ['#ffbd69', '#fff2cd'], rifle: ['#ffc258', '#ffffe2'], shotgun: ['#ff9c52', '#ffe3b6'],
+      warden: ['#ec773b', '#fff2c5'], lancer: ['#eab668', '#fdf4d6'],
+      thorn: ['#ed6cb9', '#ffe9fd'], eclipse: ['#9377ef', '#eaf1ff'],
       laser: ['#4bd9f1', '#d7ffff'], robot: ['#ff684c', '#ffd3a4'], alien: ['#ffc14a', '#fff3b8'],
       police: ['#67abff', '#d1eeff'], elf: ['#b38aff', '#ede2ff']
     };
@@ -9682,6 +9825,7 @@
       ctx.translate(f.x, f.y);
       ctx.rotate(Math.atan2(f.dirY, f.dirX));
       ctx.globalAlpha = alpha;
+      if (!reduced && drawItemSprite(ctx, rareArt[f.kind], 3, -2, -13, 32, 26)) { ctx.restore(); return; }
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.moveTo(-2, 0);
@@ -9972,7 +10116,7 @@
         const x = b.x + b.width / 2;
         const y = b.y + b.height / 2;
         const speed = Math.hypot(b.vx, b.vy) || 1;
-        const laser = b.weapon === 'laser';
+        const laser = b.weapon === 'laser' || b.weapon === 'eclipse';
         const trail = Math.min(SHOT_FEEDBACK[b.weapon].trail * (laser && !reduced ? 1.35 : 1), Math.hypot(x - b.muzzleX, y - b.muzzleY));
         drawShotTrace(x - b.vx / speed * trail, y - b.vy / speed * trail, x, y,
           SHOT_COLORS[b.weapon], laser ? 1.8 : 1, 0.9, reduced);
@@ -10022,6 +10166,7 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
+      if (!scene?.stage) drawCarriedRareWeapon();
       // In play, a line the Commando speaks is marked over the player (a
       // present speaker); remote speakers stay in the comms panel only.
       if (gameState === 'play' && story?.caption && story.caption.line.speaker === 'commando' && !captionBox.hidden) drawSpeakerChevron(ppx + player.width / 2, player.y - 6);
@@ -10246,7 +10391,7 @@
     // and these keep the smallest label at about 9 CSS px on a 667 px
     // landscape phone (11 × 0.83) and above 8.5 on a 568 px one.
     const HUD_TYPE = { tag: 10.5, label: 11, name: 13.5, nameMin: 11, stage: 12, reserve: 14 };
-    const MAG_KIND = { pistol: 'rounds', shotgun: 'shells', rifle: 'ticks', laser: 'cell' };
+    const MAG_KIND = { warden: 'shells', lancer: 'rounds', thorn: 'ticks', eclipse: 'rounds', pistol: 'rounds', shotgun: 'shells', rifle: 'ticks', laser: 'cell' };
     const MAG_PER = { rounds: 1, shells: 1, ticks: 5, cell: 3 };
 
     // The HUD's view of the player: exact values plus what the marks show.
@@ -10772,7 +10917,7 @@
       const complete = STAGES.every(stage => campaign.cleared.includes(stage.id));
       const cont = menuRows[STAGES.length];
       cont.name.textContent = entry ? `Continue · ${stageById(entry.stage).name}` : (complete ? 'Replay campaign' : 'Start campaign');
-      const kit = entry?.checkpoint?.loadout || entry?.loadout;
+      const kit = entry && sharedKit(entry.checkpoint?.loadout || entry.loadout);
       cont.value.textContent = entry ? `${entry.checkpoint ? 'Checkpoint · ' : ''}${WEAPONS[kit.weapon].name} · ${kit.health}% · ${kit.gold} G` : 'From Space Station';
       const quick = menuRows[STAGES.length + 1];
       const locked = status === 'locked';
@@ -11171,7 +11316,121 @@
       parent.append(back);
     }
 
-    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Service Record', 'Change Profile'];
+    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Service Record', 'Change Profile', 'Loadout'];
+
+    function openLoadout(from) {
+      loadoutFrom = from;
+      gameState = 'loadout';
+    }
+
+    function openLoadoutShop() {
+      if (loadoutFrom === 'start') {
+        applyLoadout(sharedKit(defaultLoadout()));
+        inventorySignature = JSON.stringify(inventoryOf(captureLoadout()));
+      }
+      shopFrom = 'loadout';
+      shopNotice = '';
+      menuSelection = SHOP_ITEMS.findIndex(item => item.type === 'weapon' && item.key === player.weapon);
+      gameState = 'shop';
+      syncMenu(true);
+    }
+
+    function buildLoadout(panel) {
+      const live = loadoutFrom === 'menu';
+      const kit = live ? captureLoadout() : sharedKit(defaultLoadout());
+      panel.classList.add('loadout-panel');
+      const summary = element('p', 'loadout-summary', `${activeProfile.name} · ${kit.gold} gold`);
+      panel.append(summary);
+      const list = element('div', 'loadout-list');
+      const footer = element('div', 'loadout-footer');
+      const output = element('output', 'loadout-notice');
+      const shop = element('button', 'system-button', 'Open shop');
+      shop.type = 'button';
+      shop.setAttribute('aria-keyshortcuts', 'P');
+      shop.addEventListener('click', openLoadoutShop);
+      footer.append(shop);
+      addBackButton(footer, 'Back', 'system-button');
+      function equip(key, gear) {
+        if (gear) {
+          kit.shield = key;
+          if (live && player.shield !== key) shieldRaised = false;
+          if (live) player.shield = key;
+        } else {
+          kit.weapon = key;
+          if (live && key !== player.weapon) {
+            player.weapon = key;
+            player.reloading = false;
+            player.reloadWeaponKey = null;
+            player.reloadTimer = 0;
+            player.recoilTimer = 0;
+          }
+        }
+        if (live) persistInventory();
+        else {
+          activeProfile.loadout = inventoryOf(kit);
+          profiles.flush();
+        }
+        output.textContent = storageNotice || `${(gear ? EQUIPMENT : WEAPONS)[key].name} equipped`;
+        for (const button of list.querySelectorAll('button[data-equip]')) {
+          const selected = button.dataset.equip === (button.dataset.shield ? kit.shield : kit.weapon);
+          button.setAttribute('aria-pressed', String(selected));
+          button.textContent = selected ? 'Equipped' : 'Equip';
+        }
+      }
+      function card(name, detail, key, gear, canEquip, artReady, draw) {
+        const row = element('article', 'loadout-card');
+        const info = element('div', 'loadout-info');
+        const image = element('canvas', 'loadout-art');
+        image.width = 148;
+        image.height = 72;
+        image.setAttribute('aria-hidden', 'true');
+        artReady.then(() => { if (row.isConnected) draw(image.getContext('2d')); });
+        info.append(element('h3', '', name), element('p', '', detail));
+        row.append(image, info);
+        if (canEquip) {
+          const selected = key === (gear ? kit.shield : kit.weapon);
+          const button = element('button', 'system-button', selected ? 'Equipped' : 'Equip');
+          button.type = 'button';
+          button.dataset.equip = key;
+          if (gear) button.dataset.shield = 'true';
+          button.setAttribute('aria-label', `Equip ${name}`);
+          button.setAttribute('aria-pressed', String(selected));
+          button.addEventListener('click', () => equip(key, gear));
+          row.append(button);
+        }
+        list.append(row);
+        return row;
+      }
+      const weapons = WEAPON_KEYS.map(key => {
+        const weapon = WEAPONS[key];
+        const owned = kit.owned.includes(key);
+        const ammo = `${kit.clip[key] || 0}/${weapon.magazine} loaded · ${kit.reserve[key] || 0} reserve`;
+        const text = owned ? ammo : requisitionLock(key) || `${weapon.cost} gold · Not owned`;
+        return card(weapon.name, text, key, false, owned, weapon.gate ? rareArtReady : weaponIconsReady, context => {
+          drawWeaponIcon(context, key, 'profile', 0, 0, 116, 72);
+          drawWeaponIcon(context, key, 'ammo', 123, 22, 20, 27);
+        });
+      });
+      const gear = Object.entries(EQUIPMENT).map(([key, item]) => {
+        const shield = SHIELD_IDS.includes(key);
+        const quantity = kit.equipment?.[key] || 0;
+        const active = live && supportUnits.find(unit => unit.id === key && unit.shutdown === null);
+        const detail = shield ? quantity ? `${quantity}/${item.capacity} integrity` : 'Not carried'
+          : [quantity ? '1 kit carried' : 'No kit carried', active ? key === 'turret' ? `deployed · ${active.rounds} rounds` : `deployed · ${active.health} integrity` : ''].filter(Boolean).join(' · ');
+        return card(item.name, detail, key, true, shield && quantity > 0, equipmentArtReady,
+          context => drawEquipmentSprite(context, key, shield ? 0 : 1, 8, 1, 128, 69));
+      });
+      gear.push(card('Grenades', `${kit.grenades}/${GRENADE_MAX} carried`, 'grenade', true, false, Promise.resolve(),
+        context => drawGrenadeGlyph(context, 45, 5, 60, kit.grenades > 0, '#d0d9df')));
+      panel.append(list, output, footer);
+      setupViews(panel, { tabs: [{ label: 'Weapons', items: weapons }, { label: 'Gear', items: gear }], tabsLabel: 'Loadout', tabsBefore: list, pagerBefore: footer });
+      menuView.tabBar.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        showTab(1 - menuView.active, true, true);
+        menuView.tabs[menuView.active].button.focus({ preventScroll: true });
+      });
+    }
 
     function selectProfile(slot) {
       if (!slot || !profiles.slots.includes(slot)) return;
@@ -11190,6 +11449,7 @@
       ffSetup.row = mapRow = mapPick = startMenuSelection = 0;
       activeProfile = slot;
       campaign = loadCampaign();
+      inventorySignature = JSON.stringify(storedInventory());
       firefightBests = loadFirefightBests();
       const imported = !slot.awards || slot.awards.version !== 1;
       slot.awards = awards.restore(slot.awards);
@@ -11227,7 +11487,7 @@
         const form = element('form', 'profile-form');
         dialog.append(form);
         const input = element('input', '');
-        if (remove) form.append(element('p', '', 'This removes the campaign, FIREFIGHT records, and awards in this slot.'));
+        if (remove) form.append(element('p', '', 'This removes the campaign, FIREFIGHT records, loadout, and awards in this slot.'));
         else {
           const label = element('label', '', 'Profile name');
           input.maxLength = 20;
@@ -11486,7 +11746,7 @@
       const endHeading = { dead: 'Game over', quickplay: 'Quickplay clear', cleared: 'Stage clear', complete: 'Mission complete', firefight: ffHeading() }[endKind] || 'Game over';
       const heading = element(mode === 'start' ? 'h1' : 'h2', '', {
         start: 'SPACE COMMANDO', menu: 'Paused', settings: 'Settings', shop: 'Shop', map: 'Star map', ffsetup: 'FIREFIGHT', credits: 'Credits',
-        profiles: 'Select Profile', record: 'Service Record', gameover: endHeading
+        profiles: 'Select Profile', record: 'Service Record', loadout: 'Loadout', gameover: endHeading
       }[mode]);
       heading.id = 'menu-heading';
       panel.setAttribute('aria-labelledby', heading.id);
@@ -11522,6 +11782,11 @@
         heading.setAttribute('aria-label', 'SPACE COMMANDO');
         heading.append(element('span', 'wordmark-top', 'SPACE'), element('span', 'wordmark-main', 'COMMANDO'));
       }
+      if (mode === 'loadout') {
+        panel.append(heading);
+        buildLoadout(panel);
+        return;
+      }
       if (mode === 'shop') {
         const header = element('div', 'shop-heading');
         shopGold = element('span', 'shop-gold');
@@ -11546,7 +11811,7 @@
             shopTabs[column].items.push(row);
             // Ammo shows its quantity as a chip beside the price.
             if (item.qty) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
-            const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
+            const detail = weapon?.trait ? weapon.trait : weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
             row.append(element('small', 'shop-stats', detail));
             if (item.type === 'grenade') {
               // Drawn, so it needs no icon art.
@@ -11560,7 +11825,7 @@
               return;
             }
             const gear = item.type === 'equipment';
-            (gear ? equipmentArtReady : weaponIconsReady).then(() => {
+            (gear ? equipmentArtReady : RARE_WEAPONS.includes(item.key || item.ammoType) ? rareArtReady : weaponIconsReady).then(() => {
               if (!row.isConnected) return;
               const icon = element('canvas', 'shop-icon');
               icon.width = 64;
@@ -11626,7 +11891,7 @@
       const options = element('div', 'menu-options');
       const labels = {
         start: START_OPTIONS,
-        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings', ...(activeProfile ? ['Service Record'] : [])],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings', ...(activeProfile ? ['Service Record', 'Loadout'] : [])],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics',
           'Touch preset', 'Joystick size', 'Distance from Jump', 'Blood effects'],
         gameover: endOptions.map(([label]) => label)
@@ -11683,6 +11948,9 @@
       if (mode === 'start' && !isMobile) {
         panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
+      if (mode === 'menu') {
+        setupViews(panel, { tabs: [{ label: 'Menu', items: menuRows.map(entry => entry.row) }], merge: true, label: 'Menu' });
+      }
     }
 
     // Touch layout rows appear only on phones and tablets. Keyboard bindings
@@ -11733,6 +12001,8 @@
         shopStatus.textContent = shopNotice;
         SHOP_ITEMS.forEach((item, i) => {
           const owned = item.type === 'weapon' && player.ownedWeapons[item.key];
+          const locked = item.type === 'weapon' && !owned ? requisitionLock(item.key)
+            : item.type === 'ammo' && RARE_WEAPONS.includes(item.ammoType) && !player.ownedWeapons[item.ammoType] ? 'Weapon required' : '';
           const cost = item.cost ?? WEAPONS[item.key].cost;
           const gear = item.type === 'equipment';
           const stock = gear ? player.equipment[item.key] || 0 : 0;
@@ -11742,7 +12012,10 @@
           const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : (state === 'full' ? 'Full' : `${cost} G`));
           const { row } = menuRows[i];
           row.dataset.state = state;
-          menuRows[i].value.textContent = value;
+          menuRows[i].value.textContent = locked ? 'Locked' : value;
+          if (item.type === 'weapon' && WEAPONS[item.key].trait) {
+            row.querySelector('.shop-stats').textContent = locked || WEAPONS[item.key].trait;
+          }
           if (item.type === 'ammo') row.querySelector('.shop-stats').textContent = `In reserve ${player.reserveAmmo[item.ammoType]}`;
           if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
           if (gear) {
@@ -11794,6 +12067,10 @@
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
         // Walks and holds play out on their own; every line waits for Next.
         if (scene.stage) { stageAdvance(frameMs); stageCamera(frameMs); }
+      }
+      if (gameState === 'play' && now >= inventorySaveAt) {
+        inventorySaveAt = now + 1500;
+        persistInventory();
       }
       syncAwardToast(now);
       syncStoryHud();

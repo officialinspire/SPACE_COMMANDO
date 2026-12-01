@@ -30,7 +30,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Files whose changes a release must carry (served with ?v=<build>).
 export const BUSTED = ['styles.css', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'profiles.js', 'achievements.js', 'index.js',
   'assets/sprites/manifest.json', 'assets/environments/manifest.json', 'assets/sprites/expansion-enemies/manifest.json', 'assets/ui/weapon-icons/manifest.json',
-  'assets/sprites/squad-leader/manifest.json', 'assets/sprites/equipment/manifest.json', 'preload.js', 'runtime-assets.json', 'manifest.webmanifest'];
+  'assets/sprites/squad-leader/manifest.json', 'assets/sprites/equipment/manifest.json', 'assets/sprites/rare-weapons/manifest.json', 'preload.js', 'runtime-assets.json', 'manifest.webmanifest'];
 const HTML_REFS = ['styles.css', 'preload.js', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'profiles.js', 'achievements.js', 'index.js'];
 
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');

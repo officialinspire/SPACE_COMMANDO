@@ -992,7 +992,9 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   text-shadow: 0 4px 26px #000d, 0 0 1px #0008;
 }
 .title-tagline { margin: 2px 0 clamp(14px, 4cqh, 26px); color: #cfd8e0; font-size: clamp(13px, 3.4cqh, 16px); letter-spacing: .02em; }
-.title-art .menu-options { gap: 2px; }
+.title-art .menu-options { gap: 3px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.title-art .menu-row { min-width: 0; }
+.title-art .menu-row.primary { grid-column: 1 / -1; }
 /* The primary action is a full amber button; the rest read as a quiet list. */
 .title-art .menu-row.primary { min-height: 54px; font-size: 18px; letter-spacing: .02em; margin-bottom: 8px; }
 .title-art .menu-row:not(.primary) { min-height: 44px; background: #0e1114b8; border-color: transparent; }
@@ -1470,3 +1472,31 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .status-award-preview:not(.record-medal) > .record-devices { bottom: -1px; }
 .status-award-preview.record-medal > .record-devices { top: 0; }
 .record-toast > .record-sprite { flex: 0 0 43px; height: 32px; }
+
+.loadout-panel { width: min(100%, 520px); }
+.loadout-summary { margin: 0 0 8px; color: var(--amber); font: 600 14px/1.1 var(--data); }
+.loadout-list { display: grid; gap: 5px; }
+.loadout-card {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 52px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #121b24;
+}
+.loadout-art { width: 74px; height: 36px; }
+.loadout-info h3 { margin: 0; font: 700 17px/1.05 var(--display); color: #eef1f4; }
+.loadout-info p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.loadout-card button { min-height: 44px; padding-inline: 7px; }
+.loadout-card button[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
+.loadout-footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.loadout-footer button { min-height: 44px; }
+.loadout-notice { display: block; font-size: 12px; color: var(--cyan); }
+.loadout-notice:empty { display: none; }
+@media (max-width: 360px) {
+  .loadout-card { grid-template-columns: 50px minmax(0, 1fr) auto; }
+  .loadout-art { width: 50px; height: auto; }
+}

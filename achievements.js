@@ -46,7 +46,7 @@
     ["42", "Medical Detail", "Fieldcraft", "ribbon", "Collect pickups that restore health", [5, 25, 75]],
     ["43", "Quartermaster", "Fieldcraft", "ribbon", "Earn gold through collected pickups", [100, 600, 2000]],
     ["44", "Armory Patron", "Fieldcraft", "ribbon", "Complete Armory purchases, including ammo and grenades", [5, 25, 75]],
-    ["45", "Complete Loadout", "Fieldcraft", "medal", "Win a FIREFIGHT round while owning all four weapons", [1, 5, 12]],
+    ["45", "Complete Loadout", "Fieldcraft", "medal", "Win a FIREFIGHT round while owning all four standard weapons", [1, 5, 12]],
     ["46", "Field Resupply", "Fieldcraft", "ribbon", "Restore health from the Survival intermission health pickup", [2, 10, 25]],
     ["47", "Airborne Marksman", "Fieldcraft", "ribbon", "Defeat a hostile with a player projectile fired while airborne", [5, 25, 75]],
     ["48", "Overwatch", "Fieldcraft", "ribbon", "Defeat a hostile with a player projectile fired while crouched", [5, 25, 75]],

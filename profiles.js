@@ -27,7 +27,8 @@
             id: slot.id, name: nameOf(slot.name) || `Commando ${index + 1}`,
             campaign: record(slot.campaign) ? slot.campaign : null,
             firefight: record(slot.firefight) ? slot.firefight : null,
-            awards: record(slot.awards) ? slot.awards : null
+            awards: record(slot.awards) ? slot.awards : null,
+            ...(record(slot.loadout) ? { loadout: slot.loadout } : {})
           };
         });
       } else {

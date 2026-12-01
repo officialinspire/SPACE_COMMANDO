@@ -212,6 +212,114 @@ const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height
       1`;
 
 const GROUPS = {
+  async loadout() {
+    const g = await page({ films: false });
+    const p = g.page;
+    const button = name => p.getByRole('button', { name, exact: true });
+    await reveal(g, button('Loadout'), { tap: false });
+    await button('Loadout').click({ timeout: 6000 });
+    check('loadout: profile balance, eight weapon cards and five gear cards', /Commando 1 · 0 gold/.test(await p.locator('.loadout-summary').innerText()) &&
+      await p.locator('.loadout-card').count() === 13);
+    await button('Open shop').click();
+    const warden = p.locator('.shop-row', { hasText: 'Warden Breacher' });
+    await reveal(g, warden, { tap: false });
+    await warden.click();
+    check('rare procurement: locked before the required Story clear', /Clear Space Station/.test(await p.locator('.shop-status, .shop-footer output').first().innerText()));
+    await g.ev(`campaign.cleared = ['station', 'jungle', 'cyber']; campaign.unlocked = STAGES.map(stage => stage.id); saveCampaign(campaign); player.gold = 1400; syncMenu(true); 1`);
+    const names = ['Warden Breacher', 'Lancer Coilgun', 'Thorn Needler', 'Eclipse Lance'];
+    for (const name of names) {
+      const row = p.locator('.shop-row', { hasText: name });
+      await reveal(g, row, { tap: false });
+      await row.locator('canvas').waitFor();
+      await row.click();
+    }
+    const shield = p.locator('.shop-row', { hasText: 'Ballistic Shield' });
+    await reveal(g, shield, { tap: false }); await shield.click();
+    await button('Close shop').click();
+    check('loadout shop roundtrip: purchases save gold, weapons and equipment in the selected profile',
+      await g.ev(`activeProfile.loadout.gold === 353 && RARE_WEAPONS.every(key => activeProfile.loadout.owned.includes(key)) && activeProfile.loadout.equipment.ballistic === 44`));
+    const coil = p.getByRole('button', { name: 'Equip Lancer Coilgun', exact: true });
+    await reveal(g, coil, { tap: false });
+    await coil.click();
+    check('loadout: equipped weapon and ammo are saved', (await coil.getAttribute('aria-pressed')) === 'true' &&
+      await g.ev(`activeProfile.loadout.weapon === 'lancer' && activeProfile.loadout.clip.lancer === 7`));
+
+    const combat = await g.ev(`(async () => {
+      await rareArtReady;
+      continueCampaign();
+      if (gameState === 'cinematic') finishFilm('test');
+      if (scene) closeScene(true);
+      if (story?.talk) closeCaption();
+      const loaded = player.weapon === 'lancer' && player.gold === 353 && player.equipment.ballistic === 44;
+      const shots = RARE_WEAPONS.map(key => {
+        const weapon = WEAPONS[key];
+        player.weapon = key;
+        bullets.length = 0;
+        const before = player.ammoInClip[key];
+        fireRound(key, weapon, false);
+        drawGame();
+        return [key, bullets.length, player.ammoInClip[key] === before - 1, rareArt[key]?.frames.length];
+      });
+      const armor = hitMultiplier({ type: 'robot', queuedShot: true, dir: 1 }, 'lancer', -1);
+      const floor = obstacles;
+      obstacles = [];
+      gameState = 'play';
+      const targets = [{ x: 25, y: 20, width: 8, height: 20 }, { x: 48, y: 20, width: 8, height: 20 }, { x: 70, y: 20, width: 8, height: 20 }];
+      const probe = [{ x: 0, y: 25, width: 4, height: 2, vx: 20, vy: 0, pierce: 1 }];
+      const hit = [];
+      for (let i = 0; i < 8; i++) advanceProjectiles(probe, targets, (b, impact) => hit.push(impact.target.x));
+      obstacles = floor;
+      player.gold += 10;
+      persistInventory();
+      startFirefight('arctic-base', 420, 'survival');
+      return { loaded, shots, armor, hit, shared: player.weapon === 'eclipse' && player.gold === 363 && player.ammoInClip.eclipse === 4 };
+    })()`);
+    check('rare combat: all four fire, consume one round, and use five-frame atlases', combat.loaded &&
+      JSON.stringify(combat.shots.map(r => r.slice(1))) === JSON.stringify([[6,true,5],[1,true,5],[3,true,5],[1,true,5]]), JSON.stringify(combat));
+    check('rare mechanics: Lancer beats braced armor and Eclipse pierces exactly two enemies', combat.armor === 0.82 && combat.hit.join() === '25,48');
+    check('shared loadout: Story inventory carries into FIREFIGHT', combat.shared);
+    await p.keyboard.press('Escape');
+    await button('Loadout').click();
+    check('paused FIREFIGHT loadout shows live inventory', /363 gold/.test(await p.locator('.loadout-summary').innerText()));
+    await p.getByRole('button', { name: 'Back', exact: true }).click();
+    await g.ev(`player.gold += 7; persistInventory(); 1`);
+    await p.reload();
+    await p.click('#launch-game');
+    await p.waitForFunction(() => !document.getElementById('skip-intro').closest('[hidden]') || document.body.dataset.boot === 'ready');
+    await p.click('#skip-intro', { timeout: 3000 }).catch(() => {});
+    await p.waitForFunction(() => document.body.dataset.boot === 'ready');
+    await chooseProfile(p);
+    await reveal(g, button('Loadout'), { tap: false });
+    await button('Loadout').click({ timeout: 6000 });
+    check('shared loadout: browser reload restores the correct profile gold and selection',
+      /370 gold/.test(await p.locator('.loadout-summary').innerText()) && await g.ev(`activeProfile.loadout.weapon === 'eclipse' && activeProfile.loadout.clip.eclipse === 4`));
+    const restored = await g.ev(`(() => {
+      continueCampaign();
+      const storyKit = player.weapon === 'eclipse' && player.gold === 370;
+      selectProfile(profiles.create(1, 'Separate profile'));
+      return storyKit && sharedKit(defaultLoadout()).gold === 0 && sharedKit(defaultLoadout()).owned.join() === 'pistol';
+    })()`);
+    check('shared loadout: FIREFIGHT progress carries to Story, and other profiles are isolated', restored);
+    check('loadout: no browser errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+
+    for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }]) {
+      const m = await page({ device: 'iPhone 13', viewport, films: false });
+      const b = m.page.getByRole('button', { name: 'Loadout', exact: true });
+      await reveal(m, b);
+      await b.tap();
+      await m.page.getByRole('tab', { name: 'Gear' }).tap();
+      const fit = await m.page.evaluate(() => {
+        const layer = document.querySelector('.menu-layer');
+        const boxes = [...layer.querySelectorAll('button, .loadout-card')].filter(el => !el.closest('[hidden]')).map(el => el.getBoundingClientRect());
+        return boxes.length > 5 && boxes.every(r => r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1) &&
+          layer.scrollHeight <= layer.clientHeight + 1 && layer.scrollWidth <= layer.clientWidth + 1;
+      });
+      check(`loadout ${viewport.width}×${viewport.height}: tabs, items and Shop fit without scrolling`, fit);
+      await m.close();
+    }
+  },
+
   async equipment() {
     const g = await page({ films: false });
     const p = g.page;
@@ -4282,8 +4390,8 @@ const GROUPS = {
       await g.page.getByRole('button', { name: 'Service Record', exact: true }).click();
       await g.page.locator('.record-award .record-sprite-image').first().waitFor();
       check('offline Service Record: saved profile and ribbon artwork load without a network', await g.page.locator('.record-summary').isVisible());
-      const gear = await g.page.evaluate(async () => {
-        const url = new URL('assets/sprites/equipment/manifest.json', document.baseURI);
+      const offlineSprites = directory => g.page.evaluate(async directory => {
+        const url = new URL(`assets/sprites/${directory}/manifest.json`, document.baseURI);
         const response = await fetch(url);
         const manifest = await response.json();
         return Promise.all(Object.values(manifest).map(async entry => {
@@ -4298,8 +4406,10 @@ const GROUPS = {
             ctx.getImageData(x - 1, y - 1, 1, 1).data[3] === 0 &&
             ctx.getImageData(x, y, w, h).data.some((v, i) => i % 4 === 3 && v > 220));
         }));
-      });
+      }, directory);
+      const [gear, rare] = await Promise.all(['equipment', 'rare-weapons'].map(offlineSprites));
       check('offline equipment: four transparent sheets and every animation frame load from the PWA cache', gear.length === 4 && gear.every(Boolean));
+      check('offline rare weapons: four transparent sheets and every animation frame are in the PWA cache', rare.length === 4 && rare.every(Boolean));
       await g.page.getByRole('button', { name: 'Back', exact: true }).click();
       await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       await g.page.locator('.menu-layer .action-campaign').click();
