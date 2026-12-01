@@ -504,16 +504,30 @@
       preferredRange: 36, reach: 105, damage: 7, dashSpeed: 8.5, firstDelay: [600, 600], cooldown: [1400, 600],
       economy: 'zombie', audio: 'zombie', climbs: true, hops: true,
       cues: { Warn: 'zombieWarn', Attack: 'robotAttack', Impact: 'robotDown', Hurt: 'zombieHurt', Down: 'zombieDown' } },
-    // Dinosaurs need landing room (floor and a clear arc) and hold a vulnerable landing for `landHold` ms.
-    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 7, speed: 1.0, minRun: 260, landHold: 600,
-      preferredRange: 40, reach: 190, damage: 9, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
-      vulnerable: 2, economy: 'alien', audio: 'alien', climbs: false, hops: true,
+    // Dinosaurs need landing room (floor and a clear arc) and hold an exposed landing for `landHold` ms.
+    // Up close they bite instead: a longer, readable windup (the jaw rears back
+    // for `bite.tellMs` past the clip's windup), a heavy hit and a long exposed
+    // recovery. Exposed (after a landing or a bite), hits land harder, the
+    // hardest-hitting weapons most (`exposed`, a damage multiplier per weapon).
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 9, speed: 1.0, minRun: 260, landHold: 600,
+      preferredRange: 40, reach: 190, damage: 9, landDamage: 12, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
+      bite: { range: 44, tellMs: 200, damage: 13, recoverMs: 750, push: 24 },
+      exposed: { shotgun: 2.25, laser: 2, grenade: 2, rifle: 1.5, pistol: 1.25 },
+      economy: 'alien', audio: 'alien', climbs: false, hops: true,
       cues: { Warn: 'alienWarn', Attack: 'alienAttack', Land: 'robotMove', Impact: 'robotMove', Hurt: 'alienHurt', Down: 'alienDown' } },
     // Laser rangers lead the jungle roster and return as guests at the ruins.
     // A lance broken by cover or leaving its line costs the ranger `losPenalty` ms before it can try again.
-    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 3, speed: 1.05, losPenalty: 1500,
+    // Tough and quick: they vault low cover and leap up ladders (the same
+    // ladder edges the navigation uses). They evade a shot they can see coming
+    // (`dodge`): a short crouch tell, then a high leap back, only with headroom
+    // and only when the shot is far enough out to clear; then a recovery on
+    // landing with no attack and no dodge, and a cooldown before the next. A
+    // player baits the leap with one shot and lands the follow-up.
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 6, speed: 1.4, losPenalty: 1500,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
-      economy: 'robot', audio: 'alien', climbs: true,
+      dodge: { tellMs: 120, vy: -6.8, drift: 1.4, recoverMs: 700, cooldown: { easy: 3800, normal: 3000, hard: 2400 }, react: 420, clearTicks: 9, headroom: 78 },
+      leap: { up: 4.2, down: 3.2 },
+      economy: 'robot', audio: 'alien', climbs: true, hops: true,
       cues: { Warn: 'ghostWarn', Attack: 'laserFire', Hurt: 'ghostHurt', Down: 'ghostDown' } }
   };
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
@@ -2141,7 +2155,14 @@
     const RANGED = {
       // Sentry: holds its lane, braces visibly (longer windup), fires one
       // bolt, then stands down for `hold` before moving again.
-      robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70 },
+      // Armoured and heavy: frontal plating (`armor.front`), closed tighter
+      // while it braces (`armor.brace`); after each bolt it vents for
+      // `armor.ventMs` (the glowing window: hits land at `armor.vent`). Hits
+      // from behind skip the plating; grenades always do. It isn't knocked
+      // back, and it presses in: each bolt shortens its range by
+      // `pressure.step`, down to `pressure.min`.
+      robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70,
+        armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } },
       // Ravel Scout: a brief two-bolt volley (the same total damage as its
       // old single bolt) from a fair lane, never point-blank (`minRange`),
       // then repositions for `reposition` ms before it can volley again.
@@ -4819,9 +4840,9 @@
         e.changeDirTimer = 900 + Math.random() * 900;
       } else if (type === 'robot') {
         e.y = groundY - e.height;
-        e.health = 4;
-        e.maxHealth = 4;
-        e.speed = 0.85;
+        e.health = 10;
+        e.maxHealth = 10;
+        e.speed = 0.72;
         e.preferredRange = 240;
         e.shootTimer = 1200 + Math.random() * 700;
       } else if (type === 'alien') {
@@ -4958,6 +4979,7 @@
         run.ctf = { score: { player: 0, enemy: 0 }, playerBase: point(o.playerBase), enemyBase: point(o.enemyBase), posts: o.posts.map(point),
           flags: { enemy: flag(o.enemyBase, 'enemy'), player: flag(o.playerBase, 'player') }, carryDamage: 0, timers: { defender: 0, raider: 0 }, captures: [] };
       } else if (type === 'infiltrate') {
+        run.extractPosts = (run.obj.extractPosts || []).map(point);
         run.inf = { targets: run.obj.targets.map(t => ({ ...point(t), posts: (t.posts || []).map(point), done: false })), extract: point(run.obj.extract),
           index: 0, disabling: false, progress: 0, interrupts: 0, alarm: false, hunterTimer: 0 };
       }
@@ -5002,7 +5024,7 @@
         const moving = e.ffRole && Math.abs(e.x - (e.ffLastX ?? e.x)) > 0.2;
         e.ffLastX = e.x;
         e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special || moving ? 0 : (e.ffIdle || 0) + dt;
-        if (e.ffRole === 'defender' || e.ffRole === 'guard') continue;
+        if (e.ffRole === 'defender' || e.ffRole === 'guard' || (e.ffRole === 'raider' && !e.ffRunning)) continue;
         if (e.ffHidden < (e.ffRole ? 40000 : 20000) && e.ffIdle < 30000) continue;
         enemies.splice(enemies.indexOf(e), 1);
         firefightRequeue(e);
@@ -5086,6 +5108,20 @@
     // A post the player is close to draws its guard out; otherwise it holds.
     const ffEngaged = (post, radius) => post && Math.abs(player.x + player.width / 2 - post.x) < radius && Math.abs(player.y + player.height - post.y) < 170;
     const ffGoalAt = p => p && ({ x: p.x, y: p.y, reg: p.reg || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) });
+    // Bounded coordination: who may leave its post to chase the player. The
+    // always-on chasers (interceptors, hunters) count first; then the posted
+    // roles that want to engage, most urgent and nearest first, up to the cap.
+    const ffChaseLog = [];
+    function ffEngagement(wanting) {
+      const cap = FF_RULES.CHASE_CAP?.[SETTINGS.difficulty] ?? 3;
+      const always = enemies.filter(e => !e.defeated && (e.ffRole === 'interceptor' || e.ffRole === 'hunter')).length;
+      const px = player.x + player.width / 2;
+      const order = wanting.sort((a, b) => b.urgent - a.urgent || Math.abs(a.e.x - px) - Math.abs(b.e.x - px));
+      const engaged = new Set(order.slice(0, Math.max(0, cap - always)).map(w => w.e));
+      const total = always + engaged.size;
+      if (!ffChaseLog.length || ffChaseLog.at(-1).n !== total) { ffChaseLog.push({ t: Math.round(ff.time), n: total, cap }); if (ffChaseLog.length > 200) ffChaseLog.shift(); }
+      return engaged;
+    }
 
     // ---- Capture the Flag.
     function beginCtf() {
@@ -5162,17 +5198,37 @@
           if (c.score.player >= R.CAPTURES) { endFirefight(true, 'captures'); return; }
         } else if (!c.waitHint || run.time - c.waitHint > 5000) { c.waitHint = run.time; showStatus('flag', 'Your flag must be home to score. Get it back.', { critical: true, ms: 3600 }); }
       }
-      // Hostiles: defenders hold posts, chase the player near them or carrying
-      // their flag, and send a dropped flag home; raiders go for your flag
-      // and run it to their base.
+      // Hostiles. Defenders hold the routes into their base and send a dropped
+      // flag of theirs home. While the player carries their flag, interceptors
+      // (defenders first) pursue the carrier. Raiders go for your flag one at a
+      // time (a staggered start), and escort a raider that has it. Engaging
+      // the player is bounded (ffEngagement).
+      const carrying = theirs.carrier === 'player';
+      const wantI = carrying ? (R.interceptors?.[d] ?? 2) : 0;
+      let interceptors = enemies.filter(e => e.ffRole === 'interceptor' && !e.defeated);
+      if (!carrying) for (const e of interceptors) { e.ffRole = 'defender'; e.ffPost ||= c.posts[0]; }
+      else if (interceptors.length < wantI) {
+        const px = player.x + player.width / 2;
+        for (const e of enemies.filter(x => x.ffRole === 'defender' && !x.defeated).sort((a, b) => Math.abs(a.x - px) - Math.abs(b.x - px)).slice(0, wantI - interceptors.length)) e.ffRole = 'interceptor';
+      }
+      const raiders = enemies.filter(e => e.ffRole === 'raider' && !e.defeated);
+      const carrier = raiders.find(e => ours.carrier === e);
+      // The staggered raid: one raider at a time is released onto its run.
+      if (!raiders.some(e => e.ffRunning && ours.carrier !== e) && run.time >= (c.nextRaid || 0)) {
+        const next = raiders.find(e => !e.ffRunning);
+        if (next) { next.ffRunning = true; c.nextRaid = run.time + (R.raidGapMs?.[d] ?? 4500); }
+      }
+      const wanting = [];
       for (const e of enemies) {
         if (!e.ffRole || e.defeated) continue;
+        if (e.ffRole === 'interceptor') { e.ffGoal = null; continue; }
         if (e.ffRole === 'defender') {
           if (theirs.state === 'dropped' && nearPoint(e, theirs, R.TOUCH, e.type === 'ghost' ? 80 : 44)) { flagHome(theirs); showStatus('flag', 'A defender returned their flag.', { ms: 3000 }); }
-          e.ffGoal = theirs.carrier === 'player' || ffEngaged(e.ffPost, R.AGGRO) ? null : theirs.state === 'dropped' ? ffGoalAt(theirs) : ffGoalAt(e.ffPost);
+          e.ffGoal = theirs.state === 'dropped' ? ffGoalAt(theirs) : ffGoalAt(e.ffPost);
+          if (ffEngaged(e.ffPost, R.AGGRO)) wanting.push({ e, urgent: 0 });
         } else if (e.ffRole === 'raider') {
           const tol = e.type === 'ghost' ? 80 : 44;
-          if (ours.state !== 'carried' && nearPoint(e, ours, R.TOUCH, tol)) {
+          if (ours.state !== 'carried' && e.ffRunning && nearPoint(e, ours, R.TOUCH, tol)) {
             Object.assign(ours, { state: 'carried', carrier: e });
             showStatus('flag', 'Your flag has been taken!', { critical: true, ms: 3600 });
             storySfx([['station-alarm', 0]]);
@@ -5183,14 +5239,26 @@
               c.score.enemy++;
               c.captures.push({ by: 'enemy', at: Math.round(run.time) });
               flagHome(ours);
+              e.ffRunning = false;
               showStatus('flag', `Raiders captured your flag. You ${c.score.player}, raiders ${c.score.enemy}.`, { critical: true, ms: 4200 });
               if (c.score.enemy >= R.CAPTURES) { endFirefight(false, 'captures'); return; }
             }
-          } else e.ffGoal = ours.state === 'carried' ? c.enemyBase : ffGoalAt(ours);
+          } else if (carrier) {
+            // Escort: a step behind the raider carrying your flag.
+            e.ffGoal = ffGoalAt({ x: carrier.x + carrier.width / 2 - Math.sign(c.enemyBase.x - carrier.x) * 60, y: carrier.y + carrier.height });
+          } else if (e.ffRunning) e.ffGoal = ffGoalAt(ours);
+          else e.ffGoal = e.ffStage || (e.ffStage = ffGoalAt({ x: e.x + e.width / 2, y: e.y + e.height }));   // waits its turn where it entered
         }
       }
+      const engaged = ffEngagement(wanting);
+      for (const w of wanting) if (engaged.has(w.e)) w.e.ffGoal = null;
       // Roles refill over time: defenders at their posts, raiders from the lanes on their side.
-      c.timers.defender -= dt; c.timers.raider -= dt;
+      c.timers.defender -= dt; c.timers.raider -= dt; c.timers.interceptor = (c.timers.interceptor ?? 0) - dt;
+      // Not enough hostiles to intercept the carrier: fresh ones from the lanes nearest your base.
+      if (carrying && ffAlive('interceptor') < wantI && !enemies.some(e => e.ffRole === 'defender' && !e.defeated) && c.timers.interceptor <= 0) {
+        const lanes = (layout.encounters || []).map(l => ({ x: l.x + 16, y: l.y })).sort((a, b) => Math.abs(a.x - c.playerBase.x) - Math.abs(b.x - c.playerBase.x)).slice(0, 4);
+        c.timers.interceptor = spawnRole('interceptor', lanes) ? R.respawnMs.interceptor : 1500;
+      }
       if (ffAlive('defender') < (R.defenders[d] ?? 3) && c.timers.defender <= 0) {
         const taken = enemies.filter(e => e.ffRole === 'defender').map(e => e.ffPost);
         const post = c.posts.find(p => !taken.includes(p)) || c.posts[0];
@@ -5224,6 +5292,21 @@
       inf.interrupts++;
       showStatus('disable', text, { critical: true, ms: 3600 });
     }
+    // Guards rotate toward the active terminal, or after the alarm toward
+    // extraction's approaches, each to its own post.
+    function ffRotateGuards() {
+      const inf = ff.inf;
+      const t = inf.targets[inf.index];
+      const posts = t ? (t.posts.length ? t.posts : [t]) : (ff.extractPosts?.length ? ff.extractPosts : [inf.extract]);
+      let k = 0;
+      for (const e of enemies) {
+        if (e.ffRole !== 'guard' || e.defeated || (t && e.ffTarget === inf.index)) continue;
+        if (t && e.ffTarget > inf.index) continue;   // later terminals keep their own guards
+        e.ffTarget = t ? inf.index : -1;
+        e.ffPost = posts[k++ % posts.length];
+        e.ffRotated = (e.ffRotated || 0) + 1;
+      }
+    }
     function updateInfiltrate(dt) {
       const run = ff, R = FF_RULES.infiltrate, inf = run.inf, d = SETTINGS.difficulty;
       const t = inf.targets[inf.index];
@@ -5241,8 +5324,9 @@
               t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
               addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
               storySfx([['bulkhead-servo', 0]]);
-              // Its guards stop holding the post and come for the player.
-              for (const e of enemies) if (e.ffRole === 'guard' && e.ffTarget === inf.index - 1) e.ffRole = 'hunter';
+              // Its guards rotate: to the next active terminal, or (after the
+              // last) to the approaches to extraction.
+              ffRotateGuards();
               if (inf.index >= inf.targets.length) {
                 inf.alarm = true;
                 inf.hunterTimer = 2000;
@@ -5259,10 +5343,17 @@
         inf.guardTimer = 500;
         inf.pendingGuards = inf.pendingGuards.filter(g => g.target >= inf.index && !spawnRole('guard', [g.post], { ffPost: g.post, ffTarget: g.target }));
       }
+      // Guards hold their posts; the ones at the terminal being disabled press
+      // in first; any near the player may engage, within the chase cap.
+      const wanting = [];
       for (const e of enemies) {
         if (e.ffRole !== 'guard' || e.defeated) continue;
-        e.ffGoal = inf.alarm || ffEngaged(e.ffPost, R.AGGRO) || (inf.disabling && e.ffTarget === inf.index) ? null : ffGoalAt(e.ffPost);
+        e.ffGoal = ffGoalAt(e.ffPost);
+        if (inf.disabling && e.ffTarget === inf.index) wanting.push({ e, urgent: 2 });
+        else if (ffEngaged(e.ffPost, R.AGGRO)) wanting.push({ e, urgent: inf.alarm ? 1 : 0 });
       }
+      const engaged = ffEngagement(wanting);
+      for (const w of wanting) if (engaged.has(w.e)) w.e.ffGoal = null;
       // Hunters come in from the lanes now and then; after the alarm, often.
       inf.hunterTimer -= dt;
       if (inf.hunterTimer <= 0) {
@@ -5858,45 +5949,69 @@
     // Gold: each family's range, then GOLD_SCALE with unbiased rounding (a
     // 5.28 rounds up 28% of the time), so the expected cut is exact on every
     // destination's kill mix.
-    const KILL_GOLD = { zombie: [4, 7], ghost: [6, 10], robot: [5, 8], alien: [5, 9] };
-    const GOLD_SCALE = { easy: 1, normal: 0.88, hard: 0.88 };
-    const AMMO_DROP_CHANCE = {
-      easy:   { zombie: 0.7, ghost: 0.0, robot: 0.8, alien: 0.75 },
-      normal: { zombie: 0.62, ghost: 0.0, robot: 0.72, alien: 0.66 },
-      hard:   { zombie: 0.54, ghost: 0.0, robot: 0.64, alien: 0.58 }
+    // Per family (every family has its own row; the expansion families no
+    // longer borrow another's): gold range, Normal ammo chance (Easy +0.08,
+    // Hard −0.08), which ammo table, rounds per pack (× the weapon's pack),
+    // health chance multiplier and the health pack's value. Tougher families
+    // pay more: the armoured Sentry, the dinosaur and the dark elf take more
+    // to bring down and carry more.
+    const FAMILY_DROPS = {
+      zombie:             { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      ghost:              { gold: [6, 10], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
+      robot:              { gold: [7, 11], ammo: 0.85, table: 'robot',  rounds: 1.5, health: 1.25, heal: 10 },
+      alien:              { gold: [5, 9],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-police': { gold: [5, 8],  ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 },
+      'cybercity-thug':   { gold: [4, 7],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      'jungle-dinosaur':  { gold: [8, 12], ammo: 0.7,  table: 'alien',  rounds: 1,   health: 1.5,  heal: 10 },
+      'jungle-dark-elf':  { gold: [7, 10], ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 }
     };
+    // Per game type: Survival restocks between waves, so its kills pay less
+    // health and a little less ammo; Capture the Flag has no restocks and long
+    // runs; Infiltrate and Destroy sits between. The campaign and Quickplay are 1.
+    const MODE_DROPS = {
+      campaign:   { gold: 1,    ammo: 1,    health: 1 },
+      survival:   { gold: 0.85, ammo: 0.9,  health: 0.6 },
+      ctf:        { gold: 0.9,  ammo: 1.15, health: 1.3 },
+      infiltrate: { gold: 1,    ammo: 1.1,  health: 1.15 }
+    };
+    const dropMode = () => (playMode === 'firefight' ? MODE_DROPS[ff?.type || 'survival'] : MODE_DROPS.campaign) || MODE_DROPS.campaign;
+    const KILL_GOLD = Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.gold]));
+    const GOLD_SCALE = { easy: 1, normal: 0.88, hard: 0.88 };
+    const AMMO_DROP_CHANCE = Object.fromEntries([['easy', 0.08], ['normal', 0], ['hard', -0.08]].map(([d, step]) =>
+      [d, Object.fromEntries(Object.entries(FAMILY_DROPS).map(([k, v]) => [k, v.ammo ? +(v.ammo + step).toFixed(2) : 0]))]));
     const AMMO_SCALE = { easy: 1, normal: 0.88, hard: 0.95 };
+    const HEALTH_CHANCE = { easy: 0.22, normal: 0.16, hard: 0.1 };
     function nextWeapon() {
       return WEAPON_KEYS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0] || null;
     }
     const relevantAmmo = key => Boolean(WEAPONS[key]) && (player.ownedWeapons[key] || key === nextWeapon());
-    function rollKillDrops(family) {
+    function rollKillDrops(family, mode = dropMode()) {
       const diff = SETTINGS.difficulty in AMMO_DROP_CHANCE ? SETTINGS.difficulty : 'normal';
-      const [goldMin, goldMax] = KILL_GOLD[family] || [4, 7];
-      const raw = (goldMin + Math.floor(Math.random() * (goldMax - goldMin + 1))) * GOLD_SCALE[diff];
+      const fam = FAMILY_DROPS[family] || FAMILY_DROPS.zombie;
+      const [goldMin, goldMax] = fam.gold;
+      const raw = (goldMin + Math.floor(Math.random() * (goldMax - goldMin + 1))) * GOLD_SCALE[diff] * mode.gold;
       const gold = Math.max(1, Math.floor(raw + Math.random()));
       let ammo = null;
-      const table = ENEMY_DROP_TABLES[family] || [];
+      const table = ENEMY_DROP_TABLES[fam.table] || [];
       const owned = table.filter(entry => relevantAmmo(entry.item));
       const total = table.reduce((sum, entry) => sum + entry.weight, 0);
       const ownedWeight = owned.reduce((sum, entry) => sum + entry.weight, 0);
       // Same expected rounds per owned type as the old roll, times the scale.
-      const chance = total > 0 ? (AMMO_DROP_CHANCE[diff][family] ?? 0.6) * AMMO_SCALE[diff] * ownedWeight / total : 0;
+      const chance = total > 0 ? Math.min(1, (AMMO_DROP_CHANCE[diff][family] ?? 0.6) * AMMO_SCALE[diff] * mode.ammo * ownedWeight / total) : 0;
       if (owned.length && Math.random() < chance) {
         const key = weightedChoice(owned);
-        ammo = { key, value: WEAPONS[key].ammoDrop };
+        ammo = { key, value: Math.max(1, Math.round(WEAPONS[key].ammoDrop * fam.rounds)) };
       }
-      const health = Math.random() < (diff === 'easy' ? 0.22 : (diff === 'hard' ? 0.1 : 0.16));
-      return { gold, ammo, health };
+      const health = Math.random() < Math.min(1, HEALTH_CHANCE[diff] * fam.health * mode.health);
+      return { gold, ammo, health, heal: fam.heal };
     }
 
     function spawnPickups(enemy) {
-      // Expansion enemies use an existing family's drops, keeping the economy.
-      const family = EXPANSION[enemy.type]?.economy || enemy.type;
-      const drop = rollKillDrops(family);
+      // Each family rolls its own row, scaled by the game type.
+      const drop = rollKillDrops(enemy.type);
       dropPickup(enemy, { x: enemy.x, width:12, height:12, type:'gold', value: drop.gold });
       if (drop.ammo) dropPickup(enemy, { x: enemy.x + 16, width:12, height:12, type:'ammo', ammoType: drop.ammo.key, value: drop.ammo.value });
-      if (drop.health) dropPickup(enemy, { x: enemy.x + 8, width:12, height:12, type:'health', value: 5 });
+      if (drop.health) dropPickup(enemy, { x: enemy.x + 8, width:12, height:12, type:'health', value: drop.heal || 5 });
       return drop;
     }
 
@@ -5939,7 +6054,7 @@
 
     function spawnHitSparks(x, y, weapon) {
       if (!SETTINGS.particles) return;
-      const tint = { laser: '#9dfdff', shotgun: '#ffd8a0', police: '#6fc8ff', elf: '#c58bff', thug: '#ffb36b' }[weapon] || '#fff59a';
+      const tint = { laser: '#9dfdff', shotgun: '#ffd8a0', police: '#6fc8ff', elf: '#c58bff', thug: '#ffb36b', armor: '#c9d6e6' }[weapon] || '#fff59a';
       const count = weapon === 'shotgun' ? 8 : 5;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * Math.PI * 2;
@@ -6060,18 +6175,45 @@
       return [`+${drop.gold}G`, drop.ammo && `+${AMMO_LABEL[drop.ammo.key] || drop.ammo.key.toUpperCase()}`, drop.health && '+HP'].filter(Boolean).join(' ');
     }
 
+    // How much of a hit lands. A dinosaur exposed after a landing or a bite
+    // takes more, by weapon. A Sentry's frontal plating turns part of a hit
+    // (more while it braces); hits from behind skip it, grenades always do,
+    // and while it vents every hit lands harder.
+    function hitMultiplier(enemy, weapon, direction) {
+      const def = EXPANSION[enemy.type];
+      if (def?.exposed && enemy.special?.vulnerable) return def.exposed[weapon] ?? 1.5;
+      const armor = RANGED[enemy.type]?.armor;
+      if (armor) {
+        if (enemy.ventTimer > 0) return armor.vent;
+        if (weapon === 'grenade') return 1;
+        const facing = enemy.targetDir || enemy.dir || 1;
+        const fromFront = direction === -facing || direction === 0;
+        if (!fromFront) return 1;
+        return enemy.queuedShot ? armor.brace : armor.front;
+      }
+      return 1;
+    }
+    const robotArmored = e => e.type === 'robot' && !(e.ventTimer > 0);
+
     function damageEnemy(enemy, amount, weapon, direction) {
       const index = enemies.indexOf(enemy);
       if (index < 0 || enemy.defeated) return false;
-      // A dinosaur caught in its landing recovery takes extra damage.
-      const vulnerable = enemy.special?.vulnerable ? EXPANSION[enemy.type].vulnerable : 1;
-      enemy.health -= amount * vulnerable;
+      const mult = hitMultiplier(enemy, weapon, direction);
+      enemy.health -= amount * mult;
       enemy.hitTimer = 170;
       enemy.lastHurtAt = elapsedTime;
       if (enemy.health > 0) playEnemyHurt(enemy);
-      const force = HIT_FORCE[weapon] ?? 1.8;
-      enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
-      if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      // Plating that turned a hit shows it (sparks; a callout at most every 1.2 s).
+      if (mult < 1 && enemy.health > 0) {
+        spawnHitSparks(enemy.x + enemy.width / 2 - direction * 10, enemy.y + enemy.height / 2, 'armor');
+        if (elapsedTime - (enemy.armorTextAt ?? -Infinity) > 1200) { enemy.armorTextAt = elapsedTime; addFloatingText(enemy.x + enemy.width / 2, enemy.y - 10, 'ARMOR', '#b7c7dc'); }
+      }
+      // A Sentry is too heavy to knock back.
+      if (enemy.type !== 'robot') {
+        const force = HIT_FORCE[weapon] ?? 1.8;
+        enemy.x = Math.max(0, Math.min(worldWidth - enemy.width, enemy.x + direction * force));
+        if (enemy.type !== 'ghost') enemy.vx = (enemy.vx || 0) + direction * (weapon === 'grenade' ? 0.5 : 0.15);
+      }
       if (weapon === 'shotgun') {
         screenShakeTimer = Math.max(screenShakeTimer, 55);
         screenShakeStrength = Math.max(screenShakeStrength, 2.2);
@@ -6324,7 +6466,7 @@
       alien: { shot: 'Ravel Scout volley', contact: 'Ravel Scout contact' },
       'cybercity-police': { special: 'CyberCity police breach pulse' },
       'cybercity-thug': { special: 'CyberCity thug shock dash' },
-      'jungle-dinosaur': { special: 'Jungle dinosaur pounce' },
+      'jungle-dinosaur': { special: 'Jungle dinosaur pounce', bite: 'Jungle dinosaur bite' },
       // A ranger, until the Fleet Commander names her people (see SPEAKERS.priestess).
       'jungle-dark-elf': { special: 'Ranger violet lance' }
     };
@@ -6882,6 +7024,12 @@
     }
     const shotLineClear = (muzzle, dir) => Boolean(shotLine(muzzle, dir)?.clear);
 
+    // A base damage with the usual difficulty step (±2).
+    function scaledDamage(base) {
+      if (SETTINGS.difficulty === 'easy') return Math.max(1, base - 2);
+      if (SETTINGS.difficulty === 'hard') return base + 2;
+      return base;
+    }
     function specialDamage(def) {
       if (SETTINGS.difficulty === 'easy') return Math.max(1, def.damage - 2);
       if (SETTINGS.difficulty === 'hard') return def.damage + 2;
@@ -6903,11 +7051,11 @@
     }
 
     // One melee contact zone per attack; it can only hurt the player once.
-    function meleeHit(e, def, zone) {
+    function meleeHit(e, def, zone, damage = specialDamage(def), pushPx = 14) {
       if (e.special.hit || !rectIntersect(zone, player)) return;
       e.special.hit = true;
-      if (damagePlayer(specialDamage(def), attackSource(e.type, 'special', e.x + e.width / 2))) {
-        const push = 14 * e.special.dir;
+      if (damagePlayer(damage, attackSource(e.type, e.special.kind === 'bite' ? 'bite' : 'special', e.x + e.width / 2))) {
+        const push = pushPx * e.special.dir;
         const from = player.x;
         player.x = clamp(player.x + push, 0, worldWidth - player.width);
         if (!player.isClimbing && obstacles.some(ob => rectIntersect(player, ob))) player.x = from;
@@ -6930,12 +7078,20 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        if (e.shootTimer || e.spawnGrace || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        let kind = def.kind;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
         } else {
           const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           if (gap > def.reach || gap < -8 || Math.abs(dy) > 30) return;
+          // Up close a dinosaur bites (no leap, no landing needed).
+          if (def.bite && gap <= def.bite.range) kind = 'bite';
+        }
+        if (kind === 'bite') {
+          if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
+        } else if (!ranged) {
+          const gap = dir > 0 ? player.x - (e.x + e.width) : e.x - (player.x + player.width);
           // A locally tuned pounce never starts from point blank: it needs room to land.
           if (e.pounceTune && gap < e.pounceTune.minGap) return;
           if (firstSolidAlong(e.x + e.width / 2, player.x + player.width / 2, e.y + e.height - 10) !== null) return;
@@ -6945,7 +7101,7 @@
         }
         threatCount++;
         markAttack(e);
-        e.special = { kind: def.kind, t: 0, dir, fired: false, hit: false, airborne: false };
+        e.special = { kind, t: 0, dir, fired: false, hit: false, airborne: false, tell: kind === 'bite' ? def.bite.tellMs : 0 };
         e.targetDir = dir;
         e.dir = dir;
         if (elapsedTime - (e.warnCueAt ?? -Infinity) >= WARN_CUE_GAP_MS) {
@@ -6971,6 +7127,8 @@
           return;
         }
         if (sp.t < art.triggerAt) return;
+        // A bite holds its reared-back frame a little longer: the readable tell.
+        if (sp.tell > 0) { sp.tell -= dt; sp.t = art.triggerAt - 1; return; }
         // Checked again as it resolves: a pounce whose landing has gone, or
         // whose target left its level, stands down instead of leaping.
         if (sp.kind === 'pounce' && (!pounceLandingSupported(e, def, sp.dir) || Math.abs(dy) > 30)) {
@@ -6988,6 +7146,17 @@
         meleeHit(e, def, { x: Math.min(contact.x, e.x + e.width / 2), y: contact.y - 10, width: Math.abs(contact.x - (e.x + e.width / 2)) + 6, height: 20 });
         if (SETTINGS.particles && Math.random() < 0.6) spawnHitSparks(contact.x, contact.y, 'thug');
       } else if (sp.kind === 'dash') e.moveVx = 0;
+      if (sp.kind === 'bite' && sp.fired && !wasFired) {
+        // The bite resolves once at the jaw, then a long exposed recovery.
+        const frame = art.clips.special[art.trigger];
+        const jaw = framePoint(e, frame, frame.contact, sp.dir);
+        const chest = e.x + e.width / 2;
+        meleeHit(e, def, { x: Math.min(chest, jaw.x) - 6, y: e.y - 4, width: Math.abs(jaw.x - chest) + 18, height: e.height + 8 }, scaledDamage(def.bite.damage), def.bite.push);
+        sp.t = art.triggerEnd;
+        sp.vulnerable = true;
+        sp.hold = def.bite.recoverMs;
+        slashes.push({ e, life: 200, maxLife: 200 });
+      }
       if (sp.kind === 'pounce' && sp.fired) {
         if (wasFired && sp.airborne && e.onGround) {
           // Landing: the bite closes from the chest to the jaw (it can still
@@ -6998,7 +7167,7 @@
           const frame = art.clips.special[art.trigger];
           const jaw = framePoint(e, frame, frame.contact, sp.dir);
           const chest = e.x + e.width / 2;
-          meleeHit(e, def, { x: Math.min(chest, jaw.x), y: e.y, width: Math.abs(jaw.x - chest) + 4, height: e.height });
+          meleeHit(e, def, { x: Math.min(chest, jaw.x), y: e.y, width: Math.abs(jaw.x - chest) + 4, height: e.height }, def.landDamage ? scaledDamage(def.landDamage) : specialDamage(def));
           sp.t = art.triggerEnd;
           sp.vulnerable = true;
           // The landing recovery is held a while: the punish window.
@@ -7054,6 +7223,50 @@
       let reach = x0;
       for (const [a, b] of spans) { if (a > reach + 0.5) break; reach = Math.max(reach, b); }
       return spans.length > 0 && spans[0][0] <= x0 + 0.5 && reach >= x1 - 0.5;
+    }
+
+    // The Dark Elf's evasive leap. It reacts to a player shot it can see:
+    // coming at it on its level, from in front, inside `react` px and far
+    // enough out that a leap clears it (`clearTicks` after the tell). Only on
+    // its feet, with headroom, off cooldown and outside spawn grace; a lance
+    // still winding up is abandoned. Tell, leap, then a recovery on landing.
+    const dodgeLog = [];
+    function updateDodge(e, dt) {
+      const def = EXPANSION[e.type], D = def.dodge;
+      const d = e.dodge;
+      if (d) {
+        d.t += dt;
+        if (d.phase === 'tell' && d.t >= D.tellMs) {
+          d.phase = 'air'; d.t = 0;
+          e.vy = D.vy; e.onGround = false;
+          // Back, away from the shot, when the floor carries on behind; else straight up.
+          const back = -d.from;
+          const feet = e.y + e.height, aheadX = back > 0 ? e.x + e.width + 60 : e.x - 60;
+          const floor = feet >= groundY - 0.5 || obstacles.some(o => Math.abs(o.y - feet) < 0.6 && aheadX >= o.x && aheadX <= o.x + o.width);
+          e.moveVx = floor ? back * D.drift : 0;
+          dodgeLog.push({ at: Math.round(elapsedTime), phase: 'leap', x: Math.round(e.x) });
+        } else if (d.phase === 'air' && d.t > 50 && e.onGround) {
+          d.phase = 'recover'; d.t = 0; e.moveVx = 0;
+        } else if (d.phase === 'recover' && d.t >= D.recoverMs) e.dodge = null;
+        return;
+      }
+      if (e.dodgeCooldown > 0 || !e.onGround || e.ladder || e.spawnGrace || (e.special && e.special.fired) || e.stagger > 0) return;
+      const cx = e.x + e.width / 2, top = e.y + e.height - def.hurt[1], feet = e.y + e.height;
+      const tellTicks = Math.ceil(D.tellMs / STEP_MS);
+      const threat = bullets.find(b => {
+        if (!b.vx) return false;
+        const bx = b.x + b.width / 2, by = b.y + b.height / 2;
+        const gap = (cx - bx) * Math.sign(b.vx);
+        return gap > 0 && gap <= D.react && by >= top - 4 && by <= feet + 2 && gap / Math.abs(b.vx) >= tellTicks + D.clearTicks;
+      });
+      if (!threat || !inCameraView(e, 0)) return;
+      // Headroom for the leap.
+      if (e.y - ceilingAbove(cx, e.y) < D.headroom) return;
+      if (e.special) { e.special = null; e.shootTimer = Math.max(e.shootTimer, 600); }
+      e.dodge = { phase: 'tell', t: 0, from: Math.sign(threat.vx) * -1 };
+      e.dodgeCooldown = D.cooldown[SETTINGS.difficulty] ?? D.cooldown.normal;
+      dodgeLog.push({ at: Math.round(elapsedTime), phase: 'tell', x: Math.round(e.x) });
+      if (dodgeLog.length > 50) dodgeLog.shift();
     }
 
     function resolveSpecial(e, def, art, sp) {
@@ -7151,9 +7364,11 @@
         // Expansion specials hold the enemy in place except for their own dash or pounce.
         // Downtime after a Sentry's shot, a whiff's rooted recovery and a lane held: no walking.
         // (A raider on its way to a flag or a base keeps moving while it shoots.)
-        const braced = (ranged && !(e.ffRole === 'raider' && e.ffGoal) && (e.queuedShot || e.volleyLeft > 0 || e.attackTimer > 75 || e.holdTimer > 0 || e.holdsLane)) || Boolean(e.special) || e.recoverTimer > 0 || e.stagger > 0;
+        const braced = Boolean(e.dodge && e.dodge.phase !== 'air') || (ranged && !(e.ffRole === 'raider' && e.ffGoal) && (e.queuedShot || e.volleyLeft > 0 || e.attackTimer > 75 || e.holdTimer > 0 || e.holdsLane)) || Boolean(e.special) || e.recoverTimer > 0 || e.stagger > 0;
         const closeWindup = closeAttack && e.windupTimer > 0;
-        for (const k of ['recoverTimer', 'retreatTimer', 'holdTimer', 'repositionTimer', 'stagger']) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt);
+        for (const k of ['recoverTimer', 'retreatTimer', 'holdTimer', 'repositionTimer', 'stagger', 'ventTimer', 'dodgeCooldown']) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt);
+        // A Dark Elf's evasive leap (its tell, the leap, the landing recovery).
+        if (EXPANSION[e.type]?.dodge) updateDodge(e, dt);
         // A close strike that ends without landing is a whiff: rooted (Breach
         // Infantry), and every Phase Echo strike, hit or not, ends in a retreat.
         if (closeAttack && e.strikeOpen && e.attackTimer <= 115) {
@@ -7210,7 +7425,8 @@
           // Climbing follows the ladder's own span, then steps off at its end.
           const lad = e.ladder;
           e.x = lad.x + lad.width / 2 - e.width / 2;
-          e.y += e.climbDir * (e.type === 'alien' ? 1.7 : (e.type === 'robot' ? 1.35 : 1.2));
+          const leap = EXPANSION[e.type]?.leap;
+          e.y += e.climbDir * (leap ? (e.climbDir < 0 ? leap.up : leap.down) : e.type === 'alien' ? 1.7 : (e.type === 'robot' ? 1.35 : 1.2));
           e.vy = 0;
           e.onGround = false;
           const feet = e.y + e.height;
@@ -7356,7 +7572,7 @@
               e.vy = 0;
               e.onGround = true;
             }
-            if (hop) e.vy = -5.6;
+            if (hop) e.vy = EXPANSION[e.type]?.leap ? -6.4 : -5.6;
           }
         }
 
@@ -7398,6 +7614,9 @@
             e.volleyLeft = 0;
             e.shootTimer = ranged.recovery + Math.random() * 900;
             if (ranged.hold) e.holdTimer = ranged.hold;
+            // A Sentry vents after its bolt (its open window), then presses in.
+            if (ranged.armor) e.ventTimer = ranged.armor.ventMs;
+            if (ranged.pressure) e.preferredRange = Math.max(ranged.pressure.min, e.preferredRange - ranged.pressure.step);
             if (ranged.reposition) {
               // Off to a new spot: away when crowded, otherwise either way.
               e.repositionTimer = ranged.reposition;
@@ -8553,7 +8772,24 @@
         ctx.fillStyle = sp.kind === 'laser' ? `rgba(214,170,255,${0.35 + charge * 0.6})` : `rgba(160,220,255,${0.35 + charge * 0.6})`;
         ctx.beginPath(); ctx.arc(muzzle.x, muzzle.y, 1.5 + charge * 2.2, 0, Math.PI * 2); ctx.fill();
       }
+      // A Dark Elf's dodge tell: a violet crouch flare and a rising chevron; its landing recovery: a dim, slowed flicker.
+      if (e.dodge?.phase === 'tell') {
+        ctx.fillStyle = 'rgba(197,139,255,0.35)';
+        ctx.fillRect(footX - 18, footY - 8, 36, 8);
+        ctx.strokeStyle = '#d9b8ff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(footX - 7, top - 12); ctx.lineTo(footX, top - 19); ctx.lineTo(footX + 7, top - 12); ctx.stroke();
+      }
+      // A bite's tell: the jaw rears back under a red flare.
+      if (sp?.kind === 'bite' && !sp.fired) {
+        const charge = Math.min(1, sp.t / (expansionArt[e.type].triggerAt || 1));
+        ctx.fillStyle = `rgba(255,90,70,${0.18 + charge * 0.3})`;
+        ctx.beginPath(); ctx.arc(footX + sp.dir * 30, footY - 30, 12 + charge * 8, 0, Math.PI * 2); ctx.fill();
+      }
       drawExpansionFrame(e.type, frame, footX, footY, facing);
+      if (e.dodge?.phase === 'recover' && Math.floor(performance.now() / 90) % 2) {
+        ctx.fillStyle = 'rgba(120,110,140,0.35)';
+        ctx.fillRect(footX - 16, footY - 50, 32, 50);
+      }
       // A pulsing glow marks the dinosaur's vulnerable landing.
       if (sp?.vulnerable) {
         ctx.globalAlpha = 0.25 + Math.sin(performance.now() / 70) * 0.12;
@@ -8742,6 +8978,20 @@
           ctx.stroke();
         }
 
+        // A Sentry's plating: a bright plate on the side facing the player (tighter
+        // while it braces); venting, it glows orange behind (the open window).
+        if (e.type === 'robot') {
+          const f = e.targetDir || e.dir || 1;
+          if (e.ventTimer > 0) {
+            ctx.globalAlpha = 0.35 + Math.sin(performance.now() / 60) * 0.15;
+            ctx.fillStyle = '#ff8a3d';
+            ctx.fillRect(px + (f > 0 ? -6 : e.width - 2), e.y + 2, 8, e.height - 4);
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillStyle = e.queuedShot ? 'rgba(220,232,245,0.85)' : 'rgba(183,199,220,0.55)';
+            ctx.fillRect(px + (f > 0 ? e.width + 1 : -4), e.y + 3, 3, e.height - 6);
+          }
+        }
         if (!drawSprite('enemies', frame, px + e.width / 2, originY, facing)) {
           const frames = LEGACY[e.type];
           const tile = frames?.[Math.floor(e.animTime / 140) % frames.length];

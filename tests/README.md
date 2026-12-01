@@ -214,8 +214,10 @@ All three types share FIREFIGHT's foundation: the seeded arena (the same arena S
 
 - **Bases.** Your base and flag are at the start. The hostile base and flag are on the floor at the far end of the arena, at least 900 px away. The floor is the route every hostile family can walk: they climb ladders and drop, but don't jump between platforms.
 - **Capture.** Touch their flag to take it. Carry it onto your base while your own flag is home and that's a capture. If your flag isn't home, the HUD says it must be home first.
-- **Defenders** (2/3/4 by difficulty) hold posts near their flag. They come for you when you're within 380 px of their post or carrying their flag. They also take a dropped flag of theirs home by touching it.
-- **Raiders** (1/2/2) come in from the lanes on their side. One takes your flag by touch and runs it to their base. That scores for them if their own flag is home.
+- **Defenders** (2/3/4 by difficulty) hold posts on the routes into their base: ladder heads and feet nearby, the floor approach from your side, then the base itself. They come for you when you're within 380 px of their post, within the chase cap. They also take a dropped flag of theirs home by touching it.
+- **Interceptors.** While you carry their flag, up to 1/2/2 hostiles pursue you: defenders first (the nearest), then fresh ones from the lanes nearest your base if no defenders are left. The rest keep holding. When the flag leaves your hands, interceptors go back to defending.
+- **Raiders** (1/2/2) come in from the lanes on their side. Their runs start one at a time, 6/4.5/3.5 s apart, while the others wait where they entered. One takes your flag by touch and runs it to their base, and the rest escort it. That scores for them if their own flag is home.
+- **The chase cap** (`RULES.CHASE_CAP`, 2/3/4). At most this many objective hostiles leave their post or route to chase you at once. Interceptors and hunters count first, then the most urgent and nearest of the rest. This applies to Capture the Flag and Infiltrate and Destroy.
 - **Refills.** Downed defenders come back after 9 s and raiders after 12 s.
 - **Drop.** A raider downed while carrying drops the flag where it falls. You drop their flag after taking 40 damage while carrying it.
 - **Recovery.** Touch your dropped flag to send it home at once. A raider touching it picks it up again. You can pick their dropped flag back up by touch.
@@ -229,7 +231,8 @@ All three types share FIREFIGHT's foundation: the seeded arena (the same arena S
 
 - **Targets.** Three terminals on the far side of the arena, nearest first, at least 300 px apart and 380 px from the start. They change height where the arena allows.
 - **Disabling.** Only the next terminal can be disabled. Press Use (E, or the on-screen Use button) at it to start a 3 s disable. A hit, or leaving its range, interrupts the disable and its progress is lost.
-- **Guards** (1/2/2 per terminal) hold posts near their terminal. They come for you when you're within 340 px or disabling their terminal. Once their terminal is down they hunt you.
+- **Guards** (1/2/2 per terminal) hold posts near their terminal. They come for you when you're within 340 px, within the chase cap. The guards of the terminal you're disabling press in first.
+- **Rotation.** Once their terminal is down, its guards rotate to the next active terminal's posts. After the alarm, every guard rotates to the approaches to extraction (`extractPosts`, placed and validated with the other objectives).
 - **Hunters** come in from the lanes every 30/24/18 s, and every 9 s after the alarm.
 - **Extraction** is on the floor near the other end of the arena, so the run crosses it twice. It stays locked until all three terminals are down.
 - **Win:** reach extraction once it's open.
@@ -253,6 +256,88 @@ All three types share FIREFIGHT's foundation: the seeded arena (the same arena S
 - **Infiltrate and Destroy:** setup and HUD; Use only at the next terminal; the prompt and progress; interruption by a hit and by leaving; extraction locked until all three are down, then the win; guards leaving and returning to posts; the time and death losses; Retry Same Map.
 - **Records:** records by type, with the campaign save byte-identical.
 - **Phones:** all three types on 390×844 and 844×390 by touch, from setup through the HUD in view, the Use button at a terminal, the results and Retry same map.
+
+## Enemy tactics and drops by family and game type
+
+Each family now has one clear thing to learn: a tell, what it does, and the window that follows. Every attack still needs sight, range, the camera view and the end of spawn grace to start. It still counts against `THREAT_CAP` and the attack stagger, and checks again as it resolves. All values are in `index.js`.
+
+**Dark Elf** (`EXPANSION['jungle-dark-elf']`)
+
+- **Tougher and faster:** health 3 → 6 and speed 1.05 → 1.4. It vaults low cover (hop −6.4) and leaps up ladders at 4.2 px per tick (down at 3.2), against 1.2–1.7 for the others. It uses the same ladder edges the navigation already has, so it never takes a route the navigation doesn't know.
+- **Evasion** (`dodge`). It reacts to a player round it can see coming:
+  - **What triggers it:** a round on its level, from in front, within 420 px, while the elf is on screen.
+  - **When it can't:** the round must be far enough out that the leap can clear it (8 ticks of tell plus 9). It also needs 78 px of headroom, its feet on the ground, no lance already fired, and the end of spawn grace.
+  - **Tell:** a 120 ms crouch (a violet flare and a rising chevron).
+  - **The leap:** high (vy −6.8, about 90 px), drifting back away from the shot if the floor carries on behind.
+  - **Recovery:** on landing, 700 ms with no attack and no dodge (it flickers dim).
+  - **Cooldown:** 3.8 / 3.0 / 2.4 s by difficulty from the start of the dodge.
+  - **Lance:** a lance still winding up is abandoned.
+  - **Counter:** bait the leap with one shot, then land the follow-up during the recovery or cooldown. Up close (inside about 145 px for the rifle) or under a deck, it can't dodge.
+
+**Dinosaur** (`EXPANSION['jungle-dinosaur']`)
+
+- **Health:** 7 → 9.
+- **Close bite** (`bite`). Within 44 px it bites instead of pouncing:
+  - **Windup:** the clip's 440 ms windup, then the jaw held reared back another 200 ms under a red flare. That's over 600 ms to read.
+  - **Damage:** 13 (11 / 13 / 15 by difficulty), with a 24 px knockback.
+  - **Recovery:** 750 ms, exposed.
+  - **Pounce landing:** now bites for 12 (it was 9). The airborne jaw stays at 9.
+- **Exposed** (after a landing or a bite). Hits land by weapon: pistol 1.25×, rifle 1.5×, laser 2×, grenade 2×, shotgun 2.25×. Before, every weapon did 2×. Distance and the heavy weapons are the answer: step out during the tell and punish the recovery with the shotgun or laser.
+
+**Sentry** (`robot`, `RANGED.robot`)
+
+- **Health and weight:** health 4 → 10, speed 0.85 → 0.72, and no knockback from any hit.
+- **Frontal plating:** hits from the front land at 0.5×, and at 0.35× while it braces (a brighter plate). Hits from behind skip the plating, and so do grenades. Plated hits throw grey sparks and an "ARMOR" callout, at most every 1.2 s.
+- **Vent:** after each bolt it vents for 1.1 s. An orange glow shows behind it, and every hit lands at 1.5×. That's the timing window.
+- **Pressure:** each bolt shortens its range by 40 px, down to 130, so it walks in deliberately.
+- **Counter:** wait out the brace, punish the vent, or flank it from behind. With the pistol, a frontal hit lands 1.5, a vented hit 4.5.
+
+**Unchanged:** Breach Infantry, Phase Echo, Ravel Scout, thug and police behave as before. Their numbers are pinned by the `combat` and `airjump` tests.
+
+**Drops by family and game type** (`FAMILY_DROPS`, `MODE_DROPS`)
+
+Every family now rolls its own row. The expansion families no longer borrow another family's economy.
+
+| Family | Gold | Ammo (Normal) | Ammo table | Pack size | Health chance | Health pack |
+| --- | --- | --- | --- | --- | --- | --- |
+| Breach Infantry, thug | 4–7 | 62% | pistol / rifle | 1× | 1× | 5 |
+| Phase Echo | 6–10 | none | — | — | 1.25× | 5 |
+| Ravel Scout | 5–9 | 66% | shotgun / … | 1× | 1× | 5 |
+| Police | 5–8 | 72% | rifle / laser | 1× | 1× | 5 |
+| **Sentry** | **7–11** (was 5–8) | **85%** (was 72%) | rifle / laser | **1.5×** | 1.25× | **10** |
+| **Dinosaur** | **8–12** (was 5–9) | 70% | shotgun / … | 1× | **1.5×** | **10** |
+| **Dark Elf** | **7–10** (was 5–8) | 72% | rifle / laser | 1× | 1× | 5 |
+
+- **Difficulty:** Easy is +0.08 ammo chance and Hard −0.08. `GOLD_SCALE` and `AMMO_SCALE` are unchanged, and so is the base health chance (22 / 16 / 10%).
+- **Game type multipliers** (gold / ammo / health):
+  - Campaign and Quickplay: 1 / 1 / 1.
+  - Survival Waves: 0.85 / 0.9 / 0.6 (it restocks between waves).
+  - Capture the Flag: 0.9 / 1.15 / 1.3 (no restocks, long runs).
+  - Infiltrate and Destroy: 1 / 1.1 / 1.15.
+- **What doesn't change:** ammo is still rolled only for weapons you own or the next one you can buy. Drops land on surfaces you can reach (`dropSurfaces`). A defeat credits one reward however many hits arrive at once (five shotgun pellets: one defeat, one gold drop).
+
+**Measured runs.** These use `playthrough.mjs --profile=first-clear --rng=1` on Normal, and FIREFIGHT Survival on seeds 1 and 2, before → after.
+
+A first tuning (elf 8 HP at speed 1.5, gold 9–13 / 9–14 / 8–12) made the Jungle ravine route too hard: 2 deaths to elf lances, 224 damage taken, and the rifle ran dry. It also raised Ruins gold per kill by 50%. It was pulled back to the values above before these numbers were taken.
+
+| Run | Kills | Damage taken | Deaths | Gold/kill | End gold | Lock releases |
+| --- | --- | --- | --- | --- | --- | --- |
+| Station crawlway / catwalk | 129 / 106 → 127 / 109 | 11 / 9 → 8 / 11 | 0 → 0 | 6.34 / 6.16 → 6.44 / 6.48 | 436 / 480 → 423 / 516 | 0 → 0 |
+| Jungle ravine / canopy | 40 / 57 → 43 / 55 | 56 / 136 → 47 / 128 | 0 / 1 → 0 / 1 | 5.85 / 5.75 → 7.93 / 7.75 | 27 / 76 → 8 / 1 | timeout 1 / 0 → 2 / 0 |
+| Ruins tunnel / gallery | 101 / 101 → 105 / 104 | 8 / 24 → 24 / 8 | 0 → 0 | 5.91 / 5.72 → 7.59 / 7.45 | 696 / 682 → 745 / 765 | 0 → 0 |
+| FIREFIGHT Ruins s1 / Jungle s2 | 40 / 33 → 40 / 33 | 32 / 0 → 22 / 37 | 0 → 0 | 5.75 / 5.73 → 7.55 / 8.06 | won / won | — |
+
+- **Fights take more shots where the tough families are:** Station 390 → 425, Ruins 544 → 704. Kills and clears hold.
+- **The Jungle ravine** needs one more emergency lock release than before: evasive elves stretch the fight.
+- **Gold per kill** rises 25–35% on the Jungle and the Ruins, where enemies take about twice the hits. End gold moves less, because the bot spends more in the Armory.
+- The FIREFIGHT numbers are from the first tuning (before the pull-back). Survival's 0.85× gold multiplier was already in.
+- **Evidence:** all of this is bots and tests. No human has played the new behaviours yet.
+
+**Browser suite:**
+
+- **`--only=tactics`:** the elf's toughness, tell, leap, evasion, recovery and bait-then-punish follow-up; no dodge when too close or under a deck; a lance abandoned for the leap; the ladder leap. The dinosaur's bite windup, damage, exposed recovery, the whiff when you step back, and the per-weapon exposed multipliers. The Sentry's health, no knockback, plating from front, back, grenade and brace, the vent and its window, and pressure. One reward per defeat. Counterplay on phones (390×844 and 844×390) with the real Fire button and move stick: plating against vent damage, baiting the elf's leap and then connecting, and stepping out of the dinosaur's bite.
+- **`--only=combat`:** the unchanged families keep their earlier tuning exactly. Every family has its own row, the tough ones pay more, and each game type scales drops as above.
+- **`--only=ffmodes`:** defender route posts, interceptors while you carry, staggered raiders, the chase cap, and guard rotation to the next terminal and to extraction.
 
 ## Combat and economy tuning
 

@@ -291,9 +291,18 @@
   const TYPES = ['survival', 'ctf', 'infiltrate'];
   const RULES = {
     ctf: { CAPTURES: 3, TIME_MS: 300000, RETURN_MS: 20000, DROP_DAMAGE: 40, TOUCH: 28, BASE_HALF: 56, AGGRO: 380,
-      defenders: { easy: 2, normal: 3, hard: 4 }, raiders: { easy: 1, normal: 2, hard: 2 }, respawnMs: { defender: 9000, raider: 12000 } },
+      defenders: { easy: 2, normal: 3, hard: 4 }, raiders: { easy: 1, normal: 2, hard: 2 }, respawnMs: { defender: 9000, raider: 12000, interceptor: 6000 },
+      // Interceptors: while the player carries their flag, this many hostiles
+      // (defenders first, then fresh ones from the lanes) pursue the carrier.
+      interceptors: { easy: 1, normal: 2, hard: 2 },
+      // Raiders start their runs one at a time, this far apart.
+      raidGapMs: { easy: 6000, normal: 4500, hard: 3500 } },
     infiltrate: { TARGETS: 3, DISABLE_MS: 3000, TIME_MS: 360000, RANGE: 44, EXTRACT_HALF: 60, AGGRO: 340,
-      guards: { easy: 1, normal: 2, hard: 2 }, hunterMs: { easy: 30000, normal: 24000, hard: 18000 }, alarmHunterMs: 9000 }
+      guards: { easy: 1, normal: 2, hard: 2 }, hunterMs: { easy: 30000, normal: 24000, hard: 18000 }, alarmHunterMs: 9000 },
+    // Bounded coordination: at most this many objective hostiles leave their
+    // post or route to chase the player at once (interceptors and hunters
+    // first); the rest hold.
+    CHASE_CAP: { easy: 2, normal: 3, hard: 4 }
   };
   const PLACE = { minBaseDistance: 900, minTargetSpacing: 300, minTargetFromStart: 380, ladderClear: 44, edge: 60, extractInset: 200 };
 
@@ -346,6 +355,7 @@
         (t.posts || []).forEach((p, k) => ok(p, `target ${i + 1} guard post ${k + 1}`));
       });
       ok(obj.extract, 'extraction');
+      (obj.extractPosts || []).forEach((p, i) => ok(p, `extraction post ${i + 1}`));
     }
     return reasons;
   }
@@ -370,6 +380,24 @@
       }
       return out;
     };
+    // Defender posts on the routes into their base: ladder heads and feet
+    // nearby (where the player climbs in), the floor on the approach from the
+    // player's side, then the base itself. Each is tagged with its route.
+    const routePosts = (base, n) => {
+      const toward = Math.sign(sx - base.x) || 1;
+      const pool = list.filter(p => Math.abs(p.x - base.x) <= 420 && Math.abs(p.x - base.x) >= 50 && Math.abs(p.x - sx) >= 420).map(p => {
+        const lad = layout.ladders.find(l => Math.abs(l.x + (l.width || 16) / 2 - p.x) < 110 && (Math.abs(l.top - p.y) < 1 || Math.abs(l.bottom - p.y) < 1));
+        const approach = p.y === base.y && (p.x - base.x) * toward > 0;
+        const route = lad ? 'ladder' : approach ? 'approach' : 'base';
+        return { ...p, route, score: Math.abs(p.x - base.x) * 0.4 + Math.abs(p.y - base.y) * 0.2 - (lad ? 150 : 0) - (approach ? 90 : 0) };
+      }).sort((a, b) => a.score - b.score);
+      const out = [];
+      for (const p of pool) {
+        if (out.length >= n) break;
+        if (out.every(q => Math.abs(q.x - p.x) >= 80 || q.y !== p.y)) { const { score, ...post } = p; out.push(post); }
+      }
+      return out;
+    };
     let objectives;
     if (type === 'ctf') {
       const playerBase = { x: sx, y: m.start.y, region: startS.id };
@@ -378,7 +406,7 @@
       // as far from yours as the arena allows.
       const far = list.filter(p => p.y === m.start.y && farther(p) >= PLACE.minBaseDistance).sort((a, b) => farther(b) - farther(a));
       const enemyBase = far[0] || null;
-      const posts = enemyBase ? postsNear(enemyBase, 4, 360, [enemyBase]) : [];
+      const posts = enemyBase ? routePosts(enemyBase, 4) : [];
       objectives = { side, playerBase, enemyBase, posts, raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]) };
     } else {
       // Terminals on the far side, nearest first and spaced apart; then
@@ -397,7 +425,10 @@
       for (const t of targets) t.posts = postsNear(t, RULES.infiltrate.guards.hard, 300, [t]);
       const ex = side > 0 ? PLACE.extractInset : W - PLACE.extractInset;
       const extract = list.filter(p => p.y === m.start.y && (p.x - sx) * side < 0).sort((a, b) => Math.abs(a.x - ex) - Math.abs(b.x - ex))[0] || null;
-      objectives = { side, targets, extract };
+      // Where guards hold once the alarm sounds: the approaches to extraction.
+      const extractPosts = extract ? list.filter(p => Math.abs(p.x - extract.x) <= 340 && Math.abs(p.x - extract.x) >= 80 && Math.abs(p.x - sx) >= 300)
+        .sort((a, b) => Math.abs(a.x - extract.x) - Math.abs(b.x - extract.x)).filter((p, i, arr) => arr.slice(0, i).every(q => Math.abs(q.x - p.x) >= 70 || q.y !== p.y)).slice(0, 3) : [];
+      objectives = { side, targets, extract, extractPosts };
     }
     const reasons = checkObjectives(type, objectives, layout, m, SS);
     return { ok: !reasons.length, reasons, objectives };
@@ -423,7 +454,8 @@
     }
     const span = farEnd - (sx + side * PLACE.minTargetFromStart);
     const targets = [0, 0.5, 1].map(f => { const t = at(sx + side * PLACE.minTargetFromStart + span * f); t.posts = [at(t.x + side * 90), at(t.x - side * 90)]; return t; });
-    return { side, targets, extract: at(nearEnd), floor: true };
+    const extract = at(nearEnd);
+    return { side, targets, extract, extractPosts: [at(extract.x + side * 140), at(extract.x + side * 260)], floor: true };
   }
 
   // Build an arena: the seed's arena if it validates (and, for an objective
