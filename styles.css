@@ -244,7 +244,16 @@ body[data-effects="reduced"] .title-light { display: none; }
 .boot-status:not([data-state="loading"]) .spinner { display: none; }
 .boot-status[data-state="ready"] { color: var(--cleared); }
 .boot-status[data-state="partial"], .boot-status[data-state="slow"] { color: var(--amber); }
-.boot-status[data-state="ready"]::before { content: "✓"; }
+.boot-status[data-state="ready"]::before, .boot-status[data-state="complete"]::before, .boot-status[data-state="offline"]::before { content: "✓"; }
+.boot-status[data-state="complete"], .boot-status[data-state="offline"] { color: var(--cleared); }
+.boot-status[data-state="complete"] .spinner, .boot-status[data-state="offline"] .spinner { display: none; }
+/* Download progress under the status: the first playable scene, then the other missions. */
+.boot-progress { display: flex; align-items: center; gap: .6em; margin-top: .35em; font-size: .82em; color: #b6c0ca; }
+.boot-progress-bar { flex: 1; height: 5px; background: #222a33; border-radius: 3px; overflow: hidden; min-width: 8em; }
+.boot-progress-fill { display: block; height: 100%; width: 0; background: var(--amber); transition: width .2s linear; }
+.boot-progress[data-phase="rest"] .boot-progress-fill { background: var(--cyan); }
+.boot-progress[data-phase="done"] { display: none; }
+.boot-progress-text { font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .boot-status .spinner { border-top-color: var(--cyan); border-right-color: var(--cyan); } }
 .launch-panel h1 {

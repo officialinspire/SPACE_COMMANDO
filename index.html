@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="commando-build" content="2026.11.30.100">
+  <meta name="commando-build" content="2026.12.01.2">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0a1019">
   <title>SPACE COMMANDO | Orbital Station Shooter</title>
@@ -20,8 +20,16 @@
   <meta name="twitter:description" content="Fight through a breached orbital station in this military sci-fi side-scroller from INSPIRE.">
   <meta name="twitter:image" content="https://officialinspire.github.io/SPACE_COMMANDO/assets/ui/orbital-breach-social.jpg">
   <meta name="twitter:image:alt" content="An armored commando looks out through a breached orbital hangar.">
+  <!-- Installable: the manifest, its icons and the service worker (sw.js) all resolve inside /SPACE_COMMANDO/. -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Commando">
   <link rel="preload" href="assets/fonts/BarlowCondensed-Bold.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2026.11.30.100">
+  <link rel="stylesheet" href="styles.css?v=2026.12.01.2">
 </head>
 <body data-boot="start">
   <main class="game-shell">
@@ -130,6 +138,11 @@
       <!-- Real readiness of the game script and its sprite atlases; Tap to
            start works throughout. Announced once per change. -->
       <p id="boot-status" class="boot-status" role="status" data-state="loading"><span class="spinner" aria-hidden="true"></span><span class="boot-status-text">Loading game data…</span></p>
+      <!-- Real download progress (preload.js): the first playable scene, then the other missions. Not announced per step. -->
+      <div class="boot-progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <span class="boot-progress-bar"><span class="boot-progress-fill"></span></span>
+        <span class="boot-progress-text" aria-hidden="true">0%</span>
+      </div>
       <!-- Check for update: compares this page's build with the published
            release marker (version.json) and, on request, reloads the newer
            build. It never starts the game and never reloads on its own. -->
@@ -161,20 +174,44 @@
       const statusText = status.querySelector('.boot-status-text');
       const STATUS = {
         loading: 'Loading game data…',
-        ready: 'Ready',
+        ready: 'Ready · getting the other missions',
         partial: 'Ready · some art is still on its way',
-        slow: 'Still loading · you can start now'
+        slow: 'Still loading · you can start now',
+        offline: 'Ready · playable offline',
+        complete: 'Ready'
       };
       function setStatus(state) {
         if (status.dataset.state === state) return;
+        status.dataset.prev = status.dataset.state;
         status.dataset.state = state;
         statusText.textContent = STATUS[state];
       }
       const slowTimer = setTimeout(() => { if (status.dataset.state === 'loading') setStatus('slow'); }, 15000);
-      document.addEventListener('commando-assets', event => {
+      // Ready once the sprite atlases (commando-assets) and the first playable
+      // scene's art and audio (preload.js) are in; the bar then follows the
+      // rest. Tap to start works throughout.
+      const bar = document.querySelector('.boot-progress');
+      const fill = bar.querySelector('.boot-progress-fill');
+      const pct = bar.querySelector('.boot-progress-text');
+      let atlases = null, pre = null;
+      function syncBoot() {
+        if (pre) {
+          const shown = pre.first.ready ? pre.overall : pre.first;
+          const n = Math.floor(shown.progress * 100);
+          fill.style.width = n + '%';
+          pct.textContent = pre.first.ready ? `All missions ${n}%` : `${n}%`;
+          bar.setAttribute('aria-valuenow', String(n));
+          bar.dataset.phase = pre.overall.ready ? 'done' : pre.first.ready ? 'rest' : 'first';
+        }
+        if (!atlases || (pre && !pre.first.ready && !pre.failedList)) return;
         clearTimeout(slowTimer);
-        setStatus(event.detail?.complete ? 'ready' : 'partial');
-      });
+        if (!atlases.complete || (pre && pre.groups.boot.failed + pre.groups.station.failed > 0)) setStatus('partial');
+        else if (!pre || pre.failedList) setStatus('complete');
+        else if (pre.overall.ready) setStatus(navigator.serviceWorker?.controller ? 'offline' : 'complete');
+        else setStatus('ready');
+      }
+      document.addEventListener('commando-assets', event => { atlases = event.detail || {}; syncBoot(); });
+      document.addEventListener('commando-preload', event => { pre = event.detail; syncBoot(); });
       // A layer leaving fades as an inert ghost and is hidden by a timer
       // (never by animationend alone); reduced motion hides it at once.
       const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.hidden;
@@ -218,6 +255,8 @@
 
       function begin() {
         if (document.body.dataset.boot !== 'start') return;
+        // The new build is taking over (a moment): the tap waits for it.
+        if (upStatus.dataset.state === 'applying' && swApplying) return;
         // Starting mid-check or mid-update: this build plays, and the pending
         // check or navigation is dropped.
         upToken++;
@@ -256,6 +295,32 @@
         return 0;
       };
       let upToken = 0, upTarget = null;
+      // ---- The service worker (sw.js, scoped to this folder): offline play,
+      // and the update path. A new build installs in the background and waits;
+      // it takes over only from here, on Update now, never mid-play.
+      let swReg = null, swApplying = false;
+      const swReady = ('serviceWorker' in navigator && location.protocol !== 'file:')
+        ? navigator.serviceWorker.register('sw.js', { scope: './' }).then(reg => {
+            swReg = reg;
+            window.commandoSW = reg;
+            // A build that installed while the last session played: offer it here.
+            if (reg.waiting && onSplash()) checkUpdate();
+            return reg;
+          }).catch(() => null)
+        : Promise.resolve(null);
+      // Resolves with the waiting worker once the newer build has installed (or null).
+      function installedUpdate(reg, ms = 45000) {
+        if (reg.waiting) return Promise.resolve(reg.waiting);
+        return new Promise(resolve => {
+          const timer = setTimeout(() => resolve(reg.waiting || null), ms);
+          const watch = worker => worker && worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed') { clearTimeout(timer); resolve(reg.waiting || worker); }
+            else if (worker.state === 'redundant') { clearTimeout(timer); resolve(reg.waiting || null); }
+          });
+          watch(reg.installing);
+          reg.addEventListener('updatefound', () => watch(reg.installing), { once: true });
+        });
+      }
       const onSplash = () => document.body.dataset.boot === 'start';
       function setUpdate(state, build = '') {
         upStatus.dataset.state = state;
@@ -280,8 +345,18 @@
           const marker = await response.json();
           if (!marker || typeof marker.build !== 'string' || !/^\d+(\.\d+)*$/.test(marker.build)) throw new Error('bad marker');
           if (token !== upToken || !onSplash()) return;
-          if (BUILD && compareBuild(marker.build, BUILD) > 0) { upTarget = marker.build; setUpdate('available', marker.build); }
-          else setUpdate('current', BUILD || marker.build);
+          if (BUILD && compareBuild(marker.build, BUILD) > 0) {
+            upTarget = marker.build;
+            const reg = swReg || await swReady;
+            if (reg?.active) {
+              // Offline-capable: the new build must install (shell checked) before it is offered.
+              await reg.update().catch(() => {});
+              const waiting = await installedUpdate(reg);
+              if (token !== upToken || !onSplash()) return;
+              if (!waiting) { setUpdate('propagating', marker.build); return; }
+            }
+            setUpdate('available', marker.build);
+          } else setUpdate('current', BUILD || marker.build);
         } catch {
           if (token === upToken && onSplash()) setUpdate('error');
         } finally { clearTimeout(timer); }
@@ -294,7 +369,22 @@
         const url = new URL(location.href);
         url.searchParams.set('cu', upTarget);
         url.searchParams.set('cb', Date.now().toString(36));
-        location.replace(url.href);
+        const go = () => location.replace(url.href);
+        const waiting = swReg?.waiting;
+        if (!waiting) { go(); return; }
+        // The waiting build takes over, then the page reloads into it, once.
+        // Saves (localStorage) are untouched; the old build's cache goes.
+        swApplying = true;
+        // Nothing may keep the old build busy while the new one takes over:
+        // the game stops its music and sound (streams through the worker), and
+        // any load still in flight is dropped.
+        document.dispatchEvent(new Event('commando-update-applying'));
+        window.stop?.();
+        let done = false;
+        const once = () => { if (done) return; done = true; go(); };
+        navigator.serviceWorker.addEventListener('controllerchange', once, { once: true });
+        setTimeout(once, 10000);
+        waiting.postMessage({ type: 'activate' });
       }
       upButton.addEventListener('click', event => {
         event.stopPropagation();
@@ -339,11 +429,12 @@
       });
     })();
   </script>
-  <script src="combat-audio.js?v=2026.11.30.100"></script>
-  <script src="station-layout.js?v=2026.11.30.100"></script>
-  <script src="missions.js?v=2026.11.30.100"></script>
-  <script src="story.js?v=2026.11.30.100"></script>
-  <script src="firefight.js?v=2026.11.30.100"></script>
-  <script src="index.js?v=2026.11.30.100"></script>
+  <script src="preload.js?v=2026.12.01.2"></script>
+  <script src="combat-audio.js?v=2026.12.01.2"></script>
+  <script src="station-layout.js?v=2026.12.01.2"></script>
+  <script src="missions.js?v=2026.12.01.2"></script>
+  <script src="story.js?v=2026.12.01.2"></script>
+  <script src="firefight.js?v=2026.12.01.2"></script>
+  <script src="index.js?v=2026.12.01.2"></script>
 </body>
 </html>

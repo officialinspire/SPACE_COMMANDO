@@ -1334,6 +1334,11 @@
     }
 
     window.commandoMusic = { tracks: music, director, wanted: wantedMusic, state: wantedState, playing: () => director.current, duck: musicDuck };
+    // Update now (from the title): every track stops and lets go of its stream, so the old build's worker is idle for the handover.
+    document.addEventListener('commando-update-applying', () => {
+      for (const track of Object.values(music)) { stopTrack(track); try { track.audio.removeAttribute('src'); track.audio.load(); } catch {} track.srcSet = false; }
+      stopEffects();
+    });
 
     // Menu music starts after the intro video ends (see index.html), so the
     // two never overlap.
@@ -1725,10 +1730,10 @@
         if (e.key === 'Enter') {
           const picked = STAGES[mapPick].id;
           if (mapRow < STAGES.length) { mapPick = mapRow; uiCue('tick'); }
-          else if (mapRow === STAGES.length) { uiCue('confirm'); continueCampaign(); }
+          else if (mapRow === STAGES.length) { uiCue('confirm'); prepareStage(campaign.entry?.stage || 'station', continueCampaign); }
           // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
-          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); startQuickplay(picked); }
-          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); startFirefight(picked); }
+          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); if (campaign.unlocked.includes(picked)) prepareStage(picked, () => startQuickplay(picked)); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => startFirefight(picked)); }
           else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           uiCue('back');
@@ -2310,6 +2315,30 @@
       return Boolean(surface) && ![...layout.solids, ...shut].some(o => rectIntersect(body, o));
     }
 
+    // ---- A stage starts once its art and audio are in (preload.js puts that
+    // stage first in its queue). Until then the Star Map says so, with real
+    // progress; a file that failed after its retries doesn't hold the start
+    // (the game's fallbacks cover it). One request at a time.
+    let preparing = null;
+    function prepareStage(id, go) {
+      const P = window.commandoPreload;
+      if (preparing) return;
+      if (!P || !id || P.ready(id)) { go(); return; }
+      preparing = { id, name: stageById(id)?.name || id, from: gameState };
+      syncMenu();
+      P.ensure(id).then(() => {
+        const p = preparing;
+        preparing = null;
+        if (p && gameState === p.from) go(); else syncMenu();
+      });
+    }
+    function preparingText() {
+      if (!preparing) return '';
+      const g = window.commandoPreload?.status().groups[preparing.id];
+      return `Preparing ${preparing.name} · ${Math.floor((g?.progress || 0) * 100)}%`;
+    }
+    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'gameover')) syncMenu(); });
+
     function continueCampaign() {
       const entry = campaign.entry;
       if (entry) startStage('campaign', entry.stage, entry.seed, entry.loadout, entry.elapsed || 0, entry.checkpoint);
@@ -2393,7 +2422,7 @@
           : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
         firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
-        cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
+        cleared: [[`Continue to ${next?.name}`, () => prepareStage(next?.id, continueCampaign)], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
       // Each clear screen is a new entry for its cue; a completion starts the credits.
@@ -9008,7 +9037,7 @@
       fire.name.textContent = `FIREFIGHT · ${picked.name}`;
       fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
       fire.row.setAttribute('aria-disabled', String(!fireOpen));
-      mapParts.notice.textContent = storageNotice;
+      mapParts.notice.textContent = preparing ? preparingText() : storageNotice;
     }
 
     function addMenuRow(parent, label, index, detail) {

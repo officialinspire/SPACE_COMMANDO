@@ -11,6 +11,11 @@
 //                         `?v=<build>` on the stylesheet and every script
 //   - index.js            reads the meta and adds `?v=<build>` to the data
 //                         manifests it fetches
+//   - runtime-assets.json the runtime asset inventory (tools/assets.mjs) with
+//                         each file's size and hash: the preload queue's list
+//                         and what the service worker keeps across builds
+//   - sw.js               `const BUILD = '…'`: a new build is a new worker and
+//                         a new cache (the old one is kept until it activates)
 // The check fails when a busted file changed without a release (its hash in
 // version.json is stale), when the HTML and the marker disagree, or when a
 // reference in index.html is missing its `?v=`. Build IDs are
@@ -19,13 +24,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { manifest as assetManifest } from './assets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Files whose changes a release must carry (served with ?v=<build>).
 export const BUSTED = ['styles.css', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'index.js',
   'assets/sprites/manifest.json', 'assets/environments/manifest.json', 'assets/sprites/expansion-enemies/manifest.json', 'assets/ui/weapon-icons/manifest.json',
-  'assets/sprites/squad-leader/manifest.json'];
-const HTML_REFS = ['styles.css', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'index.js'];
+  'assets/sprites/squad-leader/manifest.json', 'preload.js', 'runtime-assets.json', 'manifest.webmanifest'];
+const HTML_REFS = ['styles.css', 'preload.js', 'combat-audio.js', 'station-layout.js', 'missions.js', 'story.js', 'firefight.js', 'index.js'];
 
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const hash = f => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, f))).digest('hex').slice(0, 12);
@@ -51,6 +57,12 @@ export function check() {
     else if (m[2] !== meta) problems.push(`index.html references ${ref} without ?v=${meta}`);
   }
   if (!/BUILD_QUERY/.test(read('index.js'))) problems.push('index.js no longer versions its manifest fetches');
+  const swBuild = /const BUILD = '([^']*)';/.exec(read('sw.js'))?.[1];
+  if (swBuild !== meta) problems.push(`sw.js build ${swBuild} ≠ ${meta}`);
+  try {
+    const want = JSON.stringify(assetManifest(meta));
+    if (read('runtime-assets.json').trim() !== want) problems.push('runtime-assets.json is out of date (run node tools/release.mjs)');
+  } catch (e) { problems.push('runtime assets: ' + e.message); }
   for (const f of BUSTED) if (marker && marker.files?.[f] !== hash(f)) problems.push(`${f} changed since build ${marker?.build} (run node tools/release.mjs)`);
   return { ok: !problems.length, problems, build: meta };
 }
@@ -67,6 +79,8 @@ function release() {
   else html = html.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n  <meta name="commando-build" content="${build}">`);
   for (const ref of HTML_REFS) html = html.replace(new RegExp(`((?:href|src)=")${esc(ref)}(\\?v=[^"]*)?"`), `$1${ref}?v=${build}"`);
   fs.writeFileSync(path.join(ROOT, 'index.html'), html);
+  fs.writeFileSync(path.join(ROOT, 'sw.js'), read('sw.js').replace(/const BUILD = '[^']*';/, `const BUILD = '${build}';`));
+  fs.writeFileSync(path.join(ROOT, 'runtime-assets.json'), JSON.stringify(assetManifest(build)));
   const files = Object.fromEntries(BUSTED.map(f => [f, hash(f)]));
   fs.writeFileSync(path.join(ROOT, 'version.json'), JSON.stringify({ build, files }, null, 2) + '\n');
   const result = check();

@@ -711,6 +711,77 @@ No emergency lock releases occurred after the change.
   - a missing video.
 - **The playthrough bot** reads on (one Next per line) and logs the lines read.
 
+## Preload, install and offline play
+
+**The runtime asset inventory** (`tools/assets.mjs` → `runtime-assets.json`, written by `node tools/release.mjs`)
+
+- **How it's built:** every file Campaign, Quickplay and FIREFIGHT can load, resolved from the game's own data. That covers:
+  - `index.html` and `styles.css`;
+  - the sprite, environment, expansion, Squad Leader and weapon-icon manifests;
+  - the music table;
+  - each stage's scenes, stills, speakers' portraits and films;
+  - the combat sound clips.
+
+  Each file is listed with its size and hash.
+- **What's left out:** source sheets (`assets/characters`, `assets/environments/source`), the PNG and MP4 originals at the root, the emblem's SVG sources, and unused exports (for example `portrait-analyst-remains`, the title-reveal clips).
+- **Groups, in preload order:**
+
+  | Group | Files | Size |
+  | --- | --- | --- |
+  | `shell` (the page, code, styles, fonts, data manifests, icons, title art, studio intro) | 30 | 1.4 MB |
+  | `boot` (atlases, weapon icons, Squad Leader, star map, combat sound, menu theme) | 24 | 4.6 MB |
+  | `station` | 13 | 13.7 MB |
+  | `jungle` | 8 | 10.7 MB |
+  | `cyber` | 13 | 12.9 MB |
+  | `desert` | 9 | 15.9 MB |
+  | `films` (the hauler reveal) | 1 | 1.6 MB |
+  | `fallback` (the legacy parallax, music and HTML-audio effects: never preloaded) | 10 | 15.3 MB |
+
+- **Checks:** a node check keeps the list current and shipped-only. The smoke group `pwa` loads every stage in all three modes and checks that each requested file is listed.
+
+**The preload queue** (`preload.js`, from the title screen)
+
+- **Order and limit:** boot, then the four stages in campaign order, then the later films, with at most three requests at a time. A stage that's asked for jumps the queue.
+- **Reuse:** each file is read through once into the service worker's cache (or the HTTP cache), so the game's own loaders find it and nothing downloads twice.
+- **Failures:** a failed or stalled file (30 s without a byte) is retried twice, then counted as failed, and the game's fallback covers it.
+- **Save-Data:** only boot and Station come ahead of time.
+- **Progress:** bytes read over bytes listed. The title shows the first playable scene's percentage, then "All missions N%". The status line reads:
+  - "Ready · getting the other missions", then "Ready · playable offline";
+  - or "Ready · some art is still on its way" after a failure.
+
+  Tap to start and the studio intro (Skip) work throughout.
+- **The stage gate:** Continue (and Quickplay, FIREFIGHT and the clear screen's Continue) starts a stage once its group has settled. Until then the Star Map shows "Preparing <stage> · N%".
+- **Audio:** it unlocks on the first gesture, as before. The sound clips decode once the context exists, and the music elements stream from the cache.
+
+**Installable and offline** (`manifest.webmanifest`, `icons/`, `sw.js`)
+
+- **The emblem:** an original slate helmet with an amber visor (`icons/emblem.svg`). It comes as 192 and 512 standard icons (rounded tile with an amber ring), 192 and 512 maskable icons (full bleed, inside the 80% safe zone), a 180 Apple touch icon and a 32 favicon.
+- **The manifest:** `start_url` and `scope` are `./`, with `display: fullscreen`. Every URL is relative, so it lives at `/SPACE_COMMANDO/`.
+- **The service worker** (`sw.js`, scope `./`; its `BUILD` is stamped by the release):
+  - **Install:** precaches the shell fresh, and refuses a page that isn't its build, as a CDN still propagating may serve. It carries over every runtime file whose hash is unchanged from the previous build's cache.
+  - **Navigation:** served from the cached page.
+  - **Assets:** cache-first, with the query ignored. Byte ranges for audio and video are answered from the cached file (206).
+  - **Never cached:** `version.json` and the worker itself.
+  - **Background caching** isn't held with `waitUntil`. It was at first, and that kept an outgoing build alive while music streamed, which stalled an update's activation and hung the reload; the `pwaupdate` group covers it.
+- **Updating** (the existing Check for update):
+  - **Check:** compares `version.json`. A newer build must install in the worker, with its shell checked, before it is offered as "Update available · build N"; otherwise it reads "still reaching this server".
+  - **Update now (title only):** the waiting build takes over and the page reloads once into it ("Updated to build N"). Saves in localStorage are untouched, and only the new build's cache is left.
+  - **Mid-play:** a build that installs while you play just waits. The next visit to the title offers it, or it activates once every window of the old build has closed.
+
+**Smoke groups**
+
+- **`pwa`:**
+  - cold start: real progress, Station first, three at a time, "playable offline";
+  - installability: manifest, icons, scope, and Chromium's own installability errors (none);
+  - offline relaunch: a film range from the cache, the campaign starting, and the film or its docking still;
+  - the inventory against every request in every mode;
+  - asset failures: retries, a partial status, the Jungle starting on fallbacks;
+  - the stage gate's "Preparing … N%".
+- **`pwaupdate`:** an older build serving, then the repository published under it:
+  - mid-play, the new build installs and waits, the game carries on, and unchanged media isn't fetched again;
+  - on the title, Update available, then Update now, then the new build once, with the save kept and one cache left.
+- **Other groups** block the service worker and give the queue an empty list, so they test the game rather than the download.
+
 ## Audio auditions
 
 - **`node tests/audio-audition.mjs --out=DIR`** plays five scenarios in real time with an autopilot, recording the game's own output where it reaches the speakers: the Web Audio sound-effects output (after the limiter) and the music elements.

@@ -12,7 +12,10 @@
 // Needs Playwright with Chromium: `npm i --no-save playwright && npx playwright install chromium`
 // (or a global install). Exits non-zero on any failure.
 import { createRequire } from 'node:module';
-import { start } from './serve.mjs';
+import { start, ROOT as REPO } from './serve.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import pathMod from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
 // Route patterns match the URL's path, whatever its query (the release's ?v=<build>).
@@ -35,10 +38,15 @@ const BASE = '/SPACE_COMMANDO/';
 // A page on the build. `films: false` empties the stage-entry films (for
 // groups that drive stage entries directly); `boot: true` taps through the
 // splash and skips the intro as a player would.
-async function page({ base = BASE, device, viewport, films = true, boot = true, block = [], init, initArg, reducedMotion } = {}) {
+// `sw: true` lets the service worker run (it serves index.js from its cache,
+// so the test hook below then only reaches what the network serves);
+// `preload: true` gives the preload queue the real asset list (otherwise an
+// empty one, so a page doesn't download the whole game for every test).
+async function page({ base = BASE, device, viewport, films = true, boot = true, block = [], init, initArg, reducedMotion, sw = false, preload = false, context: shared } = {}) {
   const ctxOpts = device ? { ...devices[device] } : { viewport: viewport || { width: 1280, height: 720 } };
   if (device && viewport) ctxOpts.viewport = viewport;
-  const context = await browser.newContext(ctxOpts);
+  if (!sw) ctxOpts.serviceWorkers = 'block';
+  const context = shared || await browser.newContext(ctxOpts);
   if (!films) await context.addInitScript(() => { let v; Object.defineProperty(window, 'SpaceStory', { configurable: true, get: () => v, set: x => { v = x; if (x) x.FILMS = {}; } }); });
   if (init) await context.addInitScript(init, initArg);
   const p = await context.newPage();
@@ -55,6 +63,9 @@ async function page({ base = BASE, device, viewport, films = true, boot = true, 
     route.fulfill({ response: resp, body, headers: { ...resp.headers(), 'content-type': 'text/javascript' } });
   });
   for (const pattern of block) await p.route(globPath(pattern), r => r.abort());
+  if (!preload) await p.route(globPath(`**${base}runtime-assets.json`), async route => {
+    const resp = await route.fetch(); const m = await resp.json(); route.fulfill({ response: resp, body: JSON.stringify({ ...m, files: m.files.filter(f => f.g === 'shell') }) });
+  });
   await p.goto(ORIGIN + base);
   // Story pacing in the game is press-paced (one line per Next). Most groups
   // test other things, so the harness presses Next for them at the old
@@ -3199,6 +3210,155 @@ const GROUPS = {
   },
 
   // ---------------------------------------- startup traffic and frame pacing
+  // ---------------------------------------- preload, install and offline
+  // The runtime asset inventory against what the game really loads; the
+  // bounded preload queue (order, limit, progress, retries, the stage gate);
+  // installability; offline relaunch with cinematic playback or fallback;
+  // and an update from an older build that never interrupts play.
+  async pwa() {
+    const assetList = JSON.parse(fs.readFileSync(pathMod.join(REPO, 'runtime-assets.json'), 'utf8'));
+    const listed = new Set(assetList.files.map(f => f.p));
+    const BUILD = assetList.build;
+    // ---- Cold start: real progress, the first playable scene first, three at a time, then everything.
+    {
+      const g = await page({ sw: true, preload: true, boot: false });
+      const samples = [];
+      for (let i = 0; i < 240; i++) {
+        const s = await g.page.evaluate(() => { const st = window.commandoPreload?.status(); return { state: document.getElementById('boot-status').dataset.state, now: document.querySelector('.boot-progress').getAttribute('aria-valuenow'), first: st ? st.first.progress : 0, firstReady: st?.first.ready, all: st ? st.overall.progress : 0, ready: st?.overall.ready, max: st?.maxActive || 0,
+          desert: st ? st.groups.desert.progress : 0, ctrl: Boolean(navigator.serviceWorker.controller) }; });
+        samples.push(s); if (s.ready) break; await wait(250);
+      }
+      const at = samples.findIndex(s => s.firstReady), last = samples.at(-1);
+      const rising = samples.every((s, i) => !i || s.all >= samples[i - 1].all - 1e-9);
+      check('preload cold start: real byte progress rises from 0 to 100%, three requests at most at a time; the first playable scene (boot set and Station) is in before the later missions; the title then reads "Ready · playable offline"', samples[0].all < 0.5 && rising && last.ready && last.max > 0 && last.max <= 3 && at >= 0 && samples[at].desert < 1 && last.state === 'offline' && last.ctrl, JSON.stringify({ n: samples.length, first: samples[0], atFirst: samples[at], last }));
+      // Installable: the manifest and its icons, the worker's scope, Chromium's own verdict.
+      const inst = await g.page.evaluate(async () => {
+        const link = document.querySelector('link[rel="manifest"]'); const res = await fetch(link.href); const m = await res.json();
+        const base = new URL(link.href);
+        const icons = await Promise.all(m.icons.map(ic => new Promise(r => { const im = new Image(); im.onload = () => r({ src: ic.src, purpose: ic.purpose, w: im.naturalWidth, sizes: ic.sizes }); im.onerror = () => r({ src: ic.src, w: 0 }); im.src = new URL(ic.src, base).href; })));
+        const reg = await navigator.serviceWorker.getRegistration();
+        return { type: res.headers.get('content-type'), start: new URL(m.start_url, base).href, scope: new URL(m.scope, base).href, display: m.display, icons, swScope: reg?.scope, swScript: reg?.active?.scriptURL, rel: [m.start_url, m.scope, ...m.icons.map(i => i.src)].every(u => !u.startsWith('/') && !/^https?:/.test(u)) };
+      });
+      const cdp = await g.context.newCDPSession(g.page);
+      const errs = await cdp.send('Page.getInstallabilityErrors').then(r => r.installabilityErrors.map(e => e.errorId)).catch(e => ['cdp: ' + e.message]);
+      const scope = ORIGIN + BASE;
+      check('install: the manifest (relative URLs) starts and is scoped at /SPACE_COMMANDO/; 192 and 512 icons in both standard and maskable form load at their sizes; the worker is registered with that scope; Chromium reports no installability errors', inst.start === scope && inst.scope === scope && inst.swScope === scope && inst.swScript === scope + 'sw.js' && inst.rel && ['any', 'maskable'].every(pp => [192, 512].every(sz => inst.icons.some(i => i.purpose === pp && i.w === sz))) && !errs.length, JSON.stringify({ inst, errs }));
+      // Offline relaunch: from the worker's cache, same build; the campaign starts; the film plays from cache or falls back to its still.
+      await g.context.setOffline(true);
+      await g.page.reload();
+      await g.page.waitForFunction(() => document.getElementById('boot-status').dataset.state === 'offline', null, { timeout: 20000 }).catch(() => {});
+      const off = await g.page.evaluate(async () => { const r = await fetch('assets/cinematics/station-hangar-approach.mp4', { headers: { Range: 'bytes=1000-1999' } }); return { build: document.querySelector('meta[name="commando-build"]').content, state: document.getElementById('boot-status').dataset.state, film: r.status, len: (await r.arrayBuffer()).byteLength, range: r.headers.get('content-range') }; });
+      await g.page.click('#launch-game'); await g.page.click('#skip-intro', { timeout: 5000 }).catch(() => {});
+      await g.page.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
+      await g.page.locator('.menu-layer button', { hasText: 'Star map' }).click(); await wait(300);
+      await g.page.locator('.menu-layer .action-campaign').click();
+      await g.page.waitForFunction(() => ['cinematic', 'scene'].includes(document.body.dataset.state), null, { timeout: 15000 }).catch(() => {});
+      const st0 = await g.page.evaluate(() => document.body.dataset.state);
+      // The film: played (it holds on Continue at its end) or, where this browser can't play it, the docking still.
+      await g.page.waitForFunction(() => document.body.dataset.state === 'scene' || document.getElementById('film-skip').textContent === 'Continue', null, { timeout: 30000 }).catch(() => {});
+      if (await g.page.evaluate(() => document.body.dataset.state === 'cinematic')) await g.page.keyboard.press('Enter');
+      await g.page.waitForFunction(() => document.body.dataset.state === 'scene', null, { timeout: 10000 }).catch(() => {});
+      await g.page.waitForFunction(() => document.querySelector('.scene-art').naturalWidth > 0, null, { timeout: 8000 }).catch(() => {});
+      const st1 = await g.page.evaluate(() => ({ state: document.body.dataset.state, art: document.querySelector('.scene-art').getAttribute('src'), loaded: document.querySelector('.scene-art').naturalWidth > 0 }));
+      check('offline relaunch: the page, the build and every asset come from the worker\'s cache; a film byte range is answered (206); the campaign starts; the approach film plays or falls back, and the docking still shows', off.build === BUILD && off.state === 'offline' && off.film === 206 && off.len === 1000 && /^bytes 1000-1999\//.test(off.range) && st0 === 'cinematic' && st1.state === 'scene' && st1.loaded, JSON.stringify({ off, st0, st1 }));
+      check('preload/offline: no console errors (beyond the offline network)', !g.errors.filter(e => !/ERR_INTERNET_DISCONNECTED|net::|Failed to load/.test(e)).length, g.errors.join(' | '));
+      await g.context.setOffline(false);
+      await g.close();
+    }
+    // ---- The inventory is complete: every file the game asks for, in every mode, is listed (or is a fallback).
+    {
+      const g = await page({ films: true, preload: true });
+      await g.page.waitForFunction(() => window.commandoPreload?.status().overall.ready, null, { timeout: 120000 }).catch(() => {});
+      await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); campaign.cleared = STAGES.map(s => s.id); return 1; })()`);
+      for (const id of ['station', 'jungle', 'cyber', 'desert']) {
+        await g.ev(`(() => { campaign.entry = null; startStage('campaign', '${id}', 2024, defaultLoadout()); warmStageArt('${id}'); return 1; })()`); await wait(1500);
+        await g.ev(`(() => { if (window.commandoFilm.open()) finishFilm('t'); if (scene) closeScene(true); for (const sc of Object.keys(STORY.SCENES)) for (const f of STORY.SCENES[sc].frames) { const im = new Image(); im.src = f.art; } return 1; })()`); await wait(800);
+        await g.ev(`(() => { startQuickplay('${id}'); return 1; })()`); await wait(800);
+        await g.ev(`(() => { startFirefight('${id}', 7); return 1; })()`); await wait(800);
+      }
+      await g.ev(`(() => { for (const n of Object.keys(window.commandoMusic.tracks)) { const t = window.commandoMusic.tracks[n]; t.srcSet = false; } return 1; })()`);
+      const asked = [...new Set(g.requests.map(u => new URL(u)).filter(u => u.origin === ORIGIN && u.pathname.startsWith(BASE)).map(u => decodeURIComponent(u.pathname.slice(BASE.length)) || 'index.html'))]
+        .filter(p => !['version.json', 'sw.js', 'runtime-assets.json'].includes(p));
+      const unlisted = asked.filter(p => !listed.has(p));
+      const sources = assetList.files.filter(f => /^assets\/characters\/|^assets\/environments\/source\//.test(f.p) || /\.(png|mp4)$/.test(f.p) && !f.p.includes('/') && !['space-commando-sprite-sheet.png', 'space_station_parallax.png', 'inspiresoftwareintro.mp4'].includes(f.p));
+      check('inventory: every file Campaign, Quickplay and FIREFIGHT requested (all four stages, their scenes, films and music) is in runtime-assets.json; no source sheet or original export is listed', asked.length > 40 && !unlisted.length && !sources.length, JSON.stringify({ asked: asked.length, unlisted, sources: sources.map(f => f.p) }));
+      await g.close();
+    }
+    // ---- Failures: a file that won't load is retried twice, then counted as failed; the stage still starts, on its fallback.
+    {
+      const g = await page({ films: false, preload: true, block: ['**/assets/sprites/player.webp', '**/Jungle%20Planet_%20Level%20Theme.mp3'] });
+      await g.page.waitForFunction(() => window.commandoPreload?.status().overall.ready, null, { timeout: 120000 }).catch(() => {});
+      const s = await g.page.evaluate(() => { const st = window.commandoPreload.status(); return { failed: st.failed, tries: window.commandoPreload.files.filter(f => st.failed.includes(f.p)).map(f => f.tries), state: document.getElementById('boot-status').dataset.state, stationReady: st.groups.station.ready, jungleReady: st.groups.jungle.ready }; });
+      await g.ev(`(() => { campaign.unlocked = ['station', 'jungle']; campaign.cleared = ['station']; campaign.entry = { stage: 'jungle', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null }; openStarMap(); syncMenu(true); return 1; })()`); await wait(200);
+      await g.page.locator('.menu-layer .action-campaign').click(); await wait(800);
+      const r = await g.ev(`({ gs: gameState, stage: STAGES[stageIndex].id, player: Boolean(atlases.player) })`);
+      check('asset failure: a missing atlas and a missing stage theme are each tried 3 times, then listed as failed; the title says some art is still on its way; the stage gate still opens and the Jungle starts on fallbacks', s.failed.length === 2 && s.tries.every(t => t === 3) && s.state === 'partial' && s.stationReady && s.jungleReady && ['play', 'scene', 'cinematic'].includes(r.gs) && r.stage === 'jungle' && !r.player, JSON.stringify({ s, r }));
+      check('asset failure: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404|net::/.test(e)).length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- The stage gate: Continue waits (with real progress on the Star Map) for that stage's art and audio.
+    {
+      let release; const held = new Promise(r => { release = r; });
+      const g = await page({ films: false, preload: true });
+      await g.page.route(globPath('**/assets/environments/desert-temple-ruins/objects.webp'), async route => { await held; route.continue(); });
+      await g.ev(`(() => { campaign.unlocked = STAGES.map(s => s.id); campaign.cleared = ['station', 'jungle', 'cyber']; campaign.entry = { stage: 'desert', seed: 5, loadout: defaultLoadout(), elapsed: 0, checkpoint: null }; openStarMap(); syncMenu(true); return 1; })()`); await wait(200);
+      await g.page.locator('.menu-layer .action-campaign').click(); await wait(1500);
+      const waiting = await g.page.evaluate(() => ({ state: document.body.dataset.state, notice: document.querySelector('.map-notice')?.textContent }));
+      release(); await g.page.waitForFunction(() => document.body.dataset.state !== 'map', null, { timeout: 60000 }).catch(() => {});
+      const after = await g.ev(`({ gs: gameState, stage: STAGES[stageIndex].id })`);
+      check('stage gate: Continue on a stage still downloading stays on the Star Map with "Preparing Ancient Planet Ruins · N%", then starts it once its art and audio are in', waiting.state === 'map' && /^Preparing Ancient Planet Ruins · \d+%$/.test(waiting.notice || '') && after.stage === 'desert' && after.gs !== 'map', JSON.stringify({ waiting, after }));
+      await g.close();
+    }
+  },
+
+  // ---- Updating from an older build: nothing changes mid-play; on the title, Update now switches builds once; saves stay; unchanged media is not downloaded again.
+  async pwaupdate() {
+    const assetList = JSON.parse(fs.readFileSync(pathMod.join(REPO, 'runtime-assets.json'), 'utf8'));
+    const BUILD = assetList.build;
+    {
+      const OLD = '2026.01.01.1';
+      const tmp = fs.mkdtempSync(pathMod.join(os.tmpdir(), 'commando-old-'));
+      for (const name of fs.readdirSync(REPO)) {
+        if (name.startsWith('.') || ['index.html', 'sw.js', 'version.json', 'runtime-assets.json', 'node_modules'].includes(name)) continue;
+        fs.symlinkSync(pathMod.join(REPO, name), pathMod.join(tmp, name));
+      }
+      const swap = t => t.split(BUILD).join(OLD);
+      for (const f of ['index.html', 'sw.js', 'version.json', 'runtime-assets.json']) fs.writeFileSync(pathMod.join(tmp, f), swap(fs.readFileSync(pathMod.join(REPO, f), 'utf8')));
+      const up = await start(0, { root: tmp });
+      const log = []; up.on('request', req => log.push(decodeURIComponent(new URL(req.url, 'http://x').pathname)));
+      const UP = `http://127.0.0.1:${up.address().port}${BASE}`;
+      const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+      const p = await context.newPage();
+      await p.goto(UP);
+      await p.waitForFunction(() => window.commandoPreload?.status().overall.ready && navigator.serviceWorker.controller, null, { timeout: 120000 }).catch(() => {});
+      const save = JSON.stringify({ version: 1, unlocked: ['station', 'jungle'], cleared: ['station'], entry: null });
+      await p.evaluate(v => { localStorage.setItem('space-commando.campaign', v); window.__marker = 'same page'; }, save);
+      // In play on the old build, the new one is published and installs; nothing happens to the game.
+      await p.click('#launch-game'); await p.click('#skip-intro', { timeout: 5000 }).catch(() => {});
+      await p.waitForFunction(() => document.body.dataset.boot === 'ready', null, { timeout: 15000 });
+      await p.locator('.menu-layer button', { hasText: 'Star map' }).click(); await wait(300);
+      log.length = 0;
+      up.setRoot(REPO);
+      const mid = await p.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); for (let i = 0; i < 200 && !r.waiting; i++) await new Promise(x => setTimeout(x, 100)); await new Promise(x => setTimeout(x, 1500));
+        return { waiting: Boolean(r.waiting), marker: window.__marker, build: document.querySelector('meta[name="commando-build"]').content, state: document.body.dataset.state, caches: await caches.keys() }; });
+      // (The shell is always fetched fresh for a new build; everything else unchanged comes over from the old cache.)
+      const shell = new Set(assetList.files.filter(f => f.g === 'shell').map(f => BASE + f.p));
+      const media = log.filter(x => /\.(mp3|mp4|webp|png)$/.test(x) && !shell.has(x));
+      check('update mid-play: the newer build installs in the background and waits; the running game is the same page and build, still on the Star Map; unchanged music, films and art are carried over, not downloaded again', mid.waiting && mid.marker === 'same page' && mid.build === OLD && mid.state === 'map' && mid.caches.length === 2 && !media.length, JSON.stringify({ mid, media: media.slice(0, 8) }));
+      // Next visit to the title: it offers the update; Update now switches, once.
+      await p.reload();
+      for (let i = 0; i < 120; i++) { const st = await p.evaluate(() => document.getElementById('update-status')?.dataset.state).catch(() => null); if (st === 'available') break; await wait(500); }
+      const offered = await p.evaluate(() => ({ text: document.getElementById('update-status').textContent, button: document.getElementById('update-check').textContent, build: document.querySelector('meta[name="commando-build"]').content }));
+      await p.click('#update-check');
+      // (Polled: the page navigates under us once.)
+      for (let i = 0; i < 40; i++) { const b = await p.evaluate(() => document.querySelector('meta[name="commando-build"]')?.content).catch(() => null); if (b === BUILD) break; await wait(500); }
+      await wait(800);
+      const done = await p.evaluate(async () => ({ build: document.querySelector('meta[name="commando-build"]').content, status: document.getElementById('update-status').textContent, save: localStorage.getItem('space-commando.campaign'), caches: await caches.keys(), url: location.href }));
+      check('update on the title: the older build offers "Update available · build N" and Update now; it reloads once into the new build ("Updated to build N"), the save is untouched and only the new build\'s cache is left', offered.build === OLD && offered.text === `Update available · build ${BUILD}` && offered.button === 'Update now' && done.build === BUILD && done.status === `Updated to build ${BUILD}` && done.save === save && done.caches.length === 1 && done.caches[0] === 'space-commando-' + BUILD && !/[?&](cu|cb)=/.test(done.url), JSON.stringify({ offered, done }));
+      await context.close(); up.close(); fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+
   async perf() {
     if (!PERF) { console.log('perf: skipped (run with --perf)'); return; }
     const context = await browser.newContext({ ...devices['Pixel 5'] });
