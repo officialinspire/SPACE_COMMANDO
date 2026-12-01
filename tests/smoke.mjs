@@ -212,6 +212,88 @@ const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height
       1`;
 
 const GROUPS = {
+  async playerAnimation() {
+    const g = await page({ films: false });
+    const p = g.page;
+    await g.ev(HELPERS);
+    await g.ev("startQuickplay('station'); calm(); 1");
+    const result = await g.ev(`(() => {
+      const clips = atlases.player.clips;
+      const pose = clip => clips[clip].includes(playerSprite().frame);
+      const shapes = Object.keys(clips).filter(key => !['idle','run','jump','land','crouch','crouchWalk','climb','hit','down'].includes(key));
+      const extra = [...new Set(shapes.flatMap(k => clips[k]).filter(f => f[1] > 647).map(f => f.slice(0, 4).join()))];
+      const floor = layout.regions.find(r => r.x1 - r.x0 > 220);
+      player.x = floor.x0 + 25; player.y = floor.y - player.height; player.facing = 1; player.onGround = true;
+      player.hitFlashTimer = 0; player.reloading = false; lastLanding = -Infinity;
+      const pistol = pose('pistolReady') && weaponMount(playerSprite().frame, false, 0) !== null;
+      const ready = playerSprite().frame;
+      const right = playerMuzzle(false, ready, 0);
+      player.facing = -1;
+      const left = playerMuzzle(false, ready, 0);
+      const mirrored = Math.abs(right.x + left.x - 2 * (player.x + player.width / 2)) < 0.01 && left.y === right.y;
+      player.facing = 1;
+      equipPlayerWeapon('rifle');
+      const rifle = pose('rifleReady');
+      player.vx = MOVEMENT.walkSpeed;
+      const walk = pose('walk');
+      player.vx = MOVEMENT.runSpeed;
+      const run = pose('runExtended');
+      player.vx = 0; player.onGround = false; player.vy = -5;
+      groundJumpAt = elapsedTime; airJumpAt = -Infinity;
+      const rise = pose('jumpRise');
+      elapsedTime += 120; player.vy = 0;
+      const apex = pose('jumpApex');
+      player.vy = 4;
+      const fall = pose('jumpFall');
+      airJumpAt = elapsedTime; player.vy = -5;
+      const boost = pose('jumpBoost');
+      player.onGround = true; player.vy = 0; player.isDucking = true;
+      const crouch = pose('crouchReady');
+      player.equipment.ballistic = 44; player.shield = 'ballistic';
+      player.ownedWeapons.rifle = true;
+      player.ammoInClip.pistol = 5; player.ammoInClip.rifle = 12; player.shootCooldown = 0;
+      player.isDucking = false; player.height = player.baseHeight;
+      bullets.length = 0;
+      pressedKeys.add('h'); pressedKeys.add('z');
+      updatePlayer(STEP_MS);
+      const pistolOnly = shieldRaised && player.weapon === 'pistol' && player.ammoInClip.pistol === 4 &&
+        player.ammoInClip.rifle === 12 && bullets.at(-1)?.weapon === 'pistol';
+      const brace = pose('shieldBrace');
+      player.isDucking = true;
+      const low = pose('shieldCrouched');
+      handleMenuInput({ key: 'p' });
+      menuSelection = SHOP_ITEMS.findIndex(item => item.key === 'rifle' && item.type === 'weapon');
+      handleMenuInput({ key: 'Enter' });
+      const lowers = !shieldRaised && player.weapon === 'rifle';
+      return { frames: extra.length, pistol, mirrored, rifle, walk, run, rise, apex, fall, boost, crouch, pistolOnly, brace, low, lowers };
+    })()`);
+    check('player atlas: 20 new frames packed below the original art', result.frames === 20, JSON.stringify(result));
+    check('player animation: walking, running, jumping, double jumping, crouch and both ready poses play with mirrored glove anchors',
+      ['walk','run','rise','apex','fall','boost','crouch','pistol','rifle','mirrored'].every(k => result[k]), JSON.stringify(result));
+    check('pistol shield: a simultaneous raise and shot spends a pistol round, braced and crouched stances show, and switching to a rifle lowers it',
+      result.pistolOnly && result.brace && result.low && result.lowers, JSON.stringify(result));
+    await p.keyboard.press('Escape');
+    await wait(100);
+    check('player animation: no browser errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+
+    const phone = await page({ device: 'iPhone 13', viewport: { width: 844, height: 390 } });
+    await phone.ev(`startQuickplay('station'); enemies = []; spawnCooldown = 1e9;
+      obstacles = [{ x: 0, y: groundY, width: worldWidth, height: 48 }];
+      player.x = 120; player.y = groundY - player.height; player.onGround = true; 1`);
+    const thumb = await touch(phone);
+    await thumb.down(1, await thumb.at('#stick-move', 0.9, 0));
+    await thumb.move(1, await thumb.at('#stick-move', 0.47, 0));
+    await phone.page.waitForFunction(() => window.__ev("Math.abs(player.vx - MOVEMENT.walkSpeed) < 0.1"), null, { timeout: 3000 });
+    const walks = await phone.ev("atlases.player.clips.walk.includes(playerSprite().frame)");
+    await thumb.move(1, await thumb.at('#stick-move', 0.9, 0));
+    await phone.page.waitForFunction(() => window.__ev("Math.abs(player.vx - MOVEMENT.runSpeed) < 0.1"), null, { timeout: 3000 });
+    const runs = await phone.ev("atlases.player.clips.runExtended.includes(playerSprite().frame)");
+    await thumb.up(1);
+    check('player animation touch: shallow stick deflection walks and full deflection runs', walks && runs);
+    await phone.close();
+  },
+
   async loadout() {
     const g = await page({ films: false });
     const p = g.page;

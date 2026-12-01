@@ -1,5 +1,5 @@
 {
-  "build": "2026.12.01.43",
+  "build": "2026.12.01.46",
   "files": {
     "styles.css": "d80f7881e7cd",
     "combat-audio.js": "011fcfe96225",
@@ -9,8 +9,8 @@
     "firefight.js": "94363dbdc3bc",
     "profiles.js": "37f0b2bcb4fd",
     "achievements.js": "b0f042d2b700",
-    "index.js": "574f2a22a540",
-    "assets/sprites/manifest.json": "0d88c6ec65a6",
+    "index.js": "f804511c2a51",
+    "assets/sprites/manifest.json": "f9bf7c3c9247",
     "assets/environments/manifest.json": "cd2f99792b96",
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",
     "assets/ui/weapon-icons/manifest.json": "285ada60518f",
@@ -18,7 +18,7 @@
     "assets/sprites/equipment/manifest.json": "127ad528fe8a",
     "assets/sprites/rare-weapons/manifest.json": "0c49a4b8802e",
     "preload.js": "bc89cf92beb5",
-    "runtime-assets.json": "f3aad45c8ba4",
+    "runtime-assets.json": "dfbe81509f38",
     "manifest.webmanifest": "99a86c750f64"
   }
 }

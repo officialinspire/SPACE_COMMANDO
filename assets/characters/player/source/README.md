@@ -19,4 +19,4 @@ The PNGs are full-resolution source art for the right-facing commando. The appro
 
 Measure each frame from the actual artwork before packing. Check transparent gutters at gameplay size and align feet or body origins by clip. Record muzzle anchors for firing frames and mirror them with the sprite when facing left. Keep projectiles, muzzle flashes and smoke separate from the character frames.
 
-The unarmed opening and weapon-specific clips are art sources for the gameplay integration stage. The current game uses its original runtime atlas.
+The runtime atlas at `assets/sprites/player.webp` retains the original frames and adds 20 poses in two strips below them. The new poses cover walk, run, jump, air boost, empty-hand pistol and rifle stances, shield brace, and crouch. New empty-hand frames have ten manifest values ending in `[gripX, gripY, angle]` for the separate weapon layer. Original nine-value frames retain their original muzzle coordinates.

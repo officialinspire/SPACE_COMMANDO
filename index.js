@@ -62,7 +62,7 @@
       await Promise.allSettled(['player', 'enemies', 'pickups'].map(async name => {
         const entry = manifest?.[name];
         if (entry?.image !== name + '.webp' || !entry.clips) return;
-        const asset = loadSpriteImage(new URL(entry.image, manifestURL));
+        const asset = loadSpriteImage(versioned('assets/sprites/' + entry.image));
         await asset.ready;
         // A sheet that arrives after the title's wait still replaces the
         // fallback art (lookups happen per frame), rather than being dropped.
@@ -716,7 +716,7 @@
   const STEP_MS = 1000 / 60;
   const MAX_FRAME_MS = 5 * STEP_MS;
   const MOVEMENT = {
-    runSpeed: 3.35, crouchSpeed: 1.65, climbSpeed: 2.5,
+    runSpeed: 3.35, walkSpeed: 1.9, crouchSpeed: 1.65, climbSpeed: 2.5,
     groundAccel: 0.9, groundBrake: 1.15,
     airAccel: 0.46, airBrake: 0.18,
     jumpSpeed: 8, gravity: 0.35,
@@ -1541,12 +1541,16 @@
     // events (ground and air are separate cues) for tests and the audio pass.
     let airJumpsLeft = MOVEMENT.airJumps;
     const jumpEvents = [];
+    let groundJumpAt = -Infinity, airJumpAt = -Infinity, crouchAt = -Infinity;
+    let gaitDistance = 0;
     let airJumpFx = [];
     // Jump sounds: one event per jump that happens, 'jump-ground' or
     // 'jump-air' (called only once the jump has taken effect). The ground
     // jump is a boot-and-gear push-off, the air jump a restrained suit-assist
     // pulse (combat-audio.js jumpGround / jumpAir).
     function playJumpCue(kind) {
+      if (kind === 'jump-air') airJumpAt = elapsedTime;
+      else groundJumpAt = elapsedTime;
       jumpEvents.push({ kind, t: Math.round(elapsedTime) });
       if (jumpEvents.length > 100) jumpEvents.shift();
       document.dispatchEvent(new CustomEvent('commando-sfx', { detail: { event: kind } }));
@@ -1691,30 +1695,22 @@
             const key = item.key;
             const w = WEAPONS[key];
             const alreadyOwned = !!player.ownedWeapons[key];
-            const previousWeapon = player.weapon;
             // Enter on a weapon row buys+equips if not owned, otherwise just equips.
             if (alreadyOwned) {
-              player.weapon = key;
+              equipPlayerWeapon(key);
               shopNotice = `${w.name} equipped`;
             } else if (w.gate && campaign.cleared.length < w.gate) {
               shopNotice = requisitionLock(key);
             } else if (player.gold >= w.cost) {
               player.gold -= w.cost;
               player.ownedWeapons[key] = true;
-              player.weapon = key;
+              equipPlayerWeapon(key);
               // refill clip and grant two extra magazines of reserve
               player.ammoInClip[key] = w.magazine;
               player.reserveAmmo[key] += w.magazine * (w.gate ? 1 : 2);
               shopNotice = `${w.name} purchased and equipped`;
             } else {
               shopNotice = `Requires ${w.cost} gold`;
-            }
-            if (previousWeapon !== player.weapon) player.recoilTimer = 0;
-            if (player.reloading && player.reloadWeaponKey !== player.weapon) {
-              // Switching away cancels the pending reload without spending reserve.
-              player.reloading = false;
-              player.reloadTimer = 0;
-              player.reloadWeaponKey = null;
             }
           } else if (item.type === 'grenade') {
             if (player.grenades >= GRENADE_MAX) shopNotice = `Grenade pouch full (${GRENADE_MAX})`;
@@ -2198,7 +2194,10 @@
           if (Math.hypot(v.x, v.y) < STICK.dead) return keys;
           const vertical = Math.abs(v.y) >= STICK.vertical && Math.abs(v.x) <= Math.abs(v.y) * STICK.verticalSlope;
           if (kind === 'move') {
-            if (Math.abs(v.x) >= STICK.horizontal) keys.push(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
+            if (Math.abs(v.x) >= STICK.horizontal) {
+              keys.push(v.x < 0 ? 'ArrowLeft' : 'ArrowRight');
+              if (Math.abs(v.x) < 0.62) keys.push('Walk');
+            }
             if (vertical) keys.push(v.y < 0 ? 'ArrowUp' : 'ArrowDown');
           } else if (vertical) keys.push(v.y < 0 ? 'AimUp' : 'AimDown');
           return keys;
@@ -3021,6 +3020,8 @@
     // difficulty carry over.
     function enterStage(index, seed = stageSeed(STAGES[index].id, runSeed)) {
       airJumpsLeft = MOVEMENT.airJumps;
+      groundJumpAt = airJumpAt = crouchAt = -Infinity;
+      gaitDistance = 0;
       airJumpFx = [];
       groupLastAttack.clear();
       // Its art jumps the queue (a no-op once requested).
@@ -7004,16 +7005,31 @@
       showStatus('equipment-' + key, text, { ms, quiet: 1200 });
     }
 
+    function equipPlayerWeapon(key) {
+      if (key !== 'pistol') shieldRaised = false;
+      if (key === player.weapon) return;
+      player.weapon = key;
+      // Switching preserves each magazine and cancels any pending reload.
+      player.reloading = false;
+      player.reloadTimer = 0;
+      player.reloadWeaponKey = null;
+      player.recoilTimer = 0;
+      playerShot = null;
+    }
+
     function toggleShield() {
       if (!player.equipment[player.shield]) { equipmentNotice('shield-empty', 'No shield equipped'); return; }
+      const needsSidearm = !shieldRaised && player.weapon !== 'pistol';
+      if (needsSidearm) equipPlayerWeapon('pistol');
       shieldRaised = !shieldRaised;
       if (shieldRaised) shieldImpact = elapsedTime;
-      equipmentNotice('shield-toggle', `${EQUIPMENT[player.shield].name} ${shieldRaised ? 'raised' : 'lowered'}`, 1200);
+      const action = shieldRaised ? 'raised' : 'lowered';
+      equipmentNotice('shield-toggle', `${EQUIPMENT[player.shield].name} ${action}${needsSidearm ? ' · Pistol equipped' : ''}`, 1600);
     }
 
     function absorbWithShield(amount, source) {
       const id = player.shield;
-      if (!shieldRaised || !source || !player.equipment[id]) return amount;
+      if (!shieldRaised || player.weapon !== 'pistol' || !source || !player.equipment[id]) return amount;
       const center = player.x + player.width / 2;
       if (!Number.isFinite(source.x) || (source.x - center) * player.facing < -2) return amount;
       const energy = source.energy;
@@ -7338,6 +7354,14 @@
 
     function playerMuzzle(up, frame, kick) {
       const center = player.x + player.width / 2;
+      const mount = weaponMount(frame, up, kick);
+      if (mount) {
+        const tipX = mount.width - mount.back, tipY = -mount.height * 0.19;
+        return {
+          x: center + (mount.x + (up ? tipY : tipX)) * player.facing,
+          y: player.y + player.height + mount.y + (up ? -tipX : tipY)
+        };
+      }
       const offset = frameMuzzle(frame, player.facing, kick);
       if (RARE_WEAPONS.includes(player.weapon)) {
         return { x: center + (up ? 0 : 24 * player.facing), y: player.y + (up ? -12 : player.height * 0.49) };
@@ -7384,9 +7408,13 @@
     }
 
     function updatePlayer(dt) {
+      // Raise/switch before reading weapon input so a same-tick shot uses the pistol.
+      if (pressedKeys.has('h')) toggleShield();
       const key = player.weapon;
       const weapon = WEAPONS[key];
       const wasGrounded = player.onGround;
+      const wasDucking = player.isDucking;
+      const previousX = player.x;
       const wasClimbing = player.isClimbing;
       const up = held('ArrowUp') || held('w');
       const down = held('ArrowDown') || held('s');
@@ -7431,6 +7459,7 @@
       // A ladder grab is a deliberate stand: it clears the latch.
       if (player.isClimbing && !wasClimbing) setCrouchLatch(false);
       player.isDucking = !player.isClimbing && ((wasGrounded && (((down || aimDown) && !(up || aimUp)) || crouchLatch)) || !canStand);
+      if (player.isDucking && !wasDucking) crouchAt = elapsedTime;
       player.height = player.isDucking ? Math.floor(player.baseHeight * 0.6) : player.baseHeight;
       player.y = bottom - player.height;
       // The toggle shows when standing is requested but blocked overhead.
@@ -7442,7 +7471,7 @@
         player.vy = climbIntent ? (up ? -MOVEMENT.climbSpeed : MOVEMENT.climbSpeed) : 0;
       } else {
         const direction = Number(right) - Number(left);
-        const speed = player.isDucking ? MOVEMENT.crouchSpeed : MOVEMENT.runSpeed;
+        const speed = player.isDucking ? MOVEMENT.crouchSpeed : (held('Shift') || held('Walk')) ? MOVEMENT.walkSpeed : MOVEMENT.runSpeed;
         if (direction) player.facing = direction;
         window.SpaceStation.steer(player, direction, speed, wasGrounded, MOVEMENT);
         if (jumpBuffer > 0 && coyoteTime > 0 && canStand) {
@@ -7497,7 +7526,10 @@
         window.SpaceStation.moveBody(player, obstacles, physicsWorld);
         // Recharged only by a landing the collision confirms (standing on a
         // surface): not by grabbing a ladder, touching a wall, a pause or a scene.
-        if (player.onGround && player.vy >= 0) airJumpsLeft = MOVEMENT.airJumps;
+        if (player.onGround && player.vy >= 0) {
+          airJumpsLeft = MOVEMENT.airJumps;
+          gaitDistance += Math.abs(player.x - previousX);
+        }
       }
 
       const cooldown = player.shootCooldown - dt;
@@ -7529,7 +7561,6 @@
       // One grenade per new press of G: high with Up (or the aim ring high),
       // low and flat with Down or while crouched, otherwise a level lob.
       if (pressedKeys.has('g')) throwGrenade(up || aimUp, !(up || aimUp) && (down || aimDown || player.isDucking));
-      if (pressedKeys.has('h')) toggleShield();
       if (pressedKeys.has('t')) deploySupport('turret');
       if (pressedKeys.has('v')) deploySupport('drone');
       jumpBuffer = Math.max(0, jumpBuffer - dt);
@@ -8657,11 +8688,40 @@
       return true;
     }
 
-    function drawCarriedRareWeapon() {
+    // Appended frames carry a glove anchor at indices 7–8 and an angle at 9.
+    // The old nine-value frames keep their baked weapon and muzzle anchor.
+    function weaponMount(frame, up, kick) {
+      if (frame?.length !== 10) return null;
       const key = player.weapon;
-      if (!rareArt[key] || player.isClimbing || player.health <= 0 || player.hitFlashTimer > 0 || gameState === 'start') return;
-      const shot = playerShot?.key === key && elapsedTime - playerShot.at < SHOT_FEEDBACK[key].duration;
+      const art = RARE_WEAPONS.includes(key) ? rareArt[key]?.frames[0] : weaponAtlas?.weapons?.[key]?.profile;
+      const width = key === 'pistol' ? 16 : key === 'shotgun' ? 27 : 32;
+      const height = art ? width * art[3] / art[2] : width * 0.48;
+      const y = (frame[8] - frame[5]) * ACTOR_SCALE;
+      const x = (frame[7] - frame[4]) * ACTOR_SCALE + y * recoilShear(frame, ACTOR_SCALE, kick);
+      return { x, y, width, height, back: width * (key === 'pistol' ? 0.46 : 0.53), angle: up ? -Math.PI / 2 : frame[9] };
+    }
+
+    function drawCarriedWeapon(frame, kick) {
+      const key = player.weapon;
+      if (player.isClimbing || player.health <= 0 || gameState === 'start' || (player.hitFlashTimer > 0 && frame?.length !== 10)) return;
+      const shot = playerShot?.key === key && playerShot.facing === player.facing &&
+        elapsedTime - playerShot.at < SHOT_FEEDBACK[key].duration;
       const up = shot && playerShot.up;
+      const mount = weaponMount(frame, up, kick);
+      if (mount) {
+        ctx.save();
+        ctx.translate(player.x + player.width / 2, player.y + player.height);
+        ctx.scale(player.facing, 1);
+        ctx.translate(mount.x, mount.y);
+        ctx.rotate(mount.angle);
+        if (!shot || !drawItemSprite(ctx, rareArt[key], 1, -mount.back, -mount.height * 0.58, mount.width, mount.height)) {
+          drawWeaponIcon(ctx, key, 'profile', -mount.back, -mount.height * 0.58, mount.width, mount.height);
+        }
+        ctx.restore();
+        return;
+      }
+      // Older atlases still have the rare-weapon overlay during fire.
+      if (!rareArt[key] || !shot) return;
       const center = player.x + player.width / 2;
       const y = player.y + player.height * 0.49;
       ctx.save();
@@ -8676,37 +8736,50 @@
     function playerSprite() {
       const get = (name, time, loop) => clipFrame('player', name, time, loop);
       const key = player.weapon;
-      const moving = Math.abs(player.vx) > 0.1;
+      const speed = Math.abs(player.vx);
+      const moving = speed > 0.1;
+      const walking = speed <= MOVEMENT.walkSpeed + 0.05;
       const shotAge = playerShot ? elapsedTime - playerShot.at : Infinity;
       const shot = playerShot?.key === key && playerShot.facing === player.facing && shotAge < SHOT_FEEDBACK[key].duration;
+      const shielding = shieldRaised && key === 'pistol' && player.onGround;
+      const impactAge = elapsedTime - shieldImpact;
       let frame;
       if (gameState === 'start') frame = get('idle', performance.now(), true);
       else if (gameState === 'gameover' && endKind === 'dead') frame = get('down', performance.now() - playerDownAt);
-      else if (player.hitFlashTimer > 0) frame = get('hit', 180 - player.hitFlashTimer);
+      else if (player.hitFlashTimer > 0 && (!shielding || impactAge >= 180)) frame = get('hit', 180 - player.hitFlashTimer);
       else if (player.isClimbing) frame = get('climb', Math.abs(player.vy) > 0.1 ? player.animTime : 0, true);
-      else if (player.reloading && player.onGround && !player.isDucking) {
+      else if (shielding) {
+        frame = player.isDucking ? get('shieldCrouched')
+          : impactAge < 180 ? get('shieldBrace', impactAge) : get('shieldReady');
+      } else if (!player.onGround) {
+        const boostAge = elapsedTime - airJumpAt;
+        const rising = player.vy < -1.7;
+        const falling = player.vy > 1.7;
+        frame = (boostAge < 200 && !falling ? get('jumpBoost', boostAge)
+          : rising || elapsedTime - groundJumpAt < 95 ? get('jumpRise')
+          : falling ? get('jumpFall') : get('jumpApex'))
+          || get('jump', rising ? 0 : falling ? 200 : 100);
+      } else if (player.reloading && !player.isDucking) {
         frame = get(key + 'Reload', WEAPONS[key].reloadTime - player.reloadTimer);
       } else if (shot) {
-        if (playerShot.up && key === 'rifle' && player.onGround && !player.isDucking) {
-          frame = get('rifleUp', shotAge);
-        } else if (!playerShot.up && player.onGround) {
-          if (player.isDucking && key === 'rifle') frame = get('rifleCrouchFire', shotAge);
-          else if (!player.isDucking) {
-            frame = moving && key === 'rifle' ? get('rifleRun', player.animTime, true) : get(key + 'Fire', shotAge);
-          }
-        }
+        if (playerShot.up && key === 'rifle' && !player.isDucking) frame = get('rifleUp', shotAge);
+        else if (player.isDucking && key === 'rifle' && !playerShot.up) frame = get('rifleCrouchFire', shotAge);
+        else if (player.isDucking) frame = get('crouchReady');
+        else if (key === 'pistol') frame = get('pistolRecoil', shotAge) || get('pistolFire', shotAge);
+        else if (key === 'rifle' && moving && !walking && !playerShot.up) frame = get('rifleRun', gaitDistance * 5, true);
+        else frame = (key === 'rifle' || RARE_WEAPONS.includes(key)) ? get('rifleRecoil', shotAge) : get(key + 'Fire', shotAge);
       }
       if (!frame) {
-        if (!player.onGround) {
-          frame = get('jump', player.vy < -1.7 ? 0 : player.vy > 1.7 ? 200 : 100);
-        } else if (player.isDucking) {
-          frame = get(moving ? 'crouchWalk' : 'crouch', player.animTime, true);
+        if (player.isDucking) {
+          frame = moving ? get('crouchWalk', gaitDistance * 4.8, true)
+            : (elapsedTime - crouchAt < 85 ? get('crouch') : get('crouchReady')) || get('crouch');
         } else if (elapsedTime - lastLanding < 132) {
           frame = get('land', elapsedTime - lastLanding);
         } else if (moving) {
-          frame = (key === 'rifle' && get('rifleRun', player.animTime, true)) || get('run', player.animTime, true);
+          frame = (walking ? get('walk', gaitDistance * 5.2, true) : get('runExtended', gaitDistance * 5, true))
+            || get('run', player.animTime, true);
         } else {
-          frame = get(key + 'Fire') || get('idle', player.animTime, true);
+          frame = get(key === 'pistol' ? 'pistolReady' : 'rifleReady') || get(key + 'Fire') || get('idle', player.animTime, true);
         }
       }
       const recoil = player.recoilFacing === player.facing && !player.recoilUp
@@ -10125,7 +10198,6 @@
         ctx.fillStyle = laser ? '#d1ffff' : '#fff6ce';
         ctx.fillRect(x - b.width / 2, y - b.height / 2, b.width, b.height);
       });
-      drawActiveShield(reduced);
       drawGrenades(view);
       for (const flash of shotFlashes) {
         if (onScreen(view, flash.x, flash.y, 0, 0, 28)) drawMuzzleFlash(flash, reduced);
@@ -10166,7 +10238,10 @@
           ctx.fillRect(ppx, player.y, player.width, player.height);
         }
       }
-      if (!scene?.stage) drawCarriedRareWeapon();
+      if (!scene?.stage) {
+        drawActiveShield(reduced);
+        drawCarriedWeapon(frame, kick);
+      }
       // In play, a line the Commando speaks is marked over the player (a
       // present speaker); remote speakers stay in the comms panel only.
       if (gameState === 'play' && story?.caption && story.caption.line.speaker === 'commando' && !captionBox.hidden) drawSpeakerChevron(ppx + player.width / 2, player.y - 6);
@@ -11357,13 +11432,7 @@
           if (live) player.shield = key;
         } else {
           kit.weapon = key;
-          if (live && key !== player.weapon) {
-            player.weapon = key;
-            player.reloading = false;
-            player.reloadWeaponKey = null;
-            player.reloadTimer = 0;
-            player.recoilTimer = 0;
-          }
+          if (live) equipPlayerWeapon(key);
         }
         if (live) persistInventory();
         else {
@@ -11946,7 +12015,7 @@
         if (storageNotice) panel.append(element('p', 'profile-notice', storageNotice));
       }
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Walk: Shift · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
       }
       if (mode === 'menu') {
         setupViews(panel, { tabs: [{ label: 'Menu', items: menuRows.map(entry => entry.row) }], merge: true, label: 'Menu' });
