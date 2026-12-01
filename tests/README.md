@@ -257,6 +257,35 @@ All three types share FIREFIGHT's foundation: the seeded arena (the same arena S
 - **Records:** records by type, with the campaign save byte-identical.
 - **Phones:** all three types on 390×844 and 844×390 by touch, from setup through the HUD in view, the Use button at a terminal, the results and Retry same map.
 
+## FIREFIGHT end-to-end QA (the bot through the setup screen)
+
+`playthrough.mjs --mode=firefight --type=survival|ctf|infiltrate` starts a run from the title's FIREFIGHT setup screen (destination, game type, Start). The bot then plays the objective:
+- **Capture the Flag:** their flag, then your base; your own flag first whenever it's out.
+- **Infiltrate and Destroy:** the next terminal, Use, holding through the disable; then extraction.
+
+It still fights what it meets. `--retries=N` replays each result with Retry same map. Each run's line reports the type, result and reason, the score or targets, interruptions, elf dodges, the chase peak against its cap, and duplicate drops (a defeat paid twice).
+
+**Matrix run for this release** (first-clear profile, desktop):
+
+| Matrix | Runs | Result |
+| --- | --- | --- |
+| Normal, seeds 1 and 2, × 4 destinations × 3 types, each retried once | 48 | All finished. 47 won; 1 lost (Ruins Capture the Flag seed 1, downed). |
+| Hard, seeds 3 and 4, same grid, retried once | 48 | All finished and won. Chase peak ≤ 4 (the Hard cap). |
+| Normal, seed 5, same grid, retried once, after the stalemate fix | 24 | All finished. The Ruins Capture the Flag lost both times (downed); the rest won. |
+
+- **No script errors and no stuck bots** in any run.
+- **No duplicate drops.** An early report of them came from the bot's own hooks being installed twice on a retry; the hooks now go in once per page.
+- **Elf dodges** fired in the Jungle and Ruins runs (up to 11 in a run).
+- **Retry Same Map** kept the type and seed every time.
+
+**Idle runs** (no input after Start) found one blocker, now fixed:
+
+- **The blocker:** with the player standing between the start bay's barricades, an all-ranged roster (the Ruins: dark elves and Sentries) could never land a hit. A Survival round there never ended, and an Infiltrate round could only run out its clock.
+- **Hunters' reserved slots:** posted guards on Normal (2 × 3 terminals) filled the alive cap, so hunters never entered. Hunters now keep 2 slots above the cap, and interceptors 1.
+- **The stalemate rule** (`ffPress`): when the player hasn't been hit for 8 s, wave opponents, hunters and interceptors walk in on the player's spot, vaulting cover. Fire that reaches them stops it.
+- **After the fix:** every type ends from idle. Survival ends downed in about 0:30–2:10. Capture the Flag ends with raiders taking 3 flags in about 2:30–3:10. Infiltrate ends downed in about 1:10–3:50.
+- **Regression check:** the smoke check "FIREFIGHT stalemates" in `--only=ffmodes`.
+
 ## Enemy tactics and drops by family and game type
 
 Each family now has one clear thing to learn: a tell, what it does, and the window that follows. Every attack still needs sight, range, the camera view and the end of spawn grace to start. It still counts against `THREAT_CAP` and the attack stagger, and checks again as it resolves. All values are in `index.js`.

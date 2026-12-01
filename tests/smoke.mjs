@@ -827,6 +827,10 @@ const GROUPS = {
     r = await g.ev(`({ same: localStorage.getItem(SAVE_KEY) === ${JSON.stringify(saved)}, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) })`);
     const b = r.bests;
     check('FIREFIGHT records by type: Capture the Flag and Infiltrate and Destroy keep their own records per destination (wins, runs, best, fastest), Survival\'s are untouched, and the campaign save is byte-identical', r.same && b.types.ctf.station.wins === 1 && b.types.ctf.station.runs >= 2 && b.types.ctf.station.bestCaptures === 3 && b.types.ctf.cyber.wins === 1 && b.types.infiltrate.desert.wins === 1 && b.types.infiltrate.desert.bestTargets === 3 && b.types.infiltrate.station.wins === 0 && !Object.keys(b.stages).length, JSON.stringify(b));
+    // Stalemates: a player holed up behind the start bay's cover against an all-ranged roster (the Ruins) still has the round end.
+    await g.page.waitForFunction(() => window.__ev(`Boolean(expansionArt['jungle-dark-elf']) || (warmExpansionArt('desert'), false)`), null, { timeout: 20000 }).catch(() => {});
+    r = await g.ev(`(() => { const out = {}; for (const type of ['survival', 'infiltrate', 'ctf']) { go('desert', 7, type); window.__frozen = true; let t = 0; for (; t < 60 * 60 * 7 && !ff.result; t++) updateGame(STEP_MS); window.__frozen = false; out[type] = { result: ff.result, reason: ff.reason, clock: Math.round(ff.time / 1000) }; } return out; })()`);
+    check('FIREFIGHT stalemates: with the player idle behind cover against the Ruins\' ranged roster, every type still ends (Survival: downed; Infiltrate: downed or the clock; CTF: raider captures, the clock or downed) — no round left unfinishable', r.survival.result === 'lost' && r.survival.reason === 'downed' && r.infiltrate.result === 'lost' && r.ctf.result === 'lost', JSON.stringify(r));
     check('FIREFIGHT modes: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
     // ---- Every mode on phones, by touch: setup → run → HUD in view → (a terminal by the Use button) → results → Retry same map.

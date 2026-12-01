@@ -26,6 +26,7 @@
 //   node tests/playthrough.mjs --stage=cyber --save=old                    (resume a pre-authored checkpoint)
 //   node tests/playthrough.mjs --stage=jungle --profile=first-clear --rng=1  (seeded Math.random: drops, rolls and misses repeat)
 //   node tests/playthrough.mjs --stage=cyber --short --sound=off           (568×320 landscape; Music and Sound effects Off)
+//   node tests/playthrough.mjs --stage=jungle --mode=firefight --type=ctf --seed=1,2 --retries=2   (Capture the Flag from the setup screen, retried)
 //
 // Each run also prints a rough-spots line: hits whose source was off camera
 // when it landed (damage the player couldn't see coming), rooms re-entered
@@ -57,6 +58,11 @@ const profile = arg('profile', 'expert');
 // --mode=firefight: a FIREFIGHT run on the stage (all four campaign stages cleared), from the Star Map button.
 const mode = arg('mode', 'campaign');
 const ffSeed = arg('seed', '');
+// --type=survival|ctf|infiltrate: the FIREFIGHT game type, started from the title's FIREFIGHT setup screen
+// (without it, Survival Waves from the Star Map's button, as before). --retries=N: after each result,
+// Retry same map N more times (same type and seed), each a run of its own.
+const ffType = arg('type', '');
+const retries = Number(arg('retries', 0));
 const difficulty = arg('difficulty', 'normal');
 const phone = process.argv.includes('--phone');
 const portrait = process.argv.includes('--portrait');
@@ -74,7 +80,11 @@ const BOT = String.raw`
 window.__kills = 0;
 // Economy: every kill's drops, as rolled (gold, and ammo by type; usable = for a weapon owned at the time or the next one to buy).
 window.__econ = { gold: 0, ammo: {}, usable: 0, usableDamage: 0, wasted: 0, ammoDrops: 0, health: 0, byFamily: {} };
-{ const sp = spawnPickups; spawnPickups = e => { window.__kills++; const n = pickups.length; const r = sp(e); const E = window.__econ;
+window.__shots = 0; window.__hits = 0; window.__unseen = [];
+window.__dupDrops = 0;
+// (The hooks go in once per page: a retry re-runs this script, and a second wrap would count every kill twice.)
+if (!window.__botHooks) { window.__botHooks = true;
+{ const sp = spawnPickups; spawnPickups = e => { if (e.__dropped) window.__dupDrops++; e.__dropped = true; window.__kills++; const n = pickups.length; const r = sp(e); const E = window.__econ;
   const fam = (E.byFamily[e.type] ||= { kills: 0, gold: 0, usable: 0 }); fam.kills++;
   for (const pk of pickups.slice(n)) {
     if (pk.type === 'gold') { E.gold += pk.value; fam.gold += pk.value; }
@@ -83,15 +93,15 @@ window.__econ = { gold: 0, ammo: {}, usable: 0, usableDamage: 0, wasted: 0, ammo
       if (player.ownedWeapons[pk.ammoType] || pk.ammoType === WEAPON_KEYS.filter(k => !player.ownedWeapons[k]).sort((a, b) => WEAPONS[a].cost - WEAPONS[b].cost)[0]) { E.usable += pk.value; E.usableDamage += pk.value * WEAPONS[pk.ammoType].damage * (WEAPONS[pk.ammoType].pellets || 1); fam.usable += pk.value * WEAPONS[pk.ammoType].damage * (WEAPONS[pk.ammoType].pellets || 1); } else E.wasted += pk.value; }
   }
   return r; }; }
-window.__shots = 0; window.__hits = 0;
 // Hits from a source outside the camera's view when they land (or with no position at all).
-window.__unseen = [];
 { const dp = damagePlayer; damagePlayer = (amount, source) => { const before = player.health; const r = dp(amount, source);
   if (player.health < before) { const sx = source && Number.isFinite(source.x) ? source.x : null;
     if (sx === null || sx < camera.x - 4 || sx > camera.x + viewWidth + 4) window.__unseen.push((source?.label || '?') + ' in ' + (roomAt(player.x + 16, player.y + 32)?.id || '?') + '@' + Math.round(elapsedTime / 1000) + 's'); }
   return r; }; }
 { const fr = fireRound; fireRound = (k, w, u) => { window.__shots++; return fr(k, w, u); }; }
 { const de = damageEnemy; damageEnemy = (e, a, w, d) => { if (w !== 'grenade') window.__hits++; return de(e, a, w, d); }; }
+}
+
 window.__bot = (opts) => {
   const SS = window.SpaceStation;
   const cfg = { worldWidth, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 }, world: { width: worldWidth, groundY } };
@@ -170,9 +180,14 @@ window.__bot = (opts) => {
     const scrounge = held < 8;
     const drop = (!foeNear() || scrounge) && pickups.filter(pk => !pk.__tried && (!scrounge || pk.type === 'ammo' || !foeNear()) && Math.abs(pk.x - player.x) < (scrounge ? 600 : 260) && Math.abs((pk.y + pk.height) - (player.y + player.height)) < 24 && surfaceAt(pk.x, player.y + player.height)?.id === surfaceAt(player.x, player.y + player.height)?.id)
       .sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
-    // FIREFIGHT: go to the nearest opponent, else hold the start bay.
+    // FIREFIGHT: the objective (their flag, your base when carrying, your own
+    // flag when it is out; the next terminal, then extraction), else the
+    // nearest opponent, else hold the start bay.
     const prey = !story && enemies.filter(e => e.firefight != null).sort((a, b) => Math.abs(a.x - player.x) - Math.abs(b.x - player.x))[0];
-    let goal = !story ? (drop ? { x: drop.x - 10, y: player.y + player.height } : prey ? { x: prey.x, y: prey.y + prey.height } : { x: layout.arena.mission.start.x, y: layout.arena.mission.start.y })
+    let objective = null;
+    if (ff?.phase === 'active' && ff.ctf) { const c = ff.ctf, F = c.flags; const p = F.enemy.carrier === 'player' ? (F.player.state === 'home' ? c.playerBase : F.player) : F.player.state !== 'home' ? F.player : F.enemy; objective = { x: p.x - 16, y: p.y }; }
+    if (ff?.phase === 'active' && ff.inf) { const p = ff.inf.alarm ? ff.inf.extract : ff.inf.targets[ff.inf.index]; if (p) objective = { x: p.x - 16, y: p.y }; }
+    let goal = !story ? (drop && !objective ? { x: drop.x - 10, y: player.y + player.height } : objective || (prey ? { x: prey.x, y: prey.y + prey.height } : { x: layout.arena.mission.start.x, y: layout.arena.mission.start.y }))
       : drop ? { x: drop.x - 10, y: player.y + player.height } : waypoint ? { x: waypoint[0], y: waypoint[1] } : step.type === 'reach' ? { x: (layout.exit.x0 + layout.exit.x1) / 2 - 16, y: layout.exit.y } : anchorFor(step.anchors ? ([opts.prefer, ...step.anchors].find(id => id && step.anchors.includes(id) && !story.done.has(id)) || step.anchors[0]) : step.anchor);
     // Told a console is locked out (its line names where the last guards are), go after them, as a player would.
     if (story && step.anchors && story.securedHint && step.anchors.includes(story.securedHint.id) && !story.done.has(story.securedHint.id) && anchorSecured(story.securedHint.id)) {
@@ -284,7 +299,8 @@ window.__bot = (opts) => {
         // On the goal's surface: walk to it; interact at anchors.
         const dx = goal.x - player.x;
         if (Math.abs(dx) > 8) keys.add(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
-        else if (step.type === 'interact' && !waypoint && story.near) pressedKeys.add('e');
+        else if (step.type === 'interact' && !waypoint && story?.near) pressedKeys.add('e');
+        else if (ff?.inf && ffPrompt()) { pressedKeys.add('e'); log.uses = (log.uses || 0) + 1; }
         else if (fc && story?.near && story.data.anchors[story.near].optional) pressedKeys.add('e');
       }
     }
@@ -323,7 +339,10 @@ window.__bot = (opts) => {
   { const tr = (log.trail || []).map(t => { const [id, rest] = t.split('@'); return { id, at: parseInt(rest, 10) }; });
     log.backtracks = tr.filter((e, i) => { const j = tr.slice(0, i).map(o => o.id).lastIndexOf(e.id); return j >= 0 && (i === j + 1 ? false : tr[j + 1].at <= e.at - 8); }).map(e => e.id + '@' + e.at + 's'); }
   log.feedback = { landings: landLog.length, doors: doorLog.filter(d => d.played).length, lulls: lullLog.length };
-  if (ff) log.ff = { seed: ff.seed, result: ff.result, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback };
+  if (ff) log.ff = { seed: ff.seed, type: ff.type, result: ff.result, reason: ff.reason, cleared: ff.cleared, time: Math.round(ff.time), spawned: ff.spawned, dropped: ff.dropped, requeued: ff.requeued, fallback: ff.fallback,
+    score: ff.ctf ? ff.ctf.score.player + '–' + ff.ctf.score.enemy : null, targets: ff.inf ? ff.inf.targets.filter(t => t.done).length + '/' + ff.inf.targets.length : null, interrupts: ff.inf?.interrupts ?? null,
+    dodges: dodgeLog.filter(d => d.phase === 'leap').length, chasePeak: ffChaseLog.reduce((m, c) => Math.max(m, c.n), 0), chaseCap: FF.RULES.CHASE_CAP[SETTINGS.difficulty],
+    duplicateDrops: window.__dupDrops || 0, endReason: ff.reason };
   log.total = Math.round(clock);
   delete log.huntTarget; delete log.hintTarget;
   log.escapeTime = log.escapeStart ? Math.round(elapsedTime - log.escapeStart) : null;
@@ -372,7 +391,14 @@ window.__bot = (opts) => {
     if (mode === 'firefight') await ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); window.__ffSeed = ${Number(route) >>> 0}; const f = freshSeed; freshSeed = id => window.__ffSeed ?? f(id); 1`);
     await page.locator('.menu-layer button', { hasText: 'Story mode' }).click();
     await page.waitForTimeout(200); await fits('star map');
-    if (mode === 'firefight') {
+    if (mode === 'firefight' && ffType) {
+      // The title's FIREFIGHT setup screen: destination, game type, Start (through the DOM on a phone, as a tap would).
+      await ev(`handleMenuInput({ key: 'Escape' }); syncMenu(); 1`); await page.waitForTimeout(200);
+      await page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().click(); await page.waitForTimeout(250); await fits('firefight setup');
+      const names = { station: 'Space Station', jungle: 'Jungle Planet', cyber: 'CyberCity', desert: 'Ancient Planet Ruins' };
+      const typeName = { survival: 'Survival Waves', ctf: 'Capture the Flag', infiltrate: 'Infiltrate and Destroy' }[ffType];
+      await page.evaluate(([d, t]) => { [...document.querySelectorAll('.ff-dest')].find(b => b.textContent.startsWith(d)).click(); [...document.querySelectorAll('.ff-type')].find(b => b.textContent.startsWith(t)).click(); document.querySelector('.ff-start').click(); }, [names[stage], typeName]);
+    } else if (mode === 'firefight') {
       // (On a phone the map pages; the waypoint and its action are pressed through the DOM, as a tap on the paged view would.)
       const pick = ['station', 'jungle', 'cyber', 'desert'].indexOf(stage);
       if (phone || portrait || short) { await page.evaluate(i => document.querySelectorAll('.waypoint')[i].click(), pick); await page.waitForTimeout(150); await page.evaluate(() => document.querySelector('.map-actions .action-firefight').click()); }
@@ -398,6 +424,17 @@ window.__bot = (opts) => {
     if (process.argv.includes('--debug')) console.log('trail', (log.trail || []).join(' > '));
     if (process.argv.includes('--debug')) console.log('debug', JSON.stringify(await ev(`({ locks: story.locks.map(l => l.id), enc: encounterState, enemies: enemies.map(e => [e.type, Math.round(e.x), Math.round(e.y), e.encounter, e.health]), p: [Math.round(player.x), Math.round(player.y), player.facing, player.weapon, player.ammoInClip[player.weapon], player.reserveAmmo[player.weapon]], ps: { climbing: player.isClimbing, ladder: player.ladder && [player.ladder.x, player.ladder.top, player.ladder.bottom], vy: player.vy, h: player.height, ground: player.onGround, keys: [...keyboardKeys.keys()], hp: player.health, step: story.data.steps[story.step]?.id, gs: gameState, lastAction: window.__lastAction } })`)));
     results.push({ branch: branch.id, pacing: mission.pacing, entry, sceneState, ...log, errors: errors.length });
+    // Retry same map from the results screen, as a player would, and play it again.
+    for (let k = 1; k <= retries && mode === 'firefight'; k++) {
+      await page.waitForTimeout(350);
+      await page.locator('.menu-layer .menu-row', { hasText: 'Retry same map' }).first().click();
+      await page.waitForTimeout(300);
+      const same = await ev(`JSON.stringify({ seed: ff.seed, type: ff.type })`);
+      await ev(BOT); await ev(`window.__frozen = true; 1`);
+      const again = await ev(`__bot({ maxTicks: ${maxTicks}, waypoints: [], prefer: null, profile: '${profile}' })`);
+      await ev(`syncMenu(true); 1`); await page.waitForTimeout(300); await fits('results retry ' + k);
+      results.push({ branch: branch.id + ' retry ' + k + ' ' + same, pacing: mission.pacing, entry, sceneState, ...again, errors: errors.length });
+    }
     await context.close();
   }
   await browser.close(); server.close();
@@ -409,7 +446,7 @@ window.__bot = (opts) => {
     const dur = order.map((id, i) => at[i] == null ? null : Math.min(r.endAt, ...at.filter(v => v != null && v > at[i])) - at[i]);
     console.log(`\n${stage} · route ${r.branch} · ${profile} · ${saveKind} save · ${difficulty} · ${portrait ? 'phone portrait 390×844' : short ? 'short landscape 568×320' : phone ? 'phone landscape 844×390' : 'desktop'}${soundOff ? ' · sound off' : ''} · entry ${r.entry} → ${r.sceneState}`);
     console.log('  ' + order.map((id, i) => `${id} ${fmt(dur[i])}${r.pacing[i].minutes ? ` (budget ${r.pacing[i].minutes}:00)` : ''}`).join(' · ') + ` · total ${fmt(r.total)}`);
-    if (r.ff) console.log(`  FIREFIGHT seed ${r.ff.seed}: ${r.ff.result} · waves cleared ${r.ff.cleared}/5 · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''}`);
+    if (r.ff) console.log(`  FIREFIGHT ${r.ff.type} seed ${r.ff.seed}: ${r.ff.result} (${r.ff.reason})${r.ff.type === 'survival' ? ` · waves cleared ${r.ff.cleared}/5` : r.ff.score ? ` · captures ${r.ff.score}` : ` · targets ${r.ff.targets} · interrupts ${r.ff.interrupts}`} · run clock ${fmt(r.ff.time)} · spawned ${r.ff.spawned}, requeued ${r.ff.requeued}, given up ${r.ff.dropped}${r.ff.fallback ? ' · standby arena' : ''} · elf dodges ${r.ff.dodges} · chase peak ${r.ff.chasePeak}/${r.ff.chaseCap} · duplicate drops ${r.ff.duplicateDrops}`);
     if (r.escapeStart != null) console.log(`  countdown: ${fmt(r.escapeTime)} used, ${fmt(r.escapeLeft)} left`);
     console.log(`  kills ${r.kills} (shots ${r.shots}, hits ${r.hits}) · damage taken ${Math.round(r.damage)} (bot healed ${r.heals}×) · deaths ${r.deaths}${r.retries.length ? ' (' + r.retries.join(', ') + ')' : ''} · end ${r.end}${r.stuck ? ' · ' + r.stuck : ''} · errors ${r.errors}`);
     if (r.supply) console.log(`  supply in required fights (fewest rounds held · time dry): ${Object.entries(r.supply).map(([room, a]) => `${room} ${a.min}${a.dryMs ? ` · dry ${(a.dryMs / 1000).toFixed(1)}s from ${a.dryFrom}s into the fight at ${a.killsAtDry}` : ''}${a.caches && a.caches !== '0/0' ? ` · caches ${a.caches} taken/left` : ''}`).join(' · ')}`);

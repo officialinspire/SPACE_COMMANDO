@@ -5032,6 +5032,9 @@
       if (run.type === 'ctf') { updateCtf(dt); return; }
       if (run.type === 'infiltrate') { updateInfiltrate(dt); return; }
       const wave = run.waves[run.wave];
+      // A stalemate (the player holed up where ranged fire can't reach) is
+      // broken the same way as in the objective types: wave opponents walk in.
+      for (const e of enemies) if (e.firefight != null && !e.ffRole && !e.defeated) ffPress(e);
       run.next -= dt;
       const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
       if (run.pending.length && run.next <= 0 && firefightLiving() < cap) spawnFirefightOpponent(run, wave);
@@ -5079,7 +5082,10 @@
     // raiders' lanes): the next eligible family, a fair point, the role set.
     function spawnRole(role, points, extra = {}) {
       const run = ff;
-      const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
+      // Hunters and interceptors carry the pressure: they keep slots above the
+      // cap, so posted guards and defenders filling it never leave a round
+      // without anyone coming for the player.
+      const cap = (FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal) + (role === 'hunter' ? 2 : role === 'interceptor' ? 1 : 0);
       if (firefightLiving() >= cap || !points.length) return null;
       let type = null;
       for (let k = 0; k < run.roster.length && !type; k++) {
@@ -5108,6 +5114,14 @@
     // A post the player is close to draws its guard out; otherwise it holds.
     const ffEngaged = (post, radius) => post && Math.abs(player.x + player.width / 2 - post.x) < radius && Math.abs(player.y + player.height - post.y) < 170;
     const ffGoalAt = p => p && ({ x: p.x, y: p.y, reg: p.reg || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) });
+    // Hunters and interceptors normally hunt the player by the usual means.
+    // In a stalemate (no hit on the player for 8 s: the player holed up behind
+    // cover where ranged fire can't reach), they walk in on the player's spot,
+    // vaulting cover on the way, until a hit lands again.
+    function ffPress(e) {
+      const calm = elapsedTime - (lastHit?.at ?? -Infinity) > 8000 && elapsedTime - (e.ffSince ??= elapsedTime) > 8000;
+      e.ffGoal = calm ? ffGoalAt({ x: player.x + player.width / 2, y: player.y + player.height }) : null;
+    }
     // Bounded coordination: who may leave its post to chase the player. The
     // always-on chasers (interceptors, hunters) count first; then the posted
     // roles that want to engage, most urgent and nearest first, up to the cap.
@@ -5221,7 +5235,7 @@
       const wanting = [];
       for (const e of enemies) {
         if (!e.ffRole || e.defeated) continue;
-        if (e.ffRole === 'interceptor') { e.ffGoal = null; continue; }
+        if (e.ffRole === 'interceptor') { ffPress(e); continue; }
         if (e.ffRole === 'defender') {
           if (theirs.state === 'dropped' && nearPoint(e, theirs, R.TOUCH, e.type === 'ghost' ? 80 : 44)) { flagHome(theirs); showStatus('flag', 'A defender returned their flag.', { ms: 3000 }); }
           e.ffGoal = theirs.state === 'dropped' ? ffGoalAt(theirs) : ffGoalAt(e.ffPost);
@@ -5343,6 +5357,7 @@
         inf.guardTimer = 500;
         inf.pendingGuards = inf.pendingGuards.filter(g => g.target >= inf.index && !spawnRole('guard', [g.post], { ffPost: g.post, ffTarget: g.target }));
       }
+      for (const e of enemies) if (e.ffRole === 'hunter' && !e.defeated) ffPress(e);
       // Guards hold their posts; the ones at the terminal being disabled press
       // in first; any near the player may engage, within the chase cap.
       const wanting = [];
