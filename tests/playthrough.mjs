@@ -63,7 +63,7 @@ const ffSeed = arg('seed', '');
 // Retry same map N more times (same type and seed), each a run of its own.
 const mapName = {
   'arctic-base': 'Arctic Base', 'neo-hong-kong': 'Neo Hong Kong',
-  'elf-space-ship': 'Elf Space Ship'
+  'elf-space-ship': 'Elf Space Ship', 'human-space-ship': 'Human Space Ship'
 }[stage];
 const ffType = arg('type', mapName ? 'survival' : '');
 const retries = Number(arg('retries', 0));

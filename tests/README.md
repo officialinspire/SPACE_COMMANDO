@@ -71,6 +71,37 @@ The browser suite changes nothing on disk. It adds one test hook to the copy of 
 
 - `playthrough.mjs` plays every branch of the stage's mission unless `--route=` names one (a `branches` id in missions.js). Each run takes 2–6 minutes. `--profile=first-clear` gives the handicapped bot (see the file header), `--portrait` or `--phone` emulate a Pixel 5 in portrait or landscape, and `--save=old` resumes a pre-authored checkpoint. A run fails if it doesn't clear, logs a script error, meets an enemy off the stage's registry entry, or meets a spawn outside an authored encounter. Add `--debug` for the bot's room trail and the final encounter state.
 
+## Custom FIREFIGHT playtest
+
+Open [SPACE COMMANDO](https://officialinspire.github.io/SPACE_COMMANDO/) or run
+`node tests/serve.mjs 8080` and open `http://localhost:8080/SPACE_COMMANDO/`.
+Go to FIREFIGHT → Destination, select a map, then pick a game type. The four
+custom arenas are available on a fresh save.
+
+| Map | Add to the page URL and select this destination | Report seed |
+| --- | --- | --- |
+| Arctic Base | `?seed=2667725292` | 9 |
+| Neo Hong Kong | `?seed=2452443225` | 9 |
+| Elf Space Ship | `?seed=1600344055` | 9 |
+| Human Space Ship | `?seed=3429405323` | 9 |
+
+1. Survival Waves. Try the upper and lower routes and check spawn warnings,
+   cover readability, and the resupply point between waves.
+2. Capture the Flag. Return via both routes and recover a flag dropped near
+   a ladder. Check that capture only counts with your own flag home.
+3. Infiltrate and Destroy. Interrupt a disable, finish all three targets,
+   and confirm the extraction beacon opens. On Human Space Ship, hop up
+   the hangar ramp to the raised apron.
+4. On a phone, rotate between portrait and landscape, then try the menu
+   pages and touch controls. Check ambience stops at pause, and confirm
+   Retry Same Map retains the seed while New Map changes it.
+
+`node tests/smoke.mjs --only=ffsetup,ffcustom,ffships,ffmodes,firefight,pwa,pwaupdate`
+checks the menus, mode rules, defeats on every pairing, touch, reloads, and
+offline behavior. To replay a win with the bot, use
+`node tests/playthrough.mjs --stage=elf-space-ship --mode=firefight --type=ctf --seed=9 --rng=9`
+and change the stage or type.
+
 ## Authored missions (node checks)
 
 All four campaign stages (Station, Jungle Planet, CyberCity, Ancient Planet Ruins) name a `mission` in story.js. For each one, the node checks build the mission from missions.js with full validation and check:

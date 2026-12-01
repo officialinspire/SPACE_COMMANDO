@@ -440,6 +440,7 @@
     arcticBeacon: (ctx, out, t) => arenaSignal(ctx, out, t, 523, 784),
     districtRelay: (ctx, out, t) => arenaSignal(ctx, out, t, 659, 440),
     elfPowerDown: (ctx, out, t) => arenaSignal(ctx, out, t, 348, 185),
+    fleetRelay: (ctx, out, t) => arenaSignal(ctx, out, t, 415, 621),
     shipServo(ctx, out, t) {
       const dur = 0.32;
       const tone = osc(ctx, 'triangle', 185, t, dur);
@@ -570,7 +571,7 @@
   // Volume, group and minimum gap (s) per foley cue.
   const FX = {
     arcticBeacon: [0.32, 'arena', 0.75], districtRelay: [0.28, 'arena', 0.75],
-    elfPowerDown: [0.29, 'arena', 0.75],
+    elfPowerDown: [0.29, 'arena', 0.75], fleetRelay: [0.31, 'arena', 0.75],
     shipServo: [0.23, 'foley', 0.45],
     jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], landHard: [0.42, 'foley', 0.25], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
     suitHit: [0.42, 'self', 0.12], pickupAmmo: [0.5, 'pickup', 0.06], pickupGold: [0.2, 'pickup', 0.06], pickupHealth: [0.26, 'pickup', 0.06]
@@ -621,7 +622,10 @@
     rain:        { volume: 0.061, band: 'bandpass', cutoff: 1700, q: 0.5 },
     transit:     { volume: 0.047, band: 'lowpass', cutoff: 295, hum: 85, tone: 0.16 },
     elfHull:     { volume: 0.043, band: 'bandpass', cutoff: 285, q: 0.65, hum: 92, tone: 0.27 },
-    elfCore:     { volume: 0.056, band: 'bandpass', cutoff: 405, q: 1.3, hum: 112, tone: 0.23 }
+    elfCore:     { volume: 0.056, band: 'bandpass', cutoff: 405, q: 1.3, hum: 112, tone: 0.23 },
+    fleetVent:   { volume: 0.047, band: 'bandpass', cutoff: 645, q: 0.7, hum: 126, tone: 0.15 },
+    hangarFan:   { volume: 0.053, band: 'lowpass', cutoff: 530, hum: 153, tone: 0.15 },
+    drive:       { volume: 0.058, band: 'lowpass', cutoff: 315, hum: 104, tone: 0.31 }
   };
   let bed = null;
   function stopBed() {

@@ -698,6 +698,8 @@ const GROUPS = {
         device: 'Pixel 5', viewport: { width: 390, height: 844 } },
       { id: 'elf-space-ship', room: 'dark-elf-living-deck', music: 'desert', bed: 'elfHull',
         device: 'Pixel 5', viewport: { width: 844, height: 390 } },
+      { id: 'human-space-ship', room: 'aircraft-hangar', music: 'play', bed: 'hangarFan',
+        device: 'Pixel 5', viewport: { width: 390, height: 844 } },
       { id: 'elf-space-ship', room: 'dark-elf-living-deck', music: 'desert', bed: 'elfHull', missing: true }
     ];
     for (const { id, room, music, bed, device, viewport, missing } of cases) {
@@ -760,7 +762,7 @@ const GROUPS = {
         for (const k of keys) keyboardKeys.delete(k);
       };
       1`);
-    for (const id of ['arctic-base', 'neo-hong-kong', 'elf-space-ship']) {
+    for (const id of ['arctic-base', 'neo-hong-kong', 'elf-space-ship', 'human-space-ship']) {
       await choose(g.page.locator(`[data-map="${id}"]`));
       for (const type of ['survival', 'ctf', 'infiltrate']) {
         await choose(g.page.locator(`.ff-type[data-type="${type}"]`));
@@ -811,6 +813,19 @@ const GROUPS = {
             return { doorOpens, spawned: true, climbs, upper, lower };
           })()`);
           check('Elf ship Survival: an Elf navigates from the lower deck to the gallery and back; iris opens without blocking the lane', Object.values(traversal).every(v => v === true), JSON.stringify(traversal));
+        }
+        if (id === 'human-space-ship' && type === 'survival') {
+          const ramp = await g.ev(`(() => {
+            ff.timer = 1e8;
+            const room = layout.rooms.find(r => r.id === 'aircraft-hangar');
+            const [at, run, rise, landing] = room.ramps[0];
+            const x = room.x0 + at;
+            const solids = layout.solids.filter(o => o.x >= x && o.x + o.width <= x + run + landing);
+            shipPlace(x + run + landing / 2, groundY - rise - 44); player.onGround = false;
+            shipTicks(55);
+            return { profile: solids.filter(o => o.role === 'cover').map(o => o.height), lands: player.onGround && Math.abs(player.y + player.height - (groundY - rise)) < 1 };
+          })()`);
+          check('Human ship hangar: the ramp rises in four physical steps and supports the player on the apron', ramp.profile.join(',') === '10,20,30,40,40' && ramp.lands, JSON.stringify(ramp));
         }
         const outcome = await g.ev(`(() => {
           player.invulnTimer = 0; damagePlayer(1000); syncMenu(); syncArenaBed();

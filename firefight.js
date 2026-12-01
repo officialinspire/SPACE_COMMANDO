@@ -216,6 +216,56 @@
           props: [['rib', 200, L0, 150], ['slab', 325, 366, 35], ['pipes', 498, L0, 56], ['hatch', 707, L0, 89]],
           fx: [['filaments', 245, 353], ['arcs', 486, 281], ['haze', 460, 413]] }
       ]
+    },
+    'human-space-ship': {
+      name: 'Human Space Ship', stage: 'station', cue: 'fleetRelay', enemies: ['zombie', 'robot', 'alien'],
+      start: [1180, 1], recovery: [[1265, L0], [1200, L1]],
+      bases: [145, 3850], targets: [[452, L1], [1990, L0], [2840, L1]], extract: [1470, L0],
+      art: { backdrop: '#152331', floor: 'deck', flagsOnPedestals: true,
+        decks: { slab: 'deck', catwalk: 'catwalk', platform: 'deck' },
+        cover: { crate: 'locker', barricade: 'barricade', shield: 'shield' } },
+      layers: ['far-hull', 'middle-machinery', 'near-gantry'],
+      effects: ['shimmer', 'indicator', 'steam', 'warning-glow'],
+      frames: {
+        "deck": [2, 2, 140, 32], "left": [146, 2, 140, 36], "right": [290, 2, 140, 36], "catwalk": [434, 2, 140, 33], "ramp": [578, 2, 140, 21], "ceiling": [722, 2, 140, 34],
+        "wall": [866, 2, 140, 79], "ladder": [1010, 2, 41, 132], "hatch": [2, 138, 140, 79], "hatch-leaf": [146, 138, 140, 72], "door": [290, 138, 140, 101], "door-leaf": [434, 138, 140, 104],
+        "rail": [578, 138, 140, 61], "barricade": [722, 138, 140, 55], "shield": [866, 138, 106, 132], "chair": [1010, 138, 98, 132], "console": [2, 274, 140, 108], "display": [146, 274, 140, 104],
+        "locker": [290, 274, 140, 77], "bench": [434, 274, 140, 110], "cart": [578, 274, 140, 108], "chock": [722, 274, 140, 105], "tie-down": [866, 274, 140, 127], "engine": [1010, 274, 140, 84],
+        "valves": [2, 410, 140, 105], "conduit": [146, 410, 140, 51], "bunk": [290, 410, 140, 122], "footlocker": [434, 410, 140, 69], "mess": [578, 410, 140, 100], "vent": [722, 410, 116, 132],
+        "warning": [866, 410, 140, 85], "resupply": [1010, 410, 113, 132], "flag-neutral": [2, 546, 114, 132], "flag-friendly": [146, 546, 112, 132], "flag-hostile": [290, 546, 112, 132], "terminal": [434, 546, 140, 91],
+        "terminal-off": [578, 546, 140, 91]
+      },
+      rooms: [
+        { id: 'command-deck', label: 'Command deck', bed: 'fleetVent',
+          decks: [['slab', 70, L1, 730], ['catwalk', 226, 304, 420]],
+          ladders: [[178, L1, L0], [678, L1, L0], [304, 304, L1], [571, 304, L1]],
+          cover: [['barricade', 370, 55, 22]], lanes: [[65, L0], [451, 304], [589, L1], [720, L0]],
+          props: [['console', 228, L1, 43], ['chair', 356, 304, 45], ['display', 480, 345, 51], ['console', 640, L0, 43]],
+          fx: [['indicator', 648, 491]] },
+        { id: 'aircraft-hangar', label: 'Aircraft hangar', bed: 'hangarFan', parallax: true,
+          decks: [['catwalk', 0, L1, 313], ['catwalk', 376, L1, 424]],
+          ladders: [[416, L1, L0], [663, L1, L0]], ramps: [[70, 192, 40, 87]],
+          cover: [['shield', 550, 42, 36]], lanes: [[205, L1], [741, L0]],
+          props: [['tie-down', 182, L0, 11], ['chock', 330, 488, 14], ['cart', 533, L1, 35], ['rail', 719, L1, 21]],
+          fx: [['warning-glow', 694, 343], ['steam', 555, 494]] },
+        { id: 'arsenal-armory', label: 'Arsenal and armory', bed: 'fleetVent',
+          decks: [['slab', 0, L1, 800]], ladders: [[118, L1, L0], [618, L1, L0]],
+          cover: [['crate', 257, 55, 26], ['barricade', 522, 65, 25]],
+          lanes: [[68, L0], [384, L1], [731, L0]],
+          props: [['locker', 235, L1, 59], ['bench', 430, L0, 53], ['conduit', 552, 443, 30]],
+          doors: [['door', ['door-leaf'], 721, L0, 123]], fx: [['indicator', 428, 480]] },
+        { id: 'engine-room', label: 'Engine room', bed: 'drive', parallax: true, floorArt: 'catwalk',
+          decks: [['catwalk', 0, L1, 800], ['catwalk', 190, 311, 425]],
+          ladders: [[114, L1, L0], [666, L1, L0], [252, 311, L1], [547, 311, L1]],
+          cover: [['shield', 362, 42, 42]], lanes: [[79, L0], [302, 311], [472, L1], [735, L0]],
+          props: [['engine', 225, L0, 75], ['valves', 497, L0, 63], ['conduit', 481, 300, 21], ['rail', 588, L1, 22]],
+          fx: [['shimmer', 341, 356], ['steam', 472, 457], ['warning-glow', 731, 411]] },
+        { id: 'living-quarters', label: 'Living quarters and mess', bed: 'fleetVent',
+          decks: [['slab', 0, L1, 727]], ladders: [[127, L1, L0], [648, L1, L0]],
+          cover: [['crate', 433, 48, 26]], lanes: [[70, L0], [341, L1], [738, L0]],
+          props: [['bunk', 205, L0, 81], ['footlocker', 325, L0, 25], ['mess', 547, L0, 50], ['hatch', 739, L1, 68]],
+          fx: [['indicator', 740, 343]] }
+      ]
     }
   };
   const mapPath = (id, name) => `assets/environments/${id}/runtime/${name}.webp`;
@@ -248,6 +298,14 @@
     { label: 'Lockdown', mix: { 'jungle-dark-elf': 6, robot: 3 }, every: 1500 },
     { label: 'Nerve center guard', mix: { 'jungle-dark-elf': 7, robot: 4 }, every: 1400, final: true }
   ];
+  WAVES['human-space-ship'] = [
+    { label: 'Boarding alarm', mix: { zombie: 5 }, every: 1680, approach: 'ground' },
+    { label: 'Gantry raid', mix: { alien: 4, zombie: 3 }, every: 1580, approach: 'upper' },
+    { label: 'Armory breach', mix: { robot: 3, zombie: 5 }, every: 1460 },
+    { label: 'Engine deck assault', mix: { robot: 4, alien: 3, zombie: 3 }, every: 1370 },
+    { label: 'Hold the fleet', mix: { robot: 4, alien: 4, zombie: 5 }, every: 1260, final: true }
+  ];
+
   function customArena(id, seed, safe) {
     const map = CUSTOM_MAPS[id], width = map.rooms.length * 800;
     const rng = mulberry32(seed ^ hash(`ff:${id}:${arenaVersion(id)}`));
@@ -256,13 +314,19 @@
     const rooms = map.rooms.map((room, i) => {
       const x = i * 800;
       const solids = room.decks.map(([type, at, y, w]) => [type, x + at, y, w]);
+      // The hangar's shallow ramp uses four low solid treads. Small
+      // jumps traverse the grade without changing global slope physics.
+      for (const [at, width, rise, landing] of room.ramps || []) {
+        for (let n = 0; n < 4; n++) solids.push(['barricade', x + at + n * width / 4, L0, width / 4, (n + 1) * rise / 4]);
+        solids.push(['barricade', x + at + width, L0, landing, rise]);
+      }
       for (const [type, at, w, h] of room.cover) solids.push([type, x + at + jitter(12), L0, w, h]);
       for (const [at, y] of room.lanes) {
         const lx = x + at + jitter(9);
         if (Math.abs(lx - map.start[0]) >= 420) lanes.push({ x: lx, y, room: room.id });
       }
       return { id: room.id, label: room.label, kind: room.id, bounds: [x, 0, x + 800, L0], floor: L0,
-        solids, ladders: room.ladders.map(([at, a, b]) => [x + at, a, b]), recovery: i === map.start[1] };
+        solids, ramps: room.ramps, ladders: room.ladders.map(([at, a, b]) => [x + at, a, b]), recovery: i === map.start[1] };
     });
     if (!safe) for (let i = lanes.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));

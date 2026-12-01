@@ -5021,7 +5021,7 @@
         obj: layout.arena?.objectives || null,
         roster: type === 'survival' ? [] : FF.roster(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)), rosterIndex: 0
       };
-      // The Elf iris opens in the scenery well
+      // The armory blast door and Elf iris open in the scenery well
       // ahead of the player. Collision and objective routes stay open.
       run.doors = customArenaMap()?.rooms.flatMap((room, i) => (room.doors || []).map(([frame, leaves, at, y, h]) =>
         ({ frame, leaves, x: layout.rooms[i].x0 + at, y, h, target: false, open: 0 }))) || [];
@@ -8853,7 +8853,7 @@
           const image = images[kind === 'snow' ? `snow-${(i + (at > 300 ? 2 : 0)) % 4 + 1}` : kind];
           ctx.globalAlpha = still ? 0.16 : 0.18 + wave * 0.08;
           if (image) {
-            const widths = { haze: 250, motes: 175, filaments: 114 };
+            const widths = { haze: 250, motes: 175, filaments: 114, shimmer: 112, 'warning-glow': 54 };
             const w = kind === 'rain' || kind === 'snow' ? 260 : kind === 'jade' ? 95 : widths[kind] || 66;
             const h = w * image.height / image.width;
             const weather = kind === 'rain' || kind === 'snow';
@@ -8890,9 +8890,16 @@
       if (!arenaArt[ffMapId]?.images.atlas) { drawTerrainBase(view); return; }
       ctx.fillStyle = '#111a28';
       ctx.fillRect(view.x - WORLD_OVERSCAN, groundY, viewWidth + WORLD_OVERSCAN * 2, worldHeight - groundY + WORLD_OVERSCAN);
-      for (const [i, { x0, x1 }] of layout.rooms.entries()) {
+      const rampRanges = [];
+      for (const [i, { x0, x1, ramps }] of layout.rooms.entries()) {
         if (!onScreen(view, x0, groundY, x1 - x0, 38, 100)) continue;
         const deck = map.rooms[i].floorArt || map.art.floor;
+        for (const [at, w, rise, landing] of ramps || []) {
+          const x = x0 + at;
+          rampRanges.push([x, x + w, x + w + landing]);
+          arenaFrame('ramp', x, groundY - rise, w, rise);
+          arenaStrip(deck, x + w, groundY - rise, landing, rise);
+        }
         const left = Math.max(x0, x0 + Math.floor((view.x - x0 - 122) / 112) * 112);
         const right = Math.min(x1, view.x + viewWidth + 122);
         if (right > left) {
@@ -8904,7 +8911,14 @@
       for (const ob of layout.solids) {
         if (ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
         const { x, y, width: w, height: h } = ob;
-        if (ob.role === 'cover') {
+        const ramp = rampRanges.find(([start, , end]) => x >= start && x + w <= end && ob.role === 'cover');
+        if (ramp) {
+          // The treads show the actual collision tops over the painted slope.
+          if (x < ramp[1]) {
+            ctx.fillStyle = '#263a4a';
+            ctx.fillRect(x, y, w, 6);
+          }
+        } else if (ob.role === 'cover') {
           const tile = map.art.cover[ob.type];
           arenaFrame(tile, x, y, w, h);
         } else {
@@ -9151,7 +9165,7 @@
           [c.flags.enemy, c.enemyBase, '#ff6f5e', 'flag-hostile']
         ]) {
           const painted = customArenaMap() && arenaProp(flag.state === 'home' ? sprite : 'flag-neutral', base.x, base.y, 43);
-          if (!painted || flag.state !== 'home') drawFlag(flag, color, now, still);
+          if (!painted || flag.state !== 'home' || customArenaMap()?.art.flagsOnPedestals) drawFlag(flag, color, now, still);
         }
         return;
       }
