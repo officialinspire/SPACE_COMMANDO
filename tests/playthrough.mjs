@@ -61,7 +61,8 @@ const ffSeed = arg('seed', '');
 // --type=survival|ctf|infiltrate: the FIREFIGHT game type, started from the title's FIREFIGHT setup screen
 // (without it, Survival Waves from the Star Map's button, as before). --retries=N: after each result,
 // Retry same map N more times (same type and seed), each a run of its own.
-const ffType = arg('type', '');
+const mapName = { 'arctic-base': 'Arctic Base' }[stage];
+const ffType = arg('type', mapName ? 'survival' : '');
 const retries = Number(arg('retries', 0));
 const difficulty = arg('difficulty', 'normal');
 const phone = process.argv.includes('--phone');
@@ -386,7 +387,7 @@ window.__bot = (opts) => {
       const k = data.steps.findIndex(st => st.checkpoint); const anchors = data.steps.slice(0, k + 1).flatMap(st => st.anchors || [st.anchor]);
       campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: '${stage}', seed: freshSeed('${stage}'), loadout: carried(i), elapsed: 0,
         checkpoint: { step: k + 1, at: anchors.at(-1), done: anchors, fired: data.triggers.filter(t => !t.authored).map(t => t.id).slice(0, 2), loadout: carried(i), elapsed: 0 } } }; saveCampaign(campaign); return 1; })()`);
-    else if (stage !== 'station') await ev(`(() => { const ids = STAGES.map(s => s.id); const i = ids.indexOf('${stage}');
+    else if (stage !== 'station' && !mapName) await ev(`(() => { const ids = STAGES.map(s => s.id); const i = ids.indexOf('${stage}');
       campaign = { unlocked: ids.slice(0, i + 1), cleared: ids.slice(0, i), entry: { stage: '${stage}', seed: freshSeed('${stage}'), loadout: carried(i), elapsed: 0, checkpoint: null } }; saveCampaign(campaign); return 1; })()`);
     if (mode === 'firefight') await ev(`campaign = { unlocked: STAGES.map(s => s.id), cleared: STAGES.map(s => s.id), entry: null }; saveCampaign(campaign); window.__ffSeed = ${Number(route) >>> 0}; const f = freshSeed; freshSeed = id => window.__ffSeed ?? f(id); 1`);
     await page.locator('.menu-layer button', { hasText: 'Story mode' }).click();
@@ -397,13 +398,14 @@ window.__bot = (opts) => {
       await page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().click(); await page.waitForTimeout(250); await fits('firefight setup');
       const names = { station: 'Space Station', jungle: 'Jungle Planet', cyber: 'CyberCity', desert: 'Ancient Planet Ruins' };
       const typeName = { survival: 'Survival Waves', ctf: 'Capture the Flag', infiltrate: 'Infiltrate and Destroy' }[ffType];
-      await page.evaluate(([d, t]) => { [...document.querySelectorAll('.ff-dest')].find(b => b.textContent.startsWith(d)).click(); [...document.querySelectorAll('.ff-type')].find(b => b.textContent.startsWith(t)).click(); document.querySelector('.ff-start').click(); }, [names[stage], typeName]);
+      await page.evaluate(([d, t]) => { [...document.querySelectorAll('.ff-dest')].find(b => b.textContent.startsWith(d)).click(); [...document.querySelectorAll('.ff-type')].find(b => b.textContent.startsWith(t)).click(); document.querySelector('.ff-start').click(); }, [mapName || names[stage], typeName]);
     } else if (mode === 'firefight') {
       // (On a phone the map pages; the waypoint and its action are pressed through the DOM, as a tap on the paged view would.)
       const pick = ['station', 'jungle', 'cyber', 'desert'].indexOf(stage);
       if (phone || portrait || short) { await page.evaluate(i => document.querySelectorAll('.waypoint')[i].click(), pick); await page.waitForTimeout(150); await page.evaluate(() => document.querySelector('.map-actions .action-firefight').click()); }
       else { await page.locator('.waypoint').nth(pick).click(); await page.locator('.map-actions .action-firefight').click(); }
     } else await page.locator('.menu-layer button', { hasText: /Continue|Start/ }).first().click();
+    if (mode === 'firefight') await page.waitForFunction(() => window.__ev?.('gameState') === 'play', null, { timeout: 20000 });
     await page.waitForTimeout(800);
     const entry = await ev(`STAGES[stageIndex].id + ' ' + gameState + ':' + (window.commandoFilm.open()?.src || '') + (sessionEntry?.checkpoint ? ' checkpoint ' + sessionEntry.checkpoint.at + ' (step ' + sessionEntry.checkpoint.step + ')' : '')`);
     if (/cinematic/.test(entry)) { await page.keyboard.press('Escape'); await page.waitForTimeout(400); }   // skip the film (a checkpoint resume has none)

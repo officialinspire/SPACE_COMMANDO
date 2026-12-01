@@ -33,18 +33,18 @@ const json = f => JSON.parse(read(f));
 const exists = f => fs.existsSync(path.join(ROOT, f));
 const size = f => fs.statSync(path.join(ROOT, f)).size;
 const hash = f => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, f))).digest('hex').slice(0, 12);
-export const GROUPS = ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'films', 'fallback'];
+export const GROUPS = ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'films', 'fallback'];
 const STAGE_IDS = ['station', 'jungle', 'cyber', 'desert'];
 
 function data() {
   const sb = { console }; sb.window = sb; vm.createContext(sb);
   for (const f of ['story.js', 'missions.js', 'firefight.js']) vm.runInContext(read(f), sb, { filename: f });
-  return { STORY: sb.SpaceStory, MISSIONS: sb.SpaceMissions };
+  return { STORY: sb.SpaceStory, MISSIONS: sb.SpaceMissions, FF: sb.SpaceFirefight };
 }
 
 export function inventory() {
   const index = read('index.js'), audio = read('combat-audio.js'), html = read('index.html'), css = read('styles.css');
-  const { STORY } = data();
+  const { STORY, FF } = data();
   const out = new Map();
   const add = (group, file) => {
     file = file.replace(/^\.\//, '');
@@ -115,6 +115,9 @@ export function inventory() {
     for (const l of lines) { const sp = STORY.SPEAKERS[STORY.LINES[l]?.speaker]; if (sp?.portrait) add(id, `assets/story/portrait-${sp.portrait}.webp`); }
     if (STORY.FILMS[id]) add(id, STORY.FILMS[id].src);
     for (const x of st.steps) if (x.reveal?.film && STORY.FILMS[x.reveal.film]) add('films', STORY.FILMS[x.reveal.film].src);
+  }
+  for (const id of Object.keys(FF.CUSTOM_MAPS)) {
+    for (const name of FF.mapAssets(id)) add(id, FF.mapPath(id, name));
   }
   // Stage themes Quickplay and FIREFIGHT also use (all already in a stage group), and the
   // station's distant layer stand-in (the legacy parallax) and HTML-audio effects as fallbacks.

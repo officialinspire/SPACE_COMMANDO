@@ -597,14 +597,14 @@ const GROUPS = {
       check('setup locked Start: Enter on a disabled Start stays on the setup screen', s.gs === 'ffsetup' && s.dest === 'desert', JSON.stringify(s));
       // Game types: walking past them changes nothing; Enter on one picks it and Start names it.
       await g.ev(`ffSetup.row = 1; ffSetup.dest = 'jungle'; syncMenu(true); 1`); // Jungle
-      await key(g, 'ArrowDown', 3); // → CyberCity, Ruins, Survival Waves
-      await key(g, 'ArrowDown', 3); // → Capture the Flag, Infiltrate, Start
+      const { startRow, lastMap } = await g.ev('({ startRow: FF_ROW.start, lastMap: ffMaps.at(-1).id })');
+      await key(g, 'ArrowDown', startRow - 1); // Walk through every destination and type to Start
       s = await g.ev(`ffState()`);
       const walked = { type: s.type, row: s.row, dest: s.dest };
       await g.ev(`ffSetup.dest = 'jungle'; syncMenu(); 1`); // (an open destination)
       await key(g, 'ArrowUp'); await key(g, 'Enter'); await wait(100); // pick Infiltrate and Destroy
       const picked = await g.ev(`ffState()`);
-      check('setup types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, and Start is enabled for it ("Infiltrate and Destroy · Jungle Planet")', walked.type === 'survival' && walked.row === 7 && walked.dest === 'desert' && picked.type === 'infiltrate' && picked.start === 'false' && picked.startDetail === 'Infiltrate and Destroy · Jungle Planet' && /Infiltrate and Destroy on Jungle Planet/.test(picked.status), JSON.stringify({ walked, picked }));
+      check('setup types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, and Start is enabled for it ("Infiltrate and Destroy · Jungle Planet")', walked.type === 'survival' && walked.row === startRow && walked.dest === lastMap && picked.type === 'infiltrate' && picked.start === 'false' && picked.startDetail === 'Infiltrate and Destroy · Jungle Planet' && /Infiltrate and Destroy on Jungle Planet/.test(picked.status), JSON.stringify({ walked, picked }));
       // Back (Escape) returns focus to FIREFIGHT on the title; the choices are kept.
       await key(g, 'Escape'); await wait(150);
       const back2 = await g.ev(`ffState()`);
@@ -686,6 +686,52 @@ const GROUPS = {
       check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
         startBox && startBox.height >= 44 && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'station' && back.gs === 'ffsetup' && back.focus === 'Start' && title.gs === 'start' && title.focus === 'FIREFIGHT', JSON.stringify({ run, back: { gs: back.gs, focus: back.focus }, title: { gs: title.gs, focus: title.focus } }));
       check(`setup phone ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  async ffcustom() {
+    const cases = [
+      { id: 'arctic-base', room: 'cargo-intake', music: 'play', bed: 'ventilation',
+        device: 'Pixel 5', viewport: { width: 844, height: 390 } },
+      { id: 'arctic-base', room: 'cargo-intake', music: 'play', bed: 'ventilation', missing: true }
+    ];
+    for (const { id, room, music, bed, device, viewport, missing } of cases) {
+      const block = missing ? ['**/arctic-base/runtime/preview.webp', '**/arctic-base/runtime/cargo-intake.webp'] : [];
+      const g = await page({ films: false, device, viewport, block, reducedMotion: 'reduce' });
+      const click = loc => device ? loc.tap() : loc.click();
+      await g.ev(`ffSetup.dest = 'station'; 1`); // Reaching a new map must work through the paginated destination list.
+      await click(g.page.locator('.action-firefight, .menu-layer .menu-row').filter({ hasText: /^FIREFIGHT$/ }).first());
+      const target = g.page.locator(`.ff-dest[data-map="${id}"]`);
+      await reveal(g, target, { tap: Boolean(device) });
+      await click(target);
+      await g.page.waitForFunction(bad => document.querySelector('.ff-frame')?.classList.contains(bad ? 'no-art' : 'has-art'), Boolean(missing));
+      const menu = await g.ev(`({ unlock: firefightOpen('${id}') && !firefightOpen('station'), fits: menuLayer.scrollHeight <= menuLayer.clientHeight + 1 })`);
+      const before = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      await click(g.page.locator('.ff-start'));
+      await g.page.waitForFunction(() => window.__ev('gameState') === 'play');
+      await g.page.waitForFunction(name => window.combatAudio.bed() === name, bed, { timeout: 4000 });
+      const run = await g.ev(`({ id: ff.stage, room: Boolean(arenaArt[ff.stage].images['${room}']), music: wantedMusic(),
+        noStory: !story, reduced: effectsReduced(), atlas: Boolean(arenaArt[ff.stage].images.atlas) })`);
+      check(`custom FIREFIGHT ${id}${missing ? ' with preview and room art blocked' : ''}: selectable without campaign clear; menu fits, campaign music and arena ambience work, room has a fallback`,
+        menu.unlock && menu.fits && run.id === id && run.room === !missing && run.music === music && run.noStory && run.reduced && run.atlas,
+        JSON.stringify({ menu, run }));
+      const lifecycle = await g.ev(`(() => {
+        const sig = () => JSON.stringify([layout.solids, layout.encounters]);
+        const original = sig(), seed = ff.seed;
+        handleMenuInput({ key: 'Escape' }); syncArenaBed(); const stopped = !window.combatAudio.bed();
+        retrySameMap(); const same = ff.seed === seed && sig() === original;
+        newFirefightMap(); return { stopped, same, fresh: ff.seed !== seed, sameId: ff.stage === '${id}' };
+      })()`);
+      check(`custom FIREFIGHT ${id}: pause silences the ambience, Retry keeps geometry, New Map refreshes the seed, campaign save is unchanged`,
+        Object.values(lifecycle).every(Boolean) && before === await g.ev(`localStorage.getItem(SAVE_KEY)`), JSON.stringify(lifecycle));
+      if (device) {
+        const y = await g.ev('player.y');
+        await g.page.locator('#jump-bar').tap();
+        await g.page.waitForFunction(previous => window.__ev('player.y') < previous - 2, y, { timeout: 2000 }).catch(() => {});
+        check(`custom FIREFIGHT ${id}: touch jump works in the arena`, await g.ev('player.y') < y - 2);
+      }
+      check(`custom FIREFIGHT ${id}: no script errors`, !g.errors.filter(e => !/ERR_FAILED|failed to load resource/i.test(e)).length, g.errors.join(' | '));
       await g.close();
     }
   },

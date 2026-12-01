@@ -570,6 +570,42 @@ const quotaIds = new Set();
     const floorReasons = FF.checkObjectives(type, floor, safeLayout, safe, LAYOUT);
     check(`firefight ${stage} ${type}: the floor fallback placement (the last resort) validates on the safe arena`, !floorReasons.length, floorReasons.join('; '));
   }
+  for (const [id, map] of Object.entries(FF.CUSTOM_MAPS)) {
+    const safe = FF.safeArena(id);
+    const safeLayout = LAYOUT.buildAuthored(safe, config, { validate: true });
+    const issues = FF.checkArena(safeLayout, safe, LAYOUT);
+    for (const type of FF.TYPES) issues.push(...FF.placeObjectives(type, safe, safeLayout, LAYOUT).reasons);
+    check(`firefight ${id}: authored fallback validates for every mode`, issues.length === 0, issues.join('; '));
+
+    const seeds = [0, 1, 9, 0x7fffffff, 0x80000000, 0xffffffff,
+      ...Array.from({ length: 10 }, (_, i) => Math.imul(i + 5, 2654435761) >>> 0)];
+    const bad = [], signatures = new Set();
+    for (const seed of seeds) {
+      const arena = FF.build(id, seed, LAYOUT, config);
+      const signature = m => JSON.stringify([m.rooms.map(r => r.solids), m.lanes]);
+      signatures.add(signature(arena.mission));
+      for (const type of FF.TYPES) {
+        const run = FF.build(id, seed, LAYOUT, config, type);
+        if (run.fallback || run.placementFallback || signature(run.mission) !== signature(arena.mission))
+          bad.push(`${seed}/${type}: fallback or inconsistent geometry (${run.tried.map(r => r.reasons).join('; ')})`);
+        bad.push(...FF.checkObjectives(type, run.objectives, run.layout, run.mission, LAYOUT));
+        if (type === 'infiltrate' && run.objectives.targets.some((t, i) => !t.posts.length || Math.abs(t.x - map.targets[i][0]) > 65 || t.y !== map.targets[i][1]))
+          bad.push(`${seed}: target left its intended socket or has no guards`);
+      }
+    }
+    check(`firefight ${id}: seeded cover and lanes vary across ${seeds.length} seeds; each of the three modes validates on the same arena`,
+      !bad.length && signatures.size === seeds.length, bad.slice(0, 8).join('; '));
+    check(`firefight ${id}: deterministic wave roster and registered enemy families`,
+      ['easy', 'normal', 'hard'].every(d => {
+        const waves = FF.schedule(id, 9, d, map.enemies);
+        return waves.length === 5 && waves.at(-1).final && waves.every(w => w.list.length && w.list.every(t => STORY.ENEMIES[map.stage].includes(t))) &&
+          JSON.stringify(waves) === JSON.stringify(FF.schedule(id, 9, d, map.enemies));
+      }));
+    check(`firefight ${id}: every declared runtime frame fits the atlas`,
+      Object.values(map.frames).every(([x, y, w, h]) => x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1152 && y + h <= 680) &&
+      FF.mapAssets(id).every(name => fs.existsSync(file(FF.mapPath(id, name)))));
+  }
+
   // Unreachable placements are rejected: a point in mid-air, or on a surface cut off from the start.
   {
     const r = FF.build('station', 5, LAYOUT, config, 'ctf');

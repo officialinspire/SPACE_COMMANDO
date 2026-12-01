@@ -533,7 +533,7 @@
   for (const type of Object.keys(EXPANSION)) ENEMY_FALL[type] = 700;
   // Which enemies each stage may field: the registry in story.js.
   const ORIGINAL_ENEMIES = ['zombie', 'ghost', 'robot', 'alien'];
-  const stageEnemies = stageId => STORY.ENEMIES?.[stageId] || (stageId === 'station' ? ORIGINAL_ENEMIES : []);
+  const stageEnemies = stageId => window.SpaceFirefight?.CUSTOM_MAPS[stageId]?.enemies || STORY.ENEMIES?.[stageId] || (stageId === 'station' ? ORIGINAL_ENEMIES : []);
   function enemyEligible(stageId, type) {
     return stageEnemies(stageId).includes(type) && (!EXPANSION[type] || Boolean(expansionArt[type]));
   }
@@ -1742,10 +1742,10 @@
         const rows = FF_ROW.back + 1;
         if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') ffSetup.row = (ffSetup.row + rows - 1) % rows;
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') ffSetup.row = (ffSetup.row + 1) % rows;
-        if (ffSetup.row < STAGES.length && e.key.startsWith('Arrow')) ffSetup.dest = STAGES[ffSetup.row].id;
+        if (ffSetup.row < ffMaps.length && e.key.startsWith('Arrow')) ffSetup.dest = ffMaps[ffSetup.row].id;
         if (e.key === 'Enter') {
           const row = ffSetup.row;
-          if (row < STAGES.length) { ffSetup.dest = STAGES[row].id; uiCue('tick'); }
+          if (row < ffMaps.length) { ffSetup.dest = ffMaps[row].id; uiCue('tick'); }
           else if (row < FF_ROW.start) { ffSetup.type = FF_TYPES[row - FF_ROW.types].id; uiCue('tick'); }
           else if (row === FF_ROW.start) launchFirefightSetup();
           else { uiCue('back'); leaveFirefightSetup(); }
@@ -2304,6 +2304,7 @@
       if (!retry) musicEntry.stage++;
       resetRunState();
       playMode = mode;
+      ffMapId = mode === 'firefight' ? id : null;
       applyLoadout(loadout);
       sessionEntry = { stage: id, seed, loadout: captureLoadout(), elapsed, checkpoint: mode === 'campaign' ? checkpoint || null : null };
       if (sessionEntry.checkpoint) applyLoadout(checkpoint.loadout);
@@ -2312,7 +2313,7 @@
         campaign.entry = sessionEntry;
         saveCampaign(campaign);
       }
-      enterStage(stageOrder(id), seed);
+      enterStage(stageOrder(ffMapId ? FF.legacyStage(id) : id), seed);
       // A retry is the same stage: no title card over the first moments of play.
       if (retry) stageBanner = null;
       // A checkpoint from another layout version (or from before the
@@ -2365,13 +2366,16 @@
     // progress; a file that failed after its retries doesn't hold the start
     // (the game's fallbacks cover it). One request at a time.
     let preparing = null;
-    function prepareStage(id, go) {
+    function prepareStage(id, go, name = stageById(id)?.name || id, decode) {
       const P = window.commandoPreload;
       if (preparing) return;
-      if (!P || !id || P.ready(id)) { go(); return; }
-      preparing = { id, name: stageById(id)?.name || id, from: gameState };
+      if (!decode && (!P || !id || P.ready(id))) { go(); return; }
+      preparing = { id, name, from: gameState };
       syncMenu();
-      P.ensure(id).then(() => {
+      (async () => {
+        if (P && !P.ready(id)) await P.ensure(id);
+        if (decode) await decode();
+      })().finally(() => {
         const p = preparing;
         preparing = null;
         if (p && gameState === p.from) go(); else syncMenu();
@@ -2407,7 +2411,47 @@
     // cleared (unlocked is not enough). Each run starts from the
     // destination's own kit on a seeded arena.
     const FF = window.SpaceFirefight;
-    function firefightOpen(id) { return Boolean(FF) && campaign.cleared.includes(id); }
+    const ffMaps = [...STAGES, ...Object.entries(FF?.CUSTOM_MAPS || {}).map(([id, map]) => ({ id, ...map }))];
+    const ffMapById = id => ffMaps.find(map => map.id === id);
+    let ffMapId = null;
+    const customArenaMap = () => playMode === 'firefight' ? FF.CUSTOM_MAPS[ffMapId] : null;
+    function firefightOpen(id) { return Boolean(FF) && (Boolean(FF.CUSTOM_MAPS[id]) || campaign.cleared.includes(id)); }
+    const arenaArt = {};
+    let arenaBed = null;
+    function stopArenaBed() {
+      if (!arenaBed) return;
+      window.combatAudio?.setBed(null);
+      arenaBed = null;
+    }
+    function syncArenaBed() {
+      const map = customArenaMap();
+      if (!map || gameState !== 'play' || document.hidden || !SETTINGS.sfx || !SETTINGS.sfxLevel) {
+        stopArenaBed();
+        return;
+      }
+      const room = layout.rooms.find(r => player.x + player.width / 2 < r.x1) || layout.rooms.at(-1);
+      const kind = map.rooms.find(r => r.id === room.id)?.bed;
+      if (arenaBed !== kind || window.combatAudio?.bed() !== kind) {
+        arenaBed = window.combatAudio?.setBed(kind);
+      }
+    }
+    function arenaSignal() {
+      const cue = customArenaMap()?.cue;
+      if (cue) playFoley(cue);
+    }
+    function warmArena(id) {
+      if (arenaArt[id]) return arenaArt[id].ready;
+      const art = arenaArt[id] = { images: {} };
+      const names = FF.mapAssets(id).filter(name => name !== 'preview');
+      art.ready = Promise.allSettled([
+        warmExpansionArt(FF.legacyStage(id)),
+        ...names.map(name => {
+          const { image, ready } = loadSpriteImage(versioned(FF.mapPath(id, name)));
+          return ready.then(() => { art.images[name] = image; });
+        })
+      ]);
+      return art.ready;
+    }
     // The game type of the run being started (Survival Waves from the Star Map).
     let ffType = 'survival';
     function startFirefight(id, seed = freshSeed(id), type = 'survival') {
@@ -2416,7 +2460,7 @@
       startStage('firefight', id, seed >>> 0, FF.KITS[id]);
     }
     // Retry Same Map: the same destination, type and seed. New Map: the same type, a new seed.
-    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed, ff.type); }
+    function retrySameMap() { startFirefight(ff.stage, ff.seed, ff.type); }
 
     // ---- FIREFIGHT setup: title → FIREFIGHT. Pick a destination (its arena
     // opens once that stage is cleared in the campaign, as on the Star Map),
@@ -2431,7 +2475,7 @@
       { name: 'Infiltrate and Destroy', id: 'infiltrate', ready: true,
         text: () => `Disable ${FF_RULES.infiltrate?.TARGETS ?? 3} guarded terminals in order with Use, then reach extraction within ${Math.round((FF_RULES.infiltrate?.TIME_MS ?? 360000) / 60000)} minutes. A hit or leaving the terminal interrupts a disable.` }
     ];
-    const FF_ROW = { types: STAGES.length, start: STAGES.length + FF_TYPES.length, back: STAGES.length + FF_TYPES.length + 1 };
+    const FF_ROW = { types: ffMaps.length, start: ffMaps.length + FF_TYPES.length, back: ffMaps.length + FF_TYPES.length + 1 };
     // Preview art per destination, bottom layer first: the Station's parallax
     // plates stacked, the planets' level backdrops. (All shipped runtime art.)
     const FF_PREVIEW = {
@@ -2444,7 +2488,7 @@
     function firefightLockText(stage) { return `Clear ${stage.name} in the campaign to open its arena.`; }
     // Why Start can't run, or '' when it can.
     function firefightBlock() {
-      const stage = stageById(ffSetup.dest), type = ffTypeById(ffSetup.type);
+      const stage = ffMapById(ffSetup.dest), type = ffTypeById(ffSetup.type);
       if (!FF) return 'FIREFIGHT is unavailable in this build';
       if (!firefightOpen(stage.id)) return 'Locked';
       if (!type.ready) return 'Coming in the next pass';
@@ -2453,13 +2497,13 @@
     function openFirefightSetup(fromRun = false) {
       resetGameplayInput();
       stopStorySfx();
-      if (!ffSetup.dest || !stageById(ffSetup.dest)) {
+      if (!ffSetup.dest || !ffMapById(ffSetup.dest)) {
         // The furthest destination already open, else the first.
         const open = STAGES.filter(stage => firefightOpen(stage.id));
-        ffSetup.dest = (open.at(-1) || STAGES[0]).id;
+        ffSetup.dest = (open.at(-1) || ffMaps.find(map => map.stage) || STAGES[0]).id;
       }
       // Back from a run: on Start; from the title: on the destination.
-      ffSetup.row = fromRun ? FF_ROW.start : stageOrder(ffSetup.dest);
+      ffSetup.row = fromRun ? FF_ROW.start : ffMaps.findIndex(map => map.id === ffSetup.dest);
       gameState = 'ffsetup';
     }
     function leaveFirefightSetup() {
@@ -2470,10 +2514,16 @@
       const id = ffSetup.dest;
       if (firefightBlock()) { uiCue('denied'); return; }
       uiCue('confirm');
-      prepareStage(id, () => { ffOrigin = 'setup'; startFirefight(id, freshSeed(id), ffSetup.type); });
+      const type = ffSetup.type;
+      prepareStage(id, () => {
+        if (ffSetup.dest !== id || ffSetup.type !== type) { syncMenu(); return; }
+        ffOrigin = 'setup';
+        startFirefight(id, freshSeed(id), type);
+      },
+        ffMapById(id).name, FF.CUSTOM_MAPS[id] ? () => warmArena(id) : undefined);
     }
     function newFirefightMap() {
-      const id = STAGES[stageIndex].id;
+      const id = ff.stage;
       let seed = freshSeed(id);
       if (seed === ff.seed) seed = (seed + 0x9E3779B9) >>> 0;
       startFirefight(id, seed, ff.type);
@@ -2587,7 +2637,7 @@
     // destination's known-safe arena (see firefight.js).
     function buildArena(stage) {
       const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
-      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config, ffType);
+      const built = FF.build(ffMapId, levelSeed, window.SpaceStation, config, ffType);
       layout = built.layout;
       layout.arena = built;
       worldWidth = layout.world.width;
@@ -2595,7 +2645,7 @@
       obstacles = layout.solids;
       ladders = layout.ladders;
       storyPlan = null;
-      decorations = stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
+      decorations = !customArenaMap() && stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
     }
 
     function buildGenerated(stage, data) {
@@ -2707,7 +2757,7 @@
         placeSupplies();
       }
       snapCamera();
-      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${ffMapById(ffMapId).name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
       ff = playMode === 'firefight' ? newFirefightRun() : null;
     }
 
@@ -4743,7 +4793,7 @@
       // Every spawn (the opening walk-in, authored encounters and the
       // supplemental spawner) draws from the stage's allowlist, and an
       // expansion enemy only once its sheet has loaded.
-      const stageId = STAGES[stageIndex].id;
+      const stageId = ffMapId || STAGES[stageIndex].id;
       const allowed = stageEnemies(stageId);
       if (opts?.type && !enemyEligible(stageId, opts.type)) return false;
       const ready = allowed.filter(t => enemyEligible(stageId, t));
@@ -4960,10 +5010,10 @@
     const FF_BEST_KEY = 'space-commando.firefight';
     const FF_RULES = FF?.RULES || {};
     function newFirefightRun() {
-      const stageId = STAGES[stageIndex].id;
+      const stageId = ffMapId;
       const type = layout.arena?.type || 'survival';
       const run = {
-        seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.VERSION,
+        seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.arenaVersion(stageId),
         waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)) : [],
         wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
         spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null, reason: null,
@@ -5056,8 +5106,14 @@
       }
       const lanes = layout.encounters || [];
       const before = enemies.length;
-      for (let k = 0; k < lanes.length; k++) {
-        const lane = lanes[(wave.laneShift + run.laneIndex + k) % lanes.length];
+      const order = Array.from({ length: lanes.length }, (_, k) => (wave.laneShift + run.laneIndex + k) % lanes.length);
+      const approach = wave.approach;
+      if (approach) {
+        const preferred = lane => (lane.y === groundY) === (approach === 'ground');
+        order.sort((a, b) => Number(preferred(lanes[b])) - Number(preferred(lanes[a])));
+      }
+      for (const index of order) {
+        const lane = lanes[index];
         if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
         const e = enemies.at(-1);
         e.firefight = run.wave;
@@ -5067,7 +5123,7 @@
         playEnemyCue(e, 'Warn');
         run.pending.shift();
         run.spawned++;
-        run.laneIndex = (run.laneIndex + k + 1) % lanes.length;
+        run.laneIndex = (index + 1 - wave.laneShift % lanes.length + lanes.length) % lanes.length;
         run.next = wave.every;
         run.failSince = null;
         return;
@@ -5207,7 +5263,8 @@
           c.captures.push({ by: 'player', at: Math.round(run.time) });
           flagHome(theirs);
           addFloatingText(player.x + player.width / 2, player.y - 10, 'CAPTURE', '#8adddf');
-          storySfx([['seal-release', 0]]);
+          if (customArenaMap()) arenaSignal();
+          else storySfx([['seal-release', 0]]);
           announceStatus(`Capture. You ${c.score.player}, raiders ${c.score.enemy}.`);
           if (c.score.player >= R.CAPTURES) { endFirefight(true, 'captures'); return; }
         } else if (!c.waitHint || run.time - c.waitHint > 5000) { c.waitHint = run.time; showStatus('flag', 'Your flag must be home to score. Get it back.', { critical: true, ms: 3600 }); }
@@ -5337,7 +5394,8 @@
             if (inf.progress >= R.DISABLE_MS) {
               t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
               addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
-              storySfx([['bulkhead-servo', 0]]);
+              if (customArenaMap()) arenaSignal();
+              else storySfx([['bulkhead-servo', 0]]);
               // Its guards rotate: to the next active terminal, or (after the
               // last) to the approaches to extraction.
               ffRotateGuards();
@@ -5389,7 +5447,10 @@
       const text = wave.final ? `Final wave · ${wave.label}` : `Wave ${run.wave + 1} · ${wave.label}`;
       stageBanner = { text, at: performance.now() };
       announceStatus(`${text}. ${wave.list.length} hostiles.`);
-      if (wave.final) storySfx([['station-alarm', 0]]);
+      if (wave.final) {
+        if (customArenaMap()) arenaSignal();
+        else storySfx([['station-alarm', 0]]);
+      }
     }
 
     function completeFirefightWave() {
@@ -5480,7 +5541,7 @@
     }
     // The results of a Capture the Flag or Infiltrate and Destroy run.
     function ffReport() {
-      const run = ff, stage = STAGES[stageIndex], out = [];
+      const run = ff, stage = ffMapById(run.stage), out = [];
       const diff = `${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`;
       const best = ffRecord(run.type, run.stage);
       if (run.type === 'ctf') {
@@ -8677,8 +8738,169 @@
       ctx.restore();
     }
 
+    function arenaFrame(name, x, y, w, h) {
+      const rect = customArenaMap()?.frames[name];
+      const atlas = arenaArt[ffMapId]?.images.atlas;
+      if (!rect || !atlas) return false;
+      ctx.drawImage(atlas, ...rect, x, y, w, h);
+      return true;
+    }
+
+    function arenaProp(name, footX, footY, h) {
+      const frame = customArenaMap().frames[name];
+      if (!frame) return false;
+      const w = h * frame[2] / frame[3];
+      return arenaFrame(name, footX - w / 2, footY - h, w, h);
+    }
+
+    function arenaStrip(name, x, y, w, h, tile = 112) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      for (let dx = 0; dx < w; dx += tile) arenaFrame(name, x + dx, y, tile + 0.6, h);
+      ctx.restore();
+    }
+
+    function drawArenaBackdrop(view) {
+      const map = customArenaMap();
+      const images = arenaArt[ffMapId]?.images || {};
+      const still = effectsReduced();
+      const now = elapsedTime * 0.001;
+      for (const [i, room] of layout.rooms.entries()) {
+        const { x0, x1 } = room;
+        if (!onScreen(view, x0, 0, x1 - x0, worldHeight, 50)) continue;
+        const def = map.rooms[i];
+        const span = x1 - x0;
+        const bg = images[room.id];
+        const phase = clamp((view.x + viewWidth / 2 - x0) / span, 0, 1);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(i ? x0 : x0 - WORLD_OVERSCAN, -WORLD_OVERSCAN,
+          span + ((!i || i === layout.rooms.length - 1) ? WORLD_OVERSCAN : 0), worldHeight + WORLD_OVERSCAN * 2);
+        ctx.clip();
+        ctx.fillStyle = map.art.backdrop;
+        ctx.fillRect(x0 - WORLD_OVERSCAN, -WORLD_OVERSCAN, span + WORLD_OVERSCAN * 2, worldHeight + WORLD_OVERSCAN * 2);
+        if (bg) {
+          const h = (span + 160) * bg.height / bg.width;
+          ctx.drawImage(bg, x0 - 162 * phase, groundY + 89 - h, span + 162, h);
+        } else {
+          // Readable silhouettes survive missing room art.
+          ctx.fillStyle = '#22384a';
+          for (let x = x0; x < x1; x += 160) ctx.fillRect(x, 115 + i * 32, 88, 350 - i * 32);
+        }
+        if (def.parallax) {
+          for (const [j, layer] of map.layers.entries()) {
+            if (!images[layer]) continue;
+            const shift = [22, 47, 88][j];
+            ctx.globalAlpha = j === 2 ? 0.39 : 0.28;
+            ctx.drawImage(images[layer], x0 - phase * shift, 12 + j * 75, span + shift, (span + shift) / 3);
+          }
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = 'rgba(4,11,22,0.29)';
+        ctx.fillRect(x0, 0, span, groundY);
+        for (const [sprite, at, y, h] of def.props) {
+          ctx.globalAlpha = 0.78;
+          arenaProp(sprite, x0 + at, y, h);
+        }
+        for (const [kind, at, y] of def.fx) {
+          const x = x0 + at;
+          const wave = still ? 0 : Math.sin(now * 0.6 + x * 0.014);
+          const drift = still ? 0.5 : (now * (kind === 'rain' ? 0.78 : 0.22) + at * 0.001) % 1;
+          const image = images[kind === 'snow' ? `snow-${(i + (at > 300 ? 2 : 0)) % 4 + 1}` : kind];
+          ctx.globalAlpha = still ? 0.16 : 0.18 + wave * 0.08;
+          if (image) {
+            const w = kind === 'rain' || kind === 'snow' ? 260 : kind === 'jade' ? 95 : 66;
+            const h = w * image.height / image.width;
+            const weather = kind === 'rain' || kind === 'snow';
+            if (weather) ctx.globalAlpha = 0.29 * Math.sin(drift * Math.PI);
+            const dx = kind === 'snow' ? drift * 120 - 60 : kind === 'rain' ? (drift - 0.5) * 13 : 0;
+            const dy = kind === 'rain' ? (drift - 0.5) * 64 : wave * 7;
+            ctx.drawImage(image, x - w / 2 + dx, y - h / 2 + dy, w, h);
+          } else if (kind === 'steam') arenaProp('vent', x, y - wave * 7, 53);
+          else if (kind === 'beacon') {
+            const glow = ctx.createRadialGradient(x, y, 1, x, y, 28);
+            glow.addColorStop(0, '#ffd080');
+            glow.addColorStop(1, '#ffd08000');
+            ctx.fillStyle = glow;
+            ctx.fillRect(x - 28, y - 28, 56, 56);
+          }
+        }
+        ctx.restore();
+        // A seam reads as a bulkhead / building edge, above the play lane.
+        if (i) {
+          ctx.fillStyle = '#142535';
+          ctx.fillRect(x0 - 5, 0, 10, 345);
+          ctx.fillStyle = '#486173';
+          ctx.fillRect(x0, 0, 1, 345);
+        }
+      }
+    }
+
+    function drawArenaTerrain(view) {
+      const map = customArenaMap();
+      if (!arenaArt[ffMapId]?.images.atlas) { drawTerrainBase(view); return; }
+      ctx.fillStyle = '#111a28';
+      ctx.fillRect(view.x - WORLD_OVERSCAN, groundY, viewWidth + WORLD_OVERSCAN * 2, worldHeight - groundY + WORLD_OVERSCAN);
+      for (const [i, { x0, x1 }] of layout.rooms.entries()) {
+        if (!onScreen(view, x0, groundY, x1 - x0, 38, 100)) continue;
+        const deck = map.rooms[i].floorArt || map.art.floor;
+        const left = Math.max(x0, x0 + Math.floor((view.x - x0 - 122) / 112) * 112);
+        const right = Math.min(x1, view.x + viewWidth + 122);
+        if (right > left) {
+          arenaStrip(deck, left, groundY - 2, right - left, 33);
+          ctx.fillStyle = '#9bbacb55';
+          ctx.fillRect(left, groundY, right - left, 1);
+        }
+      }
+      for (const ob of layout.solids) {
+        if (ob.type === 'deck' || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
+        const { x, y, width: w, height: h } = ob;
+        if (ob.role === 'cover') {
+          const tile = map.art.cover[ob.type];
+          arenaFrame(tile, x, y, w, h);
+        } else {
+          const room = map.rooms.find(def => def.id === ob.room);
+          const tile = (ob.y > 350 && room?.deckArt) || map.art.decks[ob.type];
+          arenaStrip(tile, x, y, w, Math.min(h, 28));
+        }
+        ctx.fillStyle = '#9bbacb88';
+        ctx.fillRect(x, y, w, 1.5);
+      }
+      for (const ladder of ladders) {
+        const top = ladder.top - 8;
+        if (!onScreen(view, ladder.x, top, ladder.width, ladder.bottom - top)) continue;
+        const rect = map.frames.ladder;
+        const w = ladder.width + 4;
+        const x = ladder.x - 2;
+        const tile = Math.round(w * rect[3] / rect[2]);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, top, w, ladder.bottom - top);
+        ctx.clip();
+        for (let yy = top; yy < ladder.bottom; yy += tile) arenaFrame('ladder', x, yy, w, tile + 0.5);
+        ctx.restore();
+      }
+    }
+
+    function drawArenaResupply(view) {
+      if (!customArenaMap() || ff?.type !== 'survival') return;
+      const [x, y] = layout.arena.mission.recovery[0];
+      if (!onScreen(view, x - 35, y - 55, 70, 55)) return;
+      if (!arenaProp('resupply', x, y, 42)) {
+        ctx.fillStyle = '#284557';
+        ctx.fillRect(x - 17, y - 29, 34, 29);
+      }
+      ctx.fillStyle = '#92e6dd';
+      ctx.font = font(700, 9);
+      ctx.textAlign = 'center';
+      ctx.fillText('RESUPPLY', x, y - 47);
+    }
+
     // Drawn in world units under the camera transform.
     function drawTerrain(view) {
+      if (customArenaMap()) { drawArenaTerrain(view); return; }
       const env = STAGES[stageIndex].env;
       if (env && envArt[env]?.objects) {
         drawEnvTerrain(view, env);
@@ -8877,8 +9099,13 @@
         const c = ff.ctf, half = FF_RULES.ctf.BASE_HALF;
         drawBaseStrip(c.playerBase, half, '#5fd4d8', 'YOUR BASE');
         drawBaseStrip(c.enemyBase, half, '#ff6f5e', 'THEIR BASE');
-        drawFlag(c.flags.player, '#5fd4d8', now, still);
-        drawFlag(c.flags.enemy, '#ff6f5e', now, still);
+        for (const [flag, base, color, sprite] of [
+          [c.flags.player, c.playerBase, '#5fd4d8', 'flag-friendly'],
+          [c.flags.enemy, c.enemyBase, '#ff6f5e', 'flag-hostile']
+        ]) {
+          const painted = customArenaMap() && arenaProp(flag.state === 'home' ? sprite : 'flag-neutral', base.x, base.y, 43);
+          if (!painted || flag.state !== 'home') drawFlag(flag, color, now, still);
+        }
         return;
       }
       const inf = ff.inf;
@@ -8886,12 +9113,14 @@
         if (!onScreen(view, t.x - 20, t.y - 50, 40, 50, 30)) return;
         const next = i === inf.index && !inf.alarm;
         const x = t.x - 14, top = t.y - 38;
-        ctx.fillStyle = t.done ? '#1a1d22' : '#232c36';
-        ctx.fillRect(x, top, 28, 38);
-        ctx.fillStyle = t.done ? '#3a2422' : next ? (still || Math.sin(now * 0.006) > -0.4 ? '#ffcf7a' : '#c99a4a') : '#5a6673';
-        ctx.fillRect(x + 4, top + 5, 20, 12);
-        ctx.fillStyle = '#0c1014';
-        ctx.fillRect(x + 6, top + 22, 16, 3); ctx.fillRect(x + 6, top + 28, 16, 3);
+        if (!(customArenaMap() && arenaProp(t.done ? 'terminal-off' : 'terminal', t.x, t.y, 38))) {
+          ctx.fillStyle = t.done ? '#1a1d22' : '#232c36';
+          ctx.fillRect(x, top, 28, 38);
+          ctx.fillStyle = t.done ? '#3a2422' : next ? (still || Math.sin(now * 0.006) > -0.4 ? '#ffcf7a' : '#c99a4a') : '#5a6673';
+          ctx.fillRect(x + 4, top + 5, 20, 12);
+          ctx.fillStyle = '#0c1014';
+          ctx.fillRect(x + 6, top + 22, 16, 3); ctx.fillRect(x + 6, top + 28, 16, 3);
+        }
         ctx.font = font(700, 9); ctx.textAlign = 'center';
         ctx.fillStyle = t.done ? '#a86b62' : next ? '#ffcf7a' : '#8c97a3';
         ctx.fillText(t.done ? 'OFFLINE' : `TARGET ${i + 1}`, t.x, top - 6);
@@ -8936,17 +9165,20 @@
       ctx.translate(width / 2 + offset.x, height / 2 + offset.y);
       ctx.scale(BACKGROUND_OVERSCAN, BACKGROUND_OVERSCAN);
       ctx.translate(-width / 2, -height / 2);
-      drawStation(view);
+      if (!customArenaMap()) drawStation(view);
+      else { ctx.fillStyle = '#121c28'; ctx.fillRect(0, 0, width, height); }
       ctx.restore();
       // One transform maps world units to canvas pixels for everything in the
       // world. The HUD and overlays below are drawn after it is removed.
       ctx.save();
       ctx.setTransform(zoom, 0, 0, zoom, offset.x - view.x * zoom, offset.y - view.y * zoom);
-      if (layout.authored) { drawDecorDepth(view); drawInteriors(view); drawDecorWall(view); }
+      if (customArenaMap() && layout.arena) drawArenaBackdrop(view);
+      else if (layout.authored) { drawDecorDepth(view); drawInteriors(view); drawDecorWall(view); }
       drawTerrain(view);
       drawStory(view);
       drawQuotaHint(view);
       if (ff && ff.type !== 'survival') drawObjectives(view);
+      drawArenaResupply(view);
       // Draw pickups: each type on its own plate silhouette, so they tell
       // apart without colour at phone size: ammo an upright capsule, health
       // a bold cross, gold a round coin. On small screens the plate grows to
@@ -9126,7 +9358,7 @@
       // In play, a line the Commando speaks is marked over the player (a
       // present speaker); remote speakers stay in the comms panel only.
       if (gameState === 'play' && story?.caption && story.caption.line.speaker === 'commando' && !captionBox.hidden) drawSpeakerChevron(ppx + player.width / 2, player.y - 6);
-      if (layout.authored) drawForeground(view);
+      if (layout.authored && !customArenaMap()) drawForeground(view);
       ctx.restore();
 
       // Screen space from here on. Floating text keeps its canvas size and
@@ -9718,7 +9950,7 @@
       }
       if (gameState === 'ffsetup') {
         ffSetup.row = index;
-        if (index < STAGES.length) ffSetup.dest = STAGES[index].id;
+        if (index < ffMaps.length) ffSetup.dest = ffMaps[index].id;
       }
       if (gameState === 'gameover') endSelection = index;
     }
@@ -9889,7 +10121,7 @@
     }
 
     // ---- FIREFIGHT setup screen. Two views: Destination (the preview and the
-    // four destinations) and Game type (the three types and what each is).
+    // map list) and Game type (the three types and what each is).
     // The preview is a fixed part of the Destination view: only its rows page.
     // Wide screens show both at once; narrow ones make them tabs, paged like
     // any menu. Start and Back stay in the footer, always in view.
@@ -9911,7 +10143,11 @@
       const dests = element('div', 'menu-options ff-dests');
       dests.setAttribute('role', 'group');
       dests.setAttribute('aria-label', 'Destination');
-      STAGES.forEach((stage, i) => addMenuRow(dests, stage.name, i, true).classList.add('ff-dest'));
+      ffMaps.forEach((stage, i) => {
+        const row = addMenuRow(dests, stage.name, i, true);
+        row.classList.add('ff-dest');
+        row.dataset.map = stage.id;
+      });
       where.append(destHead, preview, dests);
       const how = element('section', 'ff-col ff-how');
       const typeHead = element('h3', 'ff-head', 'Game type');
@@ -9955,7 +10191,7 @@
       const P = ffParts;
       if (P.shown === stage.id) return;
       P.shown = stage.id;
-      const srcs = FF_PREVIEW[stage.id] || [];
+      const srcs = stage.stage ? [FF.mapPath(stage.id, 'preview')] : FF_PREVIEW[stage.id] || [];
       const fail = () => { P.frame.classList.add('no-art'); P.frame.classList.remove('has-art'); };
       P.frame.classList.remove('has-art', 'no-art');
       P.layers.replaceChildren();
@@ -9970,18 +10206,18 @@
           img.remove();
           if (i === 0) { ffPreviewFailed.add(src); if (P.shown === stage.id) fail(); }
         });
-        img.src = src;
+        img.src = versioned(src).href;
         P.layers.append(img);
       });
     }
 
     function syncFirefightSetup() {
       const P = ffParts;
-      const stage = stageById(ffSetup.dest);
+      const stage = ffMapById(ffSetup.dest);
       const type = ffTypeById(ffSetup.type);
       const open = firefightOpen(stage.id);
-      if (open) warmStageArt(stage.id);
-      STAGES.forEach((s, i) => {
+      if (open && !stage.stage) warmStageArt(stage.id);
+      ffMaps.forEach((s, i) => {
         const { row, value } = menuRows[i];
         const isOpen = firefightOpen(s.id);
         const best = ffRecord(ffSetup.type, s.id);
@@ -10405,7 +10641,7 @@
       if (mode === 'gameover' && endKind === 'firefight' && ff && ff.type !== 'survival') {
         for (const [cls, text] of ffReport()) panel.append(element('p', cls, text));
       } else if (mode === 'gameover' && endKind === 'firefight' && ff) {
-        const stage = STAGES[stageIndex];
+        const stage = ffMapById(ff.stage);
         const best = ffRecord('survival', ff.stage);
         const lastWave = ff.waves[Math.min(ff.wave, FF.WAVE_COUNT - 1)];
         panel.append(element('p', 'gameover-story', ff.result === 'won'
@@ -10547,6 +10783,7 @@
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);
+      syncArenaBed();
       drawGame();
       requestAnimationFrame(loop);
     }

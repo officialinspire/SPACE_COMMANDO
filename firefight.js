@@ -95,6 +95,87 @@
     desert: { style: 'open', bays: ['split', 'deck', 'gallery', 'catwalks'], cover: [['crate', 34, 31], ['barricade', 68, 26], ['shield', 37, 34]] }
   };
 
+  // Coordinates in each room are relative to its left edge. A continuous
+  // lower lane supports every hostile; the upper route rewards traversal.
+  const CUSTOM_MAPS = {
+    'arctic-base': {
+      name: 'Arctic Base', stage: 'station', cue: 'arcticBeacon', enemies: ['zombie', 'robot', 'alien'],
+      start: [1004, 1], recovery: [[1130, L0], [1070, L1]],
+      bases: [160, 3030], targets: [[1460, L1], [2070, L0], [2690, L1]], extract: [2990, L0],
+      art: { backdrop: '#192d3d', floor: 'grate', decks: { slab: 'grate', catwalk: 'catwalk' },
+        cover: { crate: 'barricade', barricade: 'barricade', shield: 'shield' } },
+      layers: ['far-mountains', 'mid-outpost', 'near-framing'],
+      effects: ['snow-1', 'snow-2', 'snow-3', 'snow-4'],
+      frames: {
+        "deck": [2, 2, 140, 51], "left": [146, 2, 140, 63], "right": [290, 2, 140, 64], "grate": [434, 2, 140, 38], "ceiling": [578, 2, 140, 34], "wall": [722, 2, 140, 105],
+        "ladder": [866, 2, 49, 132], "hatch": [1010, 2, 140, 127], "catwalk": [2, 138, 140, 54], "ramp": [146, 138, 140, 72], "snowbank": [290, 138, 140, 53], "door": [434, 138, 140, 106],
+        "doorleaf": [578, 138, 140, 115], "barricade": [722, 138, 140, 60], "shield": [866, 138, 140, 94], "dish": [1010, 138, 139, 132], "pipes": [2, 274, 136, 132], "floodlight": [146, 274, 86, 132],
+        "panel": [290, 274, 140, 102], "heater": [434, 274, 140, 116], "battery": [578, 274, 133, 132], "rack": [722, 274, 140, 111], "sled": [866, 274, 140, 64], "locker": [1010, 274, 140, 108],
+        "cables": [2, 410, 140, 69], "frost": [146, 410, 140, 49], "wisp": [290, 410, 140, 71], "vent": [434, 410, 109, 132], "resupply": [578, 410, 140, 88], "flag-neutral": [722, 410, 115, 132],
+        "flag-friendly": [866, 410, 116, 132], "flag-hostile": [1010, 410, 116, 132], "terminal": [2, 546, 140, 93], "terminal-off": [146, 546, 140, 92], "ice": [290, 546, 140, 103]
+      },
+      rooms: [
+        { id: 'tundra-approach', label: 'Tundra approach', bed: 'wind', parallax: true, floorArt: 'deck',
+          decks: [['catwalk', 105, L1, 695]], ladders: [[260, L1, L0], [680, L1, L0]],
+          cover: [['barricade', 310, 54, 24], ['crate', 528, 40, 23]],
+          lanes: [[65, L0], [465, L1], [470, L0]],
+          props: [['floodlight', 145, L0, 95], ['frost', 428, L0, 16], ['sled', 586, L0, 33]], fx: [['snow', 120, 215], ['snow', 615, 325]] },
+        { id: 'cargo-intake', label: 'Cargo intake', bed: 'ventilation',
+          decks: [['slab', 0, L1, 800]], ladders: [[156, L1, L0], [560, L1, L0]],
+          cover: [['barricade', 445, 65, 26]], lanes: [[680, L1], [740, L0]],
+          props: [['door', 72, L0, 122], ['panel', 146, L0, 45], ['locker', 471, L1, 47]], fx: [['steam', 702, 486]] },
+        { id: 'generator-hall', label: 'Generator hall', bed: 'generator',
+          decks: [['catwalk', 0, L1, 305], ['catwalk', 361, L1, 439], ['slab', 410, 322, 320]],
+          ladders: [[120, L1, L0], [463, 322, L1], [601, 322, L1], [645, L1, L0]],
+          cover: [['shield', 299, 40, 35], ['crate', 519, 42, 24]], lanes: [[202, L1], [452, L0], [742, L1]],
+          props: [['battery', 227, L0, 53], ['heater', 575, L0, 36], ['cables', 620, L1, 35]], fx: [['steam', 213, 499], ['steam', 689, 350]] },
+        { id: 'radar-control-and-extraction', label: 'Radar control and extraction', bed: 'ventilation',
+          decks: [['slab', 0, L1, 735]], ladders: [[158, L1, L0], [617, L1, L0]],
+          cover: [['barricade', 398, 66, 26]], lanes: [[355, L1], [720, L0]],
+          props: [['dish', 430, L1, 92], ['rack', 276, L0, 48], ['floodlight', 575, L0, 72]], fx: [['beacon', 584, 446]] }
+      ]
+    },
+  };
+  const mapPath = (id, name) => `assets/environments/${id}/runtime/${name}.webp`;
+  function mapAssets(id) {
+    const map = CUSTOM_MAPS[id];
+    return ['preview', 'atlas', ...map.layers, ...map.effects, ...map.rooms.map(r => r.id)];
+  }
+  const arenaVersion = id => CUSTOM_MAPS[id] ? 1 : VERSION;
+  const legacyStage = id => CUSTOM_MAPS[id]?.stage || id;
+  for (const [id, map] of Object.entries(CUSTOM_MAPS)) KITS[id] = KITS[map.stage];
+  WAVES['arctic-base'] = [
+    { label: 'Fence breach', mix: { zombie: 5 }, every: 1650, approach: 'ground' },
+    { label: 'Cargo sweep', mix: { zombie: 5, robot: 2 }, every: 1550 },
+    { label: 'Gallery probe', mix: { alien: 4, zombie: 4 }, every: 1450, approach: 'upper' },
+    { label: 'Generator assault', mix: { robot: 4, alien: 3, zombie: 3 }, every: 1350 },
+    { label: 'Whiteout', mix: { robot: 4, alien: 4, zombie: 5 }, every: 1250, final: true }
+  ];
+  function customArena(id, seed, safe) {
+    const map = CUSTOM_MAPS[id], width = map.rooms.length * 800;
+    const rng = mulberry32(seed ^ hash(`ff:${id}:${arenaVersion(id)}`));
+    const jitter = amount => safe ? 0 : Math.floor(rng() * (amount * 2 + 1)) - amount;
+    const lanes = [];
+    const rooms = map.rooms.map((room, i) => {
+      const x = i * 800;
+      const solids = room.decks.map(([type, at, y, w]) => [type, x + at, y, w]);
+      for (const [type, at, w, h] of room.cover) solids.push([type, x + at + jitter(12), L0, w, h]);
+      for (const [at, y] of room.lanes) {
+        const lx = x + at + jitter(9);
+        if (Math.abs(lx - map.start[0]) >= 420) lanes.push({ x: lx, y, room: room.id });
+      }
+      return { id: room.id, label: room.label, kind: room.id, bounds: [x, 0, x + 800, L0], floor: L0,
+        solids, ladders: room.ladders.map(([at, a, b]) => [x + at, a, b]), recovery: i === map.start[1] };
+    });
+    if (!safe) for (let i = lanes.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [lanes[i], lanes[j]] = [lanes[j], lanes[i]];
+    }
+    const arena = mission(id, seed, rooms, lanes, map.start[0], map.start[1], width, safe);
+    arena.recovery = map.recovery;
+    return arena;
+  }
+
   // A bay at x of a given type: its solids, ladders and platform spots (for
   // lanes). Every type keeps an upper surface within 60 of both bay edges,
   // so the upper route runs the whole arena, and every ladder lands with
@@ -149,6 +230,7 @@
   // The arena for a seed: 5 or 6 bays, the start bay in an inner position,
   // seeded bay types (no type twice in a row) and lanes.
   function generate(stage, seed) {
+    if (CUSTOM_MAPS[stage]) return customArena(stage, seed, false);
     const rng = mulberry32((seed ^ hash(`ff:${stage}:${VERSION}`)) >>> 0);
     const count = rng() < 0.5 ? 5 : 6;
     const startIndex = 1 + Math.floor(rng() * (count - 2));
@@ -195,7 +277,7 @@
     }
     const sx = startIndex * BAY;
     return {
-      id: `firefight-${stage}`, version: VERSION, arena: true, seed, safe,
+      id: `firefight-${stage}`, version: arenaVersion(stage), mapId: stage, arena: true, seed, safe,
       world: { width },
       roster: {},
       start: { x: startX, y: L0 },
@@ -210,6 +292,7 @@
   // The known-safe arena per destination: five bays, start in the middle,
   // fixed bay types and lanes. The node checks validate all four.
   function safeArena(stage) {
+    if (CUSTOM_MAPS[stage]) return customArena(stage, 0, true);
     const rng = mulberry32(hash(`ff-safe:${stage}`));
     const types = ['deck', 'catwalks', 'start', 'split', 'deck'];
     const rooms = types.map((type, i) => {
@@ -351,6 +434,7 @@
       if ((obj.targets || []).length !== RULES.infiltrate.TARGETS) reasons.push('wrong number of targets');
       (obj.targets || []).forEach((t, i) => {
         ok(t, `target ${i + 1}`);
+        if (i > 0 && obj.targets.slice(0, i).some(p => Math.abs(t.x - p.x) < PLACE.minTargetSpacing)) reasons.push(`target ${i + 1} is too close to another target`);
         if (Math.abs(t.x - (m.start.x + 16)) < PLACE.minTargetFromStart) reasons.push(`target ${i + 1} is too close to the start`);
         (t.posts || []).forEach((p, k) => ok(p, `target ${i + 1} guard post ${k + 1}`));
       });
@@ -367,8 +451,10 @@
     if (!startS) return { ok: false, reasons: ['no start surface'], objectives: null };
     const sx = m.start.x + 16;
     const W = m.world.width;
+    const map = CUSTOM_MAPS[m.mapId];
+    const nearest = (x, y) => list.filter(p => p.y === y).sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x))[0] || null;
     // The far side: the end of the arena with more room.
-    const side = W - sx > sx ? 1 : -1;
+    const side = map ? 1 : W - sx > sx ? 1 : -1;
     const farther = p => (p.x - sx) * side;
     const postsNear = (c, n, radius, avoid = []) => {
       const out = [];
@@ -400,14 +486,19 @@
     };
     let objectives;
     if (type === 'ctf') {
-      const playerBase = { x: sx, y: m.start.y, region: startS.id };
+      const playerBase = map ? nearest(map.bases[0], m.start.y) : { x: sx, y: m.start.y, region: startS.id };
       // The hostile base: on the floor (the route every hostile family can
       // walk: they climb ladders and drop, but don't jump between platforms),
       // as far from yours as the arena allows.
       const far = list.filter(p => p.y === m.start.y && farther(p) >= PLACE.minBaseDistance).sort((a, b) => farther(b) - farther(a));
-      const enemyBase = far[0] || null;
+      const enemyBase = map ? nearest(map.bases[1], m.start.y) : far[0] || null;
       const posts = enemyBase ? routePosts(enemyBase, 4) : [];
       objectives = { side, playerBase, enemyBase, posts, raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]) };
+    } else if (map) {
+      const targets = map.targets.map(([x, y]) => nearest(x, y)).filter(Boolean)
+        .map(t => ({ ...t, posts: postsNear(t, RULES.infiltrate.guards.hard, 340, [t]) }));
+      const extract = nearest(...map.extract);
+      objectives = { side, targets, extract, extractPosts: extract ? postsNear(extract, 3, 340) : [] };
     } else {
       // Terminals on the far side, nearest first and spaced apart; then
       // extraction near the other end, so the run crosses the arena twice.
@@ -490,7 +581,7 @@
   // destination's wave mixes (so only its registry families), weighted by
   // how often each appears, seeded by seed, difficulty and VERSION.
   function roster(stage, seed, difficulty, allowed, n = 64) {
-    const rng = mulberry32((seed ^ hash(`ff-roster:${stage}:${difficulty}:${VERSION}`)) >>> 0);
+    const rng = mulberry32((seed ^ hash(`ff-roster:${stage}:${difficulty}:${arenaVersion(stage)}`)) >>> 0);
     const pool = [];
     for (const wave of WAVES[stage]) for (const [type, k] of Object.entries(wave.mix)) if (!allowed || allowed.includes(type)) for (let i = 0; i < k; i++) pool.push(type);
     if (!pool.length) return [];
@@ -501,7 +592,7 @@
   // seed, difficulty and VERSION only; `allowed` (the stage's registry
   // entry) filters it, so nothing outside the stage can be scheduled.
   function schedule(stage, seed, difficulty, allowed) {
-    const rng = mulberry32((seed ^ hash(`ff-waves:${stage}:${difficulty}:${VERSION}`)) >>> 0);
+    const rng = mulberry32((seed ^ hash(`ff-waves:${stage}:${difficulty}:${arenaVersion(stage)}`)) >>> 0);
     const scale = SCALE[difficulty] || 1;
     return WAVES[stage].map((wave, index) => {
       const list = [];
@@ -510,10 +601,10 @@
         for (let k = 0; k < Math.max(1, Math.round(n * scale)); k++) list.push(type);
       }
       for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-      return { index, label: wave.label, final: Boolean(wave.final), every: wave.every, list, laneShift: Math.floor(rng() * 1000) };
+      return { index, label: wave.label, final: Boolean(wave.final), every: wave.every, ...(wave.approach ? { approach: wave.approach } : {}), list, laneShift: Math.floor(rng() * 1000) };
     });
   }
 
-  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, TYPES, RULES, PLACE, generate, safeArena, checkArena, build, schedule, roster, spots, placeObjectives, checkObjectives, floorObjectives, mulberry32 };
+  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, CUSTOM_MAPS, mapPath, mapAssets, legacyStage, arenaVersion, TYPES, RULES, PLACE, generate, safeArena, checkArena, build, schedule, roster, spots, placeObjectives, checkObjectives, floorObjectives, mulberry32 };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceFirefight;
 })(typeof window !== 'undefined' ? window : globalThis);

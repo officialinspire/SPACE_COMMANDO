@@ -428,7 +428,16 @@
   // Gameplay foley: original recipes on the sound-effects master (the same
   // limiter as combat), each in a small capped group so nothing stacks.
   // Deterministic and renderable offline, like the story recipes.
+  function arenaSignal(ctx, out, t, low, high) {
+    const g = ctx.createGain();
+    env(g.gain, t, [[0, 0], [0.018, 0.36], [0.12, 0.16], [0.15, 0.36], [0.49, 0]]);
+    osc(ctx, 'sine', low, t, 0.19).connect(g);
+    osc(ctx, 'triangle', high, t + 0.13, 0.36).connect(g);
+    g.connect(out);
+    return 0.49;
+  }
   const FX_RECIPES = {
+    arcticBeacon: (ctx, out, t) => arenaSignal(ctx, out, t, 523, 784),
     // Ground jump: a boot pushing off (a short low thump with a rubber scuff)
     // and the kit settling (two small metallic ticks). About 0.12 s.
     jumpGround(ctx, out, t) {
@@ -549,10 +558,11 @@
   };
   // Volume, group and minimum gap (s) per foley cue.
   const FX = {
+    arcticBeacon: [0.32, 'arena', 0.75],
     jumpGround: [0.34, 'foley', 0.06], jumpAir: [0.26, 'foley', 0.06], landHard: [0.42, 'foley', 0.25], interact: [0.3, 'foley', 0.1], grenadeThrow: [0.3, 'foley', 0.1],
     suitHit: [0.42, 'self', 0.12], pickupAmmo: [0.5, 'pickup', 0.06], pickupGold: [0.2, 'pickup', 0.06], pickupHealth: [0.26, 'pickup', 0.06]
   };
-  const FX_LIMITS = { foley: 2, self: 1, pickup: 2 };
+  const FX_LIMITS = { foley: 2, self: 1, pickup: 2, arena: 1 };
   const fxVoices = [];
   const fxLast = {};
   const fxLog = [];
@@ -588,10 +598,14 @@
   }
 
   // ---------------------------------------------------------------------
-  // Channel beds: while a radio exchange is open, a very faint band-limited
-  // carrier hiss (remote voices are filtered and thin); while a recovered
-  // recording plays, tape hiss over a low hum. Present speakers get none:
-  // dry. One bed at a time on the story bus, cut with every story stop.
+  // Only one dialogue or room ambience bed plays at a time.
+  const BEDS = {
+    radio:       { volume: 0.022, band: 'bandpass', cutoff: 1900, q: 1.2 },
+    recording:   { volume: 0.03, band: 'highpass', cutoff: 3800, hum: 60, tone: 0.9 },
+    wind:        { volume: 0.075, band: 'bandpass', cutoff: 510, q: 0.38 },
+    ventilation: { volume: 0.042, band: 'bandpass', cutoff: 440, q: 0.7, hum: 123, tone: 0.12 },
+    generator:   { volume: 0.046, band: 'lowpass', cutoff: 350, hum: 97, tone: 0.21 }
+  };
   let bed = null;
   function stopBed() {
     if (!bed) return;
@@ -607,29 +621,26 @@
     setTimeout(() => { try { b.gain.disconnect(); } catch {} }, 220);
   }
   function setBed(kind) {
-    if (!kind) { stopBed(); return null; }
+    const spec = Object.hasOwn(BEDS, kind) && BEDS[kind];
+    if (!spec) { stopBed(); return null; }
     if (bed?.kind === kind) return kind;
     stopBed();
     if (!context || context.state !== 'running' || !storyBus || document.hidden) return null;
     const now = context.currentTime;
-    const gain = context.createGain();
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(kind === 'radio' ? 0.022 : 0.03, now + 0.25);
+    const gain = context.createGain(); gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(spec.volume, now + 0.25);
     gain.connect(storyBus);
-    const nodes = [];
     const n = context.createBufferSource();
     n.buffer = noiseFor(context);
     n.loop = true;
-    const f = kind === 'radio' ? filter(context, 'bandpass', 1900, 1.2) : filter(context, 'highpass', 3800);
-    n.connect(f).connect(gain);
+    n.connect(filter(context, spec.band, spec.cutoff, spec.q)).connect(gain);
     n.start(now);
-    nodes.push(n);
-    if (kind === 'recording') {
+    const nodes = [n];
+    if (spec.hum) {
       const hum = context.createOscillator();
-      hum.frequency.value = 60;
-      const hg = context.createGain();
-      hg.gain.value = 0.9;
-      hum.connect(hg).connect(gain);
+      hum.frequency.value = spec.hum;
+      const level = context.createGain(); level.gain.value = spec.tone;
+      hum.connect(level).connect(gain);
       hum.start(now);
       nodes.push(hum);
     }
