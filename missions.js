@@ -267,9 +267,9 @@
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
-          // `firstDelay`: the first dinosaur waits 6 s, so the crash and the Commander's orders land first
+          // `firstDelay`: after the opening talk's Continue, a moment before the first dinosaur
           // (the fight still starts before anyone can cross the basin, so its gate holds).
-          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], firstDelay: 6000, budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
+          { quota: { id: 'jungle/crash-basin', kills: 9 }, steps: ['relay'], firstDelay: 2500, budget: 12, cap: 2, every: 4200, roster: { dinosaur: 1 }, entries: [[1180, L0], [1240, L0], [820, L0]] }
         ]
       },
       {
@@ -405,7 +405,7 @@
         zones: { scan: [280, 0, 620, L0] },
         foreground: [[560, 300, 70, 34, 'neon-fixture']],
         encounters: [
-          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], firstDelay: 4000, budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
+          { quota: { id: 'cyber/scan-lane', kills: 10 }, steps: ['terminal'], firstDelay: 2000, budget: 14, cap: 2, every: 3400, roster: { police: 1 }, entries: [[1120, L0], [1190, L0]] }
         ]
       },
       {

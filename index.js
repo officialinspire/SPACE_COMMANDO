@@ -1334,6 +1334,11 @@
     }
 
     window.commandoMusic = { tracks: music, director, wanted: wantedMusic, state: wantedState, playing: () => director.current, duck: musicDuck };
+    // Update now (from the title): every track stops and lets go of its stream, so the old build's worker is idle for the handover.
+    document.addEventListener('commando-update-applying', () => {
+      for (const track of Object.values(music)) { stopTrack(track); try { track.audio.removeAttribute('src'); track.audio.load(); } catch {} track.srcSet = false; }
+      stopEffects();
+    });
 
     // Menu music starts after the intro video ends (see index.html), so the
     // two never overlap.
@@ -1409,6 +1414,13 @@
       else source.set(key, count - 1);
     }
 
+    // Held keys and touches let go (each needs a fresh press), nothing else.
+    function releaseHeldInput() {
+      keyboardKeys.clear();
+      clearTouchInputs();
+      pressedKeys.clear();
+      jumpBuffer = 0;
+    }
     function resetGameplayInput() {
       keyboardKeys.clear();
       clearTouchInputs();
@@ -1565,6 +1577,10 @@
           uiCue('back');
           gameState = 'play';
         }
+      } else if (gameState === 'play' && talkOpen()) {
+        // An open talk: Next (Enter, Space, E, Right) or Skip (Escape); nothing else.
+        if (['Enter', ' ', 'Space', 'e', 'E', 'ArrowRight'].includes(e.key)) pressTalk(false);
+        else if (e.key === 'Escape') pressTalk(true);
       } else if (gameState === 'play') {
         if (e.key === 'p' || e.key === 'P') {
           // Open purchase menu
@@ -1699,11 +1715,12 @@
           endOptions[endSelection][1]();
         }
       } else if (gameState === 'cinematic') {
-        if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ' || e.key === 'Space') finishFilm('skip');
+        if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ' || e.key === 'Space') finishFilm(film?.ended ? 'ended' : 'skip');
       } else if (gameState === 'scene') {
         if (sceneGuarded()) return;
         if (e.key === 'Escape') closeScene(true);
-        else if (e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') advanceScene();
+        // One line per press: not within TALK_PRESS_GUARD_MS of the last one appearing.
+        else if ((e.key === 'Enter' || e.key === ' ' || e.key === 'Space' || e.key === 'ArrowRight') && performance.now() - (scene?.shownAt || 0) >= TALK_PRESS_GUARD_MS) advanceScene();
       } else if (gameState === 'map') {
         // Rows: the four waypoints, then Continue, Quickplay, FIREFIGHT and Back.
         const rows = STAGES.length + 4;
@@ -1713,10 +1730,10 @@
         if (e.key === 'Enter') {
           const picked = STAGES[mapPick].id;
           if (mapRow < STAGES.length) { mapPick = mapRow; uiCue('tick'); }
-          else if (mapRow === STAGES.length) { uiCue('confirm'); continueCampaign(); }
+          else if (mapRow === STAGES.length) { uiCue('confirm'); prepareStage(campaign.entry?.stage || 'station', continueCampaign); }
           // A locked Quickplay or FIREFIGHT is refused audibly (and does nothing).
-          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); startQuickplay(picked); }
-          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); startFirefight(picked); }
+          else if (mapRow === STAGES.length + 1) { uiCue(campaign.unlocked.includes(picked) ? 'confirm' : 'denied'); if (campaign.unlocked.includes(picked)) prepareStage(picked, () => startQuickplay(picked)); }
+          else if (mapRow === STAGES.length + 2) { uiCue(firefightOpen(picked) ? 'confirm' : 'denied'); if (firefightOpen(picked)) prepareStage(picked, () => startFirefight(picked)); }
           else { uiCue('back'); gameState = 'start'; startMenuSelection = 0; }
         } else if (e.key === 'Escape') {
           uiCue('back');
@@ -1742,7 +1759,7 @@
       if (e.target?.closest?.('button') && (key === 'Space' || key === 'Enter')) return;
       if (scrollKeys.includes(key)) e.preventDefault();
       if (e.repeat || keyboardKeys.has(key)) return;
-      if (gameState === 'play') pressGameplayKey(keyboardKeys, key);
+      if (gameState === 'play' && !talkOpen()) pressGameplayKey(keyboardKeys, key);
       // The game handles this Enter or Space itself. If a menu rebuild moves
       // focus to a button, the same press must not also activate it (that
       // turned one Enter on the start screen into Star map + Start campaign).
@@ -2298,6 +2315,30 @@
       return Boolean(surface) && ![...layout.solids, ...shut].some(o => rectIntersect(body, o));
     }
 
+    // ---- A stage starts once its art and audio are in (preload.js puts that
+    // stage first in its queue). Until then the Star Map says so, with real
+    // progress; a file that failed after its retries doesn't hold the start
+    // (the game's fallbacks cover it). One request at a time.
+    let preparing = null;
+    function prepareStage(id, go) {
+      const P = window.commandoPreload;
+      if (preparing) return;
+      if (!P || !id || P.ready(id)) { go(); return; }
+      preparing = { id, name: stageById(id)?.name || id, from: gameState };
+      syncMenu();
+      P.ensure(id).then(() => {
+        const p = preparing;
+        preparing = null;
+        if (p && gameState === p.from) go(); else syncMenu();
+      });
+    }
+    function preparingText() {
+      if (!preparing) return '';
+      const g = window.commandoPreload?.status().groups[preparing.id];
+      return `Preparing ${preparing.name} · ${Math.floor((g?.progress || 0) * 100)}%`;
+    }
+    document.addEventListener('commando-preload', () => { if (preparing && (gameState === 'map' || gameState === 'gameover')) syncMenu(); });
+
     function continueCampaign() {
       const entry = campaign.entry;
       if (entry) startStage('campaign', entry.stage, entry.seed, entry.loadout, entry.elapsed || 0, entry.checkpoint);
@@ -2381,7 +2422,7 @@
           : [['Restart mission', retryStage], ['Back', openStarMap]],
         quickplay: [['Retry stage', retryStage], ['Star map', openStarMap]],
         firefight: [['Retry same map', retrySameMap], ['New map', newFirefightMap], ['Return to Star Map', openStarMap]],
-        cleared: [[`Continue to ${next?.name}`, continueCampaign], ['Star map', openStarMap]],
+        cleared: [[`Continue to ${next?.name}`, () => prepareStage(next?.id, continueCampaign)], ['Star map', openStarMap]],
         complete: [['Credits', () => openCredits('complete')], ['Star map', openStarMap]]
       }[kind];
       // Each clear screen is a new entry for its cue; a completion starts the credits.
@@ -2835,7 +2876,7 @@
 
     // The cues around a caption, by its speaker's channel (story.js
     // SPEAKERS): one comms open per radio exchange (and one close, once
-    // nobody follows; see updateCaptions), a soft click when another remote
+    // nobody follows; see closeTalk), a soft click when another remote
     // voice takes the open channel, nothing for a present speaker, and
     // playback start/stop around a recovered recording. A line's or a
     // speaker's own `sfx` plays on top. `state` (the story or a scene)
@@ -2887,46 +2928,137 @@
       if (story) {
         story.queue = [];
         story.caption = null;
+        story.talk = null;
       }
       captionBox.hidden = true;
+      talkActions.hidden = true;
+      document.body.removeAttribute('data-talk');
     }
 
-    // Captions age with simulation time, so pause and menus hold them.
-    function updateCaptions(dt) {
-      if (story.caption) {
-        // Keeps the bed after a pause or a hidden tab cut it (a no-op when it plays).
-        syncChannelBed(story.caption.line);
-        story.caption.left -= dt;
-        if (story.caption.left > 0) return;
-        // `heard` means the line finished (or was cut): gated anchors open now.
-        story.heard.add(story.caption.line.id);
-        story.caption = null;
-        captionBox.hidden = true;
-        syncChannelBed(null);
-      }
+    // ---- Press-paced dialogue (a "talk"). Campaign lines never advance on
+    // a timer. Queued lines wait for a safe moment in play (the current
+    // combat beat finished: no shot about to land, nobody on top of the
+    // player, no hit just taken, no grenade in the air; after
+    // TALK_SAFE_WAIT_MS, only the incoming shots count), then open in the
+    // comms panel over the frozen game, one line per explicit press of Next
+    // (Continue on the last): the button, Enter, Space or E. Skip (or
+    // Escape) passes the banter and goes to the next essential line, or
+    // closes. While a talk is open the simulation stands still: combat,
+    // spawning, projectiles, grenade fuses, mission and hold timers.
+    // Objectives and the status lane stay as they are (never a talk). The
+    // final Continue restores the controls once, with nothing held over,
+    // and no new arrival comes for TALK_RESUME_GRACE_MS.
+    const talkActions = captionBox.querySelector('.comms-actions');
+    const talkNext = document.getElementById('comms-next');
+    const talkSkip = document.getElementById('comms-skip');
+    const TALK_PRESS_GUARD_MS = 300;
+    const TALK_SAFE_WAIT_MS = 6000;
+    const TALK_RESUME_GRACE_MS = 900;
+    const talkLog = [];
+    function talkOpen() { return Boolean(story?.talk); }
+    const essential = line => line.priority === 'essential' || Boolean(line.urgent);
+    function nextTalkLine() {
       let line = story.queue.shift();
-      while (line && lineStale(line)) line = story.queue.shift();
-      if (!line) {
-        // The exchange ends once nobody has followed for a moment (a line
-        // queued just after keeps the channel open: no close and reopen).
-        if (story.channel) {
-          story.channelIdle = (story.channelIdle || 0) + dt;
-          if (story.channelIdle >= CHANNEL_IDLE_MS) closeChannel(story);
-        }
+      while (line && lineStale(line)) { story.heard.add(line.id); line = story.queue.shift(); }
+      return line || null;
+    }
+    function talkSafe() {
+      const cx = player.x + player.width / 2, cy = player.y + player.height / 2;
+      if (enemyBullets.some(b => Math.hypot(b.x - cx, b.y - cy) < 240)) return false;
+      if (story.talkWait >= TALK_SAFE_WAIT_MS) return true;
+      if (elapsedTime - (lastHit?.at ?? -Infinity) < 900) return false;
+      if (grenades.length || blasts.length) return false;
+      return !enemies.some(e => e.health > 0 && !e.defeated && Math.abs(e.x + e.width / 2 - cx) < 170 && Math.abs(e.y + e.height - (player.y + player.height)) < 90);
+    }
+    // Called each tick in play: opens a talk at the first safe moment.
+    function updateTalk(dt) {
+      if (story.talk) return;
+      if (!story.queue.some(l => !lineStale(l))) {
+        story.talkWait = 0;
+        if (story.queue.length) nextTalkLine();
         return;
       }
+      story.talkWait = (story.talkWait || 0) + dt;
+      if (talkSafe()) openTalk();
+    }
+    function openTalk() {
+      const line = nextTalkLine();
+      if (!line) return;
+      story.talk = { openedAt: elapsedTime, waited: Math.round(story.talkWait || 0), lines: 0 };
+      story.talkWait = 0;
+      // Held controls let go (sound carries on); the game is frozen under the panel from here.
+      releaseHeldInput();
+      document.body.setAttribute('data-talk', '');
+      showTalkLine(line);
+      talkLog.push({ open: line.id, t: Math.round(elapsedTime), waited: story.talk.waited });
+      if (talkLog.length > 200) talkLog.shift();
+    }
+    function showTalkLine(line) {
       lineSfx(line, story);
       story.caption = { line, left: lineDuration(line), major: Boolean(line.major) };
+      story.talk.lines++;
+      story.talk.shownAt = performance.now();
       fillCaption(captionBox, line);
       captionBox.classList.toggle('major', Boolean(line.major));
-      // Restart the entrance so each new line is noticed.
       captionBox.classList.remove('enter');
       void captionBox.offsetWidth;
       captionBox.classList.add('enter');
       captionBox.hidden = false;
+      const more = story.queue.some(l => !lineStale(l));
+      talkNext.textContent = more ? 'Next' : 'Continue';
+      talkSkip.hidden = !more;
+      talkActions.hidden = false;
+      if (isMobile || document.activeElement === document.body || !document.activeElement || captionBox.contains(document.activeElement)) talkNext.focus({ preventScroll: true });
       const label = speakerOf(line.speaker)?.label;
       announce(label ? `${label}: ${line.text}` : line.text);
     }
+    // The next line, or the close. (Input goes through pressTalk, which guards rapid presses.)
+    function advanceTalk() {
+      if (!story?.talk) return false;
+      if (story.caption) story.heard.add(story.caption.line.id);
+      const next = nextTalkLine();
+      if (next) showTalkLine(next); else closeTalk();
+      return true;
+    }
+    // Skip: the banter is passed (and counts as heard, so nothing gated on it
+    // stalls); the next essential line, if any, still shows.
+    function skipTalk() {
+      if (!story?.talk) return false;
+      if (story.caption) story.heard.add(story.caption.line.id);
+      const keep = [];
+      for (const l of story.queue) { if (lineStale(l) || !essential(l)) story.heard.add(l.id); else keep.push(l); }
+      story.queue = keep;
+      talkLog.push({ skip: true, kept: keep.map(l => l.id), t: Math.round(elapsedTime) });
+      const next = nextTalkLine();
+      if (next) showTalkLine(next); else closeTalk();
+      return true;
+    }
+    function closeTalk() {
+      const t = story.talk;
+      story.talk = null;
+      story.caption = null;
+      captionBox.hidden = true;
+      talkActions.hidden = true;
+      document.body.removeAttribute('data-talk');
+      closeChannel(story);
+      syncChannelBed(null);
+      if (captionBox.contains(document.activeElement)) document.activeElement.blur();
+      // Once: nothing held carries into play (a held Fire or arrow waits for a fresh press).
+      releaseHeldInput();
+      story.resumeAt = elapsedTime;
+      talkLog.push({ close: true, lines: t?.lines || 0, t: Math.round(elapsedTime) });
+    }
+    // One explicit press: never sooner than TALK_PRESS_GUARD_MS after a line
+    // appeared, so a rapid double tap, a held key or the press that opened
+    // a menu can't pass two lines.
+    function pressTalk(skip = false) {
+      if (!story?.talk) return false;
+      if (performance.now() - (story.talk.shownAt || 0) < TALK_PRESS_GUARD_MS) return true;
+      if (skip) skipTalk(); else advanceTalk();
+      return true;
+    }
+    talkNext.addEventListener('click', () => pressTalk(false));
+    talkSkip.addEventListener('click', () => pressTalk(true));
 
     function setupStory(checkpoint, deferOpening = false, seenOpening = false) {
       const data = playMode === 'campaign' && storyPlan ? STORY.STAGES[STAGES[stageIndex].id] : null;
@@ -3177,7 +3309,7 @@
         const calm = !enemies.some(e => e.health > 0 && !e.defeated && inCameraView(e, 0)) && elapsedTime - (lastHit?.at ?? -Infinity) > 1500;
         if ((calm && story.revealWait > 400) || story.revealWait >= (step.reveal.maxWaitMs ?? 9000)) { playReveal(step.reveal); return; }
       }
-      if (gameState === 'play') updateCaptions(dt);
+      if (gameState === 'play') updateTalk(dt);
     }
 
     // The reveal: its film through the stage-film runner (fades, Skip, the
@@ -3533,10 +3665,10 @@
             sceneCaption.hidden = false;
             st.wait = lineDuration(line) + 700;
             st.marker = beat.by ? { actor: beat.by } : beat.at ? { mark: beat.at, recording: true } : null;
+            if (scene) scene.shownAt = performance.now();
           }
-          if (st.t < st.wait) return false;
-          st.said.add(beat.line);
-          return true;
+          // The line stays until Next (stageAdvance with `next`); it never times out.
+          return false;
         }
         default: return true;
       }
@@ -3562,7 +3694,8 @@
         let budget = ms;
         for (let guard = 0; guard < 64; guard++) {
           const b = beats[st.i];
-          if (!b) { closeScene(false); return; }
+          // The last beat played: it holds on Continue.
+          if (!b) { st.end = true; break; }
           if (!stageBeat(st, b, budget)) break;
           st.i++; st.t = 0; budget = 0;
         }
@@ -3731,6 +3864,7 @@
       lineSfx(line, scene);
       fillCaption(sceneCaption, line);
       scene.left = lineDuration(line) + 900;
+      scene.shownAt = performance.now();
       sceneNext.textContent = index === scene.beats.length - 1 ? 'Continue' : 'Next';
     }
 
@@ -3804,7 +3938,7 @@
     // clicks (detail 0) need no press.
     for (const btn of [sceneNext, sceneSkip]) btn.addEventListener('pointerdown', () => { if (scene && !sceneGuarded()) scene.pressed = btn; });
     const sceneClick = (btn, event) => !sceneGuarded() && (event.detail === 0 || scene?.pressed === btn);
-    sceneNext.addEventListener('click', event => { if (sceneClick(sceneNext, event)) advanceScene(); });
+    sceneNext.addEventListener('click', event => { if (sceneClick(sceneNext, event) && performance.now() - (scene?.shownAt || 0) >= TALK_PRESS_GUARD_MS) advanceScene(); });
     sceneSkip.addEventListener('click', event => {
       if (sceneClick(sceneSkip, event)) closeScene(true);
       else sceneNext.focus({ preventScroll: true });
@@ -3956,7 +4090,9 @@
       stopStorySfx();
       resetGameplayInput();
       const now = performance.now();
-      film = { id, data, onDone, progressAt: now, lastTime: -1, started: false, caption: null };
+      film = { id, data, onDone, progressAt: now, lastTime: -1, started: false, caption: null, ended: false };
+      filmSkip.textContent = 'Skip';
+      filmSkip.classList.remove('primary-button');
       gameState = 'cinematic';
       filmTitle.textContent = data.title;
       filmCaption.hidden = true;
@@ -4020,7 +4156,7 @@
 
     // Called each frame while a film is up: stall watch and captions.
     function updateFilm(now) {
-      if (document.hidden) { film.progressAt = now; return; }
+      if (document.hidden || film.ended) { film.progressAt = now; return; }
       const t = filmVideo.currentTime;
       if (t !== film.lastTime) {
         film.lastTime = t;
@@ -4038,11 +4174,18 @@
       }
     }
 
-    filmVideo.addEventListener('ended', () => finishFilm('ended'));
+    // Played to the end: the last frame holds on Continue before the action starts.
+    filmVideo.addEventListener('ended', () => {
+      if (!film || film.ended) return;
+      film.ended = true;
+      filmSkip.textContent = 'Continue';
+      filmSkip.classList.add('primary-button');
+      filmSkip.focus({ preventScroll: true });
+    });
     // A play request that settles after its film closed must not leave the element playing.
     filmVideo.addEventListener('play', () => { if (!film) filmVideo.pause(); });
     filmVideo.addEventListener('error', () => { if (film && filmVideo.getAttribute('src')) finishFilm('error'); });
-    filmSkip.addEventListener('click', () => finishFilm('skip'));
+    filmSkip.addEventListener('click', () => finishFilm(film?.ended ? 'ended' : 'skip'));
     // A hidden tab pauses the film; it resumes where it was on return.
     document.addEventListener('visibilitychange', () => {
       if (!film) return;
@@ -4818,6 +4961,8 @@
         if (set.quota && gateProgress(room.id, stepId)?.open) return;
         st.next -= dt * rate;
         if (st.left <= 0 || st.next > 0) return;
+        // Not straight after a talk closes: the player gets their bearings first.
+        if (elapsedTime - (story.resumeAt ?? -Infinity) < TALK_RESUME_GRACE_MS) return;
         // A budget that can't find a fair entry for 6 s gives up one spawn,
         // so a locked room always clears (a quota gate then degrades).
         if (st.stalled > 6000) { st.left--; st.skipped = (st.skipped || 0) + 1; st.stalled = 0; return; }
@@ -6476,6 +6621,12 @@
     }
 
     function updateGame(dt) {
+      // A talk holds the world still (see openTalk); only presentation runs.
+      if (story?.talk) {
+        syncChannelBed(story.caption?.line || null);
+        if (ambient.length) updateAmbient(dt);
+        return;
+      }
       elapsedTime += dt;
       player.animTime += dt;
       player.invulnTimer = Math.max(0, player.invulnTimer - dt);
@@ -8886,7 +9037,7 @@
       fire.name.textContent = `FIREFIGHT · ${picked.name}`;
       fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
       fire.row.setAttribute('aria-disabled', String(!fireOpen));
-      mapParts.notice.textContent = storageNotice;
+      mapParts.notice.textContent = preparing ? preparingText() : storageNotice;
     }
 
     function addMenuRow(parent, label, index, detail) {
@@ -9401,11 +9552,8 @@
       if (gameState === 'cinematic' && film) updateFilm(now);
       if (gameState === 'play' && !playStarted) { playStarted = true; document.dispatchEvent(new Event('commando-play')); }
       if (gameState === 'scene' && scene && !document.hidden && windowFocused) {
+        // Walks and holds play out on their own; every line waits for Next.
         if (scene.stage) { stageAdvance(frameMs); stageCamera(frameMs); }
-        else {
-          scene.left -= frameMs;
-          if (scene.left <= 0) advanceScene();
-        }
       }
       syncStoryHud();
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||

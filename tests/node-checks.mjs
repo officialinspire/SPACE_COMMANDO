@@ -113,6 +113,23 @@ vm.runInContext(fs.readFileSync(file('missions.js'), 'utf8'), sandbox, { filenam
 vm.runInContext(fs.readFileSync(file('firefight.js'), 'utf8'), sandbox, { filename: 'firefight.js' });
 const STORY = sandbox.SpaceStory;
 
+// ------------------------------------------------- installable, offline-ready
+{
+  const pngSize = f => { const b = fs.readFileSync(file(f)); return b.toString('ascii', 1, 4) === 'PNG' ? [b.readUInt32BE(16), b.readUInt32BE(20)] : null; };
+  const man = JSON.parse(fs.readFileSync(file('manifest.webmanifest'), 'utf8'));
+  const rel = u => typeof u === 'string' && !u.startsWith('/') && !/^[a-z]+:/i.test(u);
+  const iconsOk = ['any', 'maskable'].every(pp => [192, 512].every(sz => man.icons.some(ic => ic.purpose === pp && ic.sizes === `${sz}x${sz}` && rel(ic.src) && String(pngSize(ic.src)) === `${sz},${sz}`)));
+  check('pwa: the manifest names the game, starts and is scoped at its own folder (relative URLs), and lists 192 and 512 icons, standard and maskable, at their real pixel sizes', man.name === 'SPACE COMMANDO' && rel(man.start_url) && rel(man.scope) && man.scope === './' && rel(man.id) && iconsOk && /^#/.test(man.theme_color), JSON.stringify({ start: man.start_url, scope: man.scope, icons: man.icons.map(i => i.src + ':' + pngSize(i.src)) }));
+  const html = fs.readFileSync(file('index.html'), 'utf8');
+  check('pwa: the page links the manifest, a favicon and the Apple touch icon, and registers sw.js with scope "./"', /<link rel="manifest" href="manifest\.webmanifest">/.test(html) && /rel="icon"[^>]*href="icons\/favicon-32\.png"/.test(html) && /rel="apple-touch-icon" href="icons\/apple-touch-icon\.png"/.test(html) && /register\('sw\.js', \{ scope: '\.\/' \}\)/.test(html) && String(pngSize('icons/apple-touch-icon.png')) === '180,180');
+  const sw = fs.readFileSync(file('sw.js'), 'utf8').replace(/^\s*\/\/.*$/gm, '').replace(/\/\/ .*$/gm, '');
+  check('pwa: the service worker is versioned by the build, resolves every URL against its own folder (no absolute paths), keeps saves out of its caches and only activates on request', /const BUILD = '\d{4}\.\d{2}\.\d{2}\.\d+';/.test(sw) && /new URL\('\.\/', self\.location\.href\)/.test(sw) && !/['"`]\/SPACE_COMMANDO/.test(sw) && !/localStorage/.test(sw) && /msg\.type === 'activate'\) self\.skipWaiting\(\)/.test(sw) && (sw.match(/skipWaiting\(/g) || []).length === 1);
+  const list = JSON.parse(fs.readFileSync(file('runtime-assets.json'), 'utf8'));
+  const bad = list.files.filter(f => /^assets\/characters\/|^assets\/environments\/source\/|\.svg$/.test(f.p) || !fs.existsSync(file(f.p)));
+  const groups = new Set(list.files.map(f => f.g));
+  check(`pwa: the runtime inventory (${list.files.length} files) lists only shipped runtime files (no source sheets), every one present, in the shell, boot, four stage, films and fallback groups`, !bad.length && ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'films', 'fallback'].every(g => groups.has(g)) && list.files.every(f => f.p === 'runtime-assets.json' || (f.b > 0 && /^[0-9a-f]{12}$/.test(f.h))), JSON.stringify(bad.map(f => f.p)));
+}
+
 // ------------------------------------------------------- who knows the elves
 // Before the reveal, only the Fleet Commander knows who they are, and says
 // nothing; the Commando and squad describe what they see. So no human-side

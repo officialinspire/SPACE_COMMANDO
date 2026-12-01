@@ -16,10 +16,10 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webp': 'image/webp', '.png': 'image/png',
   '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4', '.woff2': 'font/woff2',
-  '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8'
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.webmanifest': 'application/manifest+json'
 };
 
-function resolve(urlPath) {
+function resolve(urlPath, ROOT) {
   let rel = null;
   for (const mount of MOUNTS) {
     if (urlPath === mount.slice(0, -1) && mount !== '/') return { redirect: mount };
@@ -35,9 +35,12 @@ function resolve(urlPath) {
   return { file };
 }
 
-export function start(port = 8080) {
+// `root` serves another folder (the update test serves an older build, then
+// switches with server.setRoot to the repository).
+export function start(port = 8080, { root = ROOT } = {}) {
+  let current = path.resolve(root);
   const server = http.createServer((req, res) => {
-    const target = resolve(new URL(req.url, 'http://x').pathname);
+    const target = resolve(new URL(req.url, 'http://x').pathname, current);
     if (target?.redirect) { res.writeHead(301, { Location: target.redirect }); res.end(); return; }
     let stat;
     try { stat = target && fs.statSync(target.file); } catch { stat = null; }
@@ -59,6 +62,7 @@ export function start(port = 8080) {
     if (req.method === 'HEAD') { res.end(); return; }
     fs.createReadStream(target.file).pipe(res);
   });
+  server.setRoot = dir => { current = path.resolve(dir); };
   return new Promise(done => server.listen(port, '127.0.0.1', () => done(server)));
 }
 
