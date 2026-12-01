@@ -69,6 +69,9 @@ export function inventory() {
   for (const name of ['player', 'enemies', 'pickups']) add('boot', 'assets/sprites/' + sprites[name].image);
   const icons = json('assets/ui/weapon-icons/manifest.json');
   add('boot', 'assets/ui/weapon-icons/' + icons.image);
+  const equipmentDir = 'assets/sprites/equipment/';
+  add('boot', equipmentDir + 'manifest.json');
+  for (const sheet of Object.values(json(equipmentDir + 'manifest.json'))) add('boot', equipmentDir + sheet.file);
   const awardDir = 'assets/ui/achievements/runtime/';
   add('boot', awardDir + 'manifest.json');
   add('boot', awardDir + 'commando.webp');

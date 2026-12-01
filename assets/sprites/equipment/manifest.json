@@ -1,0 +1,142 @@
+{
+  "ballistic": {
+    "file": "ballistic.webp",
+    "frames": [
+      [
+        6,
+        6,
+        99,
+        144
+      ],
+      [
+        117,
+        6,
+        99,
+        144
+      ],
+      [
+        6,
+        162,
+        99,
+        144
+      ],
+      [
+        117,
+        162,
+        99,
+        144
+      ]
+    ],
+    "states": [
+      "intact",
+      "dented",
+      "cracked",
+      "broken"
+    ]
+  },
+  "energy": {
+    "file": "energy.webp",
+    "frames": [
+      [
+        6,
+        6,
+        124,
+        144
+      ],
+      [
+        142,
+        6,
+        124,
+        144
+      ],
+      [
+        6,
+        162,
+        124,
+        144
+      ],
+      [
+        142,
+        162,
+        124,
+        144
+      ]
+    ],
+    "states": [
+      "steady",
+      "impact",
+      "unstable",
+      "collapsed"
+    ]
+  },
+  "turret": {
+    "file": "turret.webp",
+    "frames": [
+      [
+        6,
+        6,
+        164,
+        114
+      ],
+      [
+        182,
+        6,
+        164,
+        114
+      ],
+      [
+        6,
+        132,
+        164,
+        114
+      ],
+      [
+        182,
+        132,
+        164,
+        114
+      ]
+    ],
+    "states": [
+      "stowed",
+      "active",
+      "firing",
+      "shutdown"
+    ]
+  },
+  "drone": {
+    "file": "drone.webp",
+    "frames": [
+      [
+        6,
+        6,
+        164,
+        83
+      ],
+      [
+        182,
+        6,
+        164,
+        83
+      ],
+      [
+        6,
+        101,
+        164,
+        83
+      ],
+      [
+        182,
+        101,
+        164,
+        83
+      ]
+    ],
+    "states": [
+      "stowed",
+      "active",
+      "firing",
+      "shutdown"
+    ]
+  }
+}

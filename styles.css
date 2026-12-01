@@ -350,7 +350,7 @@ body[data-effects="reduced"] .title-light { display: none; }
 .shop-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line-soft); margin-bottom: 8px; }
 .shop-heading h2 { border: 0; margin: 0; padding-bottom: 4px; }
 .shop-gold { font-family: var(--display); font-size: 22px; letter-spacing: .03em; }
-.shop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.shop-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; }
 .shop-group { min-width: 0; }
 .shop-group h3 { margin: 0 0 4px; color: var(--cyan); font-size: 15px; letter-spacing: .1em; }
 .shop-row { flex-wrap: wrap; column-gap: 6px; row-gap: 1px; }
@@ -818,6 +818,17 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 /* Menu sits above the move stick; Reload, Shop and Use above the aim stick. */
 .touch-left { left: calc(var(--safe-left) + var(--gap)); bottom: calc(var(--safe-bottom) + var(--gap) + var(--stick) + 8px); }
 .touch-right { right: calc(var(--safe-right) + var(--gap)); bottom: calc(var(--safe-bottom) + var(--gap) + var(--stick) + 8px); flex-direction: row-reverse; }
+.equipment-controls {
+  left: calc(var(--safe-left) + var(--gap));
+  bottom: calc(var(--safe-bottom) + var(--gap) + var(--stick) + 58px);
+}
+body:not([data-state="play"]) .equipment-controls,
+body[data-talk] .equipment-controls { display: none; }
+body:not([data-touch]) .equipment-controls {
+  left: max(12px, var(--safe-left));
+  bottom: max(10px, var(--safe-bottom));
+}
+.equipment-controls [aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
 .control-btn {
   min-width: 48px;
   min-height: 44px;

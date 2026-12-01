@@ -278,7 +278,15 @@
     // Grenades are optional: older saves without the field get the starting
     // stock; a saved zero stays zero.
     const grenades = int(raw.grenades, 0, GRENADE_MAX, GRENADE_START);
-    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve, grenades };
+    const equipment = {};
+    for (const [id, item] of Object.entries(EQUIPMENT)) {
+      const stock = int(raw.equipment?.[id], 0, item.capacity, 0);
+      if (stock) equipment[id] = stock;
+    }
+    const shield = SHIELD_IDS.includes(raw.shield) && equipment[raw.shield]
+      ? raw.shield : SHIELD_IDS.find(id => equipment[id]);
+    return { health: int(raw.health, 1, 100, 100), gold: int(raw.gold, 0, 1e6, 0), weapon, owned, clip, reserve, grenades,
+      ...(Object.keys(equipment).length ? { equipment } : {}), ...(shield ? { shield } : {}) };
   }
 
   function loadCampaign() { return readCampaign(activeProfile?.campaign); }
@@ -775,6 +783,57 @@
   const GRENADE_MAX = 4;
   const GRENADE_PRICE = 40;
 
+  const EQUIPMENT = {
+    ballistic: { name: 'Ballistic Shield', cost: 45, capacity: 44, kinetic: 0.56, energy: 0.32 },
+    energy: { name: 'Energy Shield', cost: 85, capacity: 54, kinetic: 0.83, energy: 0.54 },
+    turret: { name: 'Sentry Gun', cost: 70, capacity: 1, rounds: 36, damage: 9, cadence: 420, range: 350, width: 38, height: 36 },
+    drone: { name: 'Sentry Drone', cost: 105, capacity: 1, health: 42, damage: 6, cadence: 340, range: 300, width: 31, height: 22 }
+  };
+  const SHIELD_IDS = ['ballistic', 'energy'];
+  const SUPPORT_IDS = ['turret', 'drone'];
+  const EQUIPMENT_ART = 'assets/sprites/equipment/';
+  const EQUIPMENT_KEYS = { ballistic: 'H', energy: 'H', turret: 'T', drone: 'V' };
+  let equipmentArt = {};
+  const equipmentArtReady = loadEquipmentArt();
+
+  async function loadEquipmentArt() {
+    try {
+      const url = versioned(EQUIPMENT_ART + 'manifest.json');
+      const response = await fetch(url);
+      if (!response.ok) return;
+      const entries = await response.json();
+      await Promise.allSettled(Object.keys(EQUIPMENT).map(async id => {
+        const entry = entries[id];
+        if (!entry || entry.file !== id + '.webp' || entry.frames?.length !== 4) return;
+        const asset = loadSpriteImage(new URL(entry.file, url));
+        await asset.ready;
+        const image = asset.image;
+        const frames = entry.frames;
+        if (frames.every(f => f?.length === 4 && f.every(Number.isInteger) &&
+            f[0] >= 0 && f[1] >= 0 && f[2] > 0 && f[3] > 0 &&
+            f[0] + f[2] <= image.naturalWidth && f[1] + f[3] <= image.naturalHeight)) {
+          equipmentArt[id] = { image, frames };
+        }
+      }));
+    } catch {
+      // The controls and world silhouettes also work if art is unavailable.
+    }
+  }
+
+  function drawEquipmentSprite(context, id, frame, x, y, w, h, facing = 1) {
+    const art = equipmentArt[id];
+    if (!art) return false;
+    const [sx, sy, sw, sh] = art.frames[frame];
+    const scale = Math.min(w / sw, h / sh);
+    const dw = sw * scale, dh = sh * scale;
+    context.save();
+    context.translate(x + w / 2, y + h);
+    context.scale(facing < 0 ? -1 : 1, 1);
+    context.drawImage(art.image, sx, sy, sw, sh, -dw / 2, -dh, dw, dh);
+    context.restore();
+    return true;
+  }
+
   const SHOP_ITEMS = [
     // Weapons – names and costs are pulled from WEAPONS
     { type: 'weapon', key: 'pistol' },
@@ -791,7 +850,8 @@
     { type: 'ammo', ammoType: 'shotgun', name: 'Shotgun shells', cost: 5, qty: 5 },
     { type: 'ammo', ammoType: 'laser', name: 'Battery', cost: 10, qty: 1 },
     // One grenade per purchase, up to the carry cap.
-    { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 }
+    { type: 'grenade', name: 'Grenade', cost: GRENADE_PRICE, qty: 1 },
+    ...Object.entries(EQUIPMENT).map(([key, item]) => ({ type: 'equipment', key, ...item }))
   ];
 
   /**
@@ -1587,9 +1647,8 @@
         } else if (e.key === 'ArrowDown') {
           menuSelection = (menuSelection + 1) % SHOP_ITEMS.length;
         } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && menuView && !menuView.merged) {
-          // Left and Right switch between the Weapons and Ammo tabs.
-          const weaponTab = SHOP_ITEMS[menuSelection].type === 'weapon';
-          if ((e.key === 'ArrowRight') === weaponTab) menuSelection = weaponTab ? SHOP_ITEMS.findIndex(i => i.type !== 'weapon') : SHOP_ITEMS.findIndex(i => i.type === 'weapon');
+          const next = menuView.tabs[menuView.active + (e.key === 'ArrowRight' ? 1 : -1)];
+          if (next) menuSelection = menuRows.findIndex(entry => entry.row === next.items[0]);
         } else if (e.key === 'Enter') {
           const item = SHOP_ITEMS[menuSelection];
           shopNotice = '';
@@ -1630,6 +1689,8 @@
             } else {
               shopNotice = `Requires ${item.cost} gold`;
             }
+          } else if (item.type === 'equipment') {
+            purchaseEquipment(item);
           } else if (item.type === 'ammo') {
             // purchase ammunition
             if (player.gold >= item.cost) {
@@ -1906,7 +1967,7 @@
       const ctrlBar = document.getElementById('mobile-controls');
       ctrlBar.hidden = false;
       document.body.setAttribute('data-touch', '');
-      const buttons = Array.from(ctrlBar.querySelectorAll('.control-btn'));
+      const buttons = [...ctrlBar.querySelectorAll('.control-btn'), ...document.querySelectorAll('.equipment-controls button')];
       // These open or leave a menu, so they also go through the menu input.
       const menuKeys = new Set(['Escape', 'p', 'P']);
       // A pointer press is followed by a compatibility click; remember when
@@ -2423,7 +2484,7 @@
       return sanitizeLoadout({
         health: Math.max(1, Math.min(100, Math.ceil(player.health))), gold: player.gold, weapon: player.weapon,
         owned: WEAPON_KEYS.filter(key => player.ownedWeapons[key]),
-        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }, grenades: player.grenades
+        clip: { ...player.ammoInClip }, reserve: { ...player.reserveAmmo }, grenades: player.grenades, equipment: player.equipment, shield: player.shield
       });
     }
 
@@ -2436,6 +2497,8 @@
       player.ammoInClip = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.clip };
       player.reserveAmmo = { pistol: 0, rifle: 0, shotgun: 0, laser: 0, ...l.reserve };
       player.grenades = l.grenades;
+      player.equipment = l.equipment || {};
+      player.shield = l.shield || null;
     }
 
     // Begin a stage in either mode from a known seed and loadout. Campaign
@@ -2860,6 +2923,7 @@
       // Active throws and blasts never carry into another stage or attempt.
       grenades = [];
       blasts = [];
+      resetEquipment();
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -3729,7 +3793,8 @@
     function syncStoryHud() {
       // Story cues sit lower while a radio caption or scene caption is up.
       window.combatAudio?.duckStory(Boolean(scene) || (Boolean(story) && !captionBox.hidden));
-      const show = (Boolean(story) || Boolean(ff) || Boolean(statusState.current?.award)) && gameState === 'play';
+      const notice = statusState.current;
+      const show = Boolean(story || ff || notice?.award || notice?.key.startsWith('equipment-')) && gameState === 'play';
       objectivePanel.hidden = !story && !ff;
       setCached('show', show, v => { storyHud.hidden = !v; });
       setCached('motion', effectsReduced(), v => { storyHud.classList.toggle('reduce-motion', v); });
@@ -4824,6 +4889,7 @@
       ammoInClip: { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 },
       reserveAmmo: { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 },
       grenades: GRENADE_START,
+      equipment: {}, shield: null,
       reloading: false,
       reloadTimer: 0,
       reloadWeaponKey: null,
@@ -4888,6 +4954,7 @@
       // Active throws and blasts never carry into another stage or attempt.
       grenades = [];
       blasts = [];
+      resetEquipment();
       enemies = [];
       pickups = [];
       floatingTexts = [];
@@ -4921,6 +4988,8 @@
       player.onGround = true;
       player.health = 100;
       player.gold = 0;
+      player.equipment = {};
+      player.shield = null;
       player.weapon = 'pistol';
       player.ammoInClip = { pistol: WEAPONS.pistol.magazine, rifle: 0, shotgun: 0, laser: 0 };
       player.reserveAmmo = { pistol: WEAPONS.pistol.magazine * 2, rifle: 0, shotgun: 0, laser: 0 };
@@ -6786,12 +6855,263 @@
       // A ranger, until the Fleet Commander names her people (see SPEAKERS.priestess).
       'jungle-dark-elf': { special: 'Ranger violet lance' }
     };
+    let shieldRaised = false;
+    let shieldImpact = -Infinity;
+    let shieldBreak = null;
+    const supportUnits = [];
+    const equipmentButtons = [...document.querySelectorAll('.equipment-controls button')];
+    let gearReadout = '';
+    if (!isMobile) for (const button of equipmentButtons) {
+      button.addEventListener('click', () => {
+        if (gameState !== 'play' || talkOpen()) return;
+        const key = button.dataset.key;
+        pressGameplayKey(touchKeys, key);
+        releaseGameplayKey(touchKeys, key);
+      });
+    }
+
+    function resetEquipment() {
+      shieldRaised = false;
+      shieldImpact = -Infinity;
+      shieldBreak = null;
+      supportUnits.length = 0;
+    }
+
+    function purchaseEquipment(item) {
+      const { key: id, name, cost, capacity } = item;
+      if (player.equipment[id]) {
+        if (SHIELD_IDS.includes(id)) {
+          if (player.shield !== id) shieldRaised = false;
+          player.shield = id;
+          shopNotice = `${name} equipped`;
+        } else shopNotice = `${name} kit slot full`;
+        return;
+      }
+      if (player.gold < cost) { shopNotice = `Requires ${cost} gold`; return; }
+      player.gold -= cost;
+      player.equipment[id] = capacity;
+      if (SHIELD_IDS.includes(id)) {
+        player.shield = id;
+        shieldRaised = false;
+      }
+      shopNotice = `${name} purchased`;
+    }
+
+    function equipmentNotice(key, text, ms = 1800) {
+      showStatus('equipment-' + key, text, { ms, quiet: 1200 });
+    }
+
+    function toggleShield() {
+      if (!player.equipment[player.shield]) { equipmentNotice('shield-empty', 'No shield equipped'); return; }
+      shieldRaised = !shieldRaised;
+      if (shieldRaised) shieldImpact = elapsedTime;
+      equipmentNotice('shield-toggle', `${EQUIPMENT[player.shield].name} ${shieldRaised ? 'raised' : 'lowered'}`, 1200);
+    }
+
+    function absorbWithShield(amount, source) {
+      const id = player.shield;
+      if (!shieldRaised || !source || !player.equipment[id]) return amount;
+      const center = player.x + player.width / 2;
+      if (!Number.isFinite(source.x) || (source.x - center) * player.facing < -2) return amount;
+      const energy = source.energy;
+      const item = EQUIPMENT[id];
+      const protection = energy ? item.energy : source.kind === 'shot' ? item.kinetic : id === 'ballistic' ? 0.40 : 0.20;
+      const wear = id === 'energy' ? (energy ? 1.25 : 0.22) : 0.85;
+      const stopped = Math.min(Math.round(amount * protection), Math.ceil(player.equipment[id] / wear));
+      if (!stopped) return amount;
+      const remaining = Math.max(0, player.equipment[id] - Math.ceil(stopped * wear));
+      shieldImpact = elapsedTime;
+      spawnHitSparks(center + player.facing * 15, player.y + player.height * 0.4, energy ? 'laser' : 'armor');
+      if (remaining) player.equipment[id] = remaining;
+      else {
+        delete player.equipment[id];
+        shieldRaised = false;
+        shieldBreak = { id, until: elapsedTime + 240 };
+        player.shield = SHIELD_IDS.find(key => player.equipment[key]) || null;
+        equipmentNotice('shield-break', `${item.name} destroyed`);
+      }
+      return amount - stopped;
+    }
+
+    function equipmentFits(unit) {
+      return unit.x >= 0 && unit.x + unit.width <= worldWidth && unit.y >= 0 &&
+        !obstacles.some(solid => rectIntersect(unit, solid));
+    }
+
+    function deploySupport(id) {
+      const item = EQUIPMENT[id];
+      if (!player.equipment[id]) { equipmentNotice(id, `No ${item.name.toLowerCase()} kit`); return false; }
+      if (supportUnits.some(unit => unit.id === id && unit.shutdown === null)) {
+        equipmentNotice(id, `${item.name} already deployed`); return false;
+      }
+      if (id === 'turret' && (!player.onGround || player.isClimbing)) {
+        equipmentNotice(id, 'Stand on a deck to deploy the sentry gun'); return false;
+      }
+      const unit = {
+        id, width: item.width, height: item.height, facing: player.facing,
+        x: player.x + player.width / 2 - item.width / 2 + (id === 'turret' ? player.facing * 33 : -player.facing * 30),
+        y: id === 'turret' ? player.y + player.height - item.height : player.y - 12,
+        rounds: item.rounds, health: item.health, deployed: elapsedTime, nextScan: elapsedTime + 230,
+        shot: -Infinity, hit: -Infinity, shutdown: null
+      };
+      // A gun needs room for its tripod and support directly below its feet.
+      const supported = id !== 'turret' || obstacles.some(s => Math.abs(s.y - unit.y - unit.height) < 3 &&
+        s.x <= unit.x + 4 && s.x + s.width >= unit.x + unit.width - 4);
+      if (!equipmentFits(unit) || !supported) {
+        equipmentNotice(id, 'No room to deploy here'); return false;
+      }
+      delete player.equipment[id];
+      supportUnits.push(unit);
+      equipmentNotice(id, `${item.name} deployed`);
+      return true;
+    }
+
+    function damageDrone(unit, amount) {
+      if (elapsedTime - unit.hit < 360) return;
+      unit.hit = elapsedTime;
+      unit.health = Math.max(0, unit.health - amount);
+      if (unit.health) return;
+      unit.shutdown = elapsedTime;
+      spawnHitSparks(unit.x + unit.width / 2, unit.y + unit.height / 2, 'armor');
+      equipmentNotice('drone-down', 'Sentry Drone destroyed');
+    }
+
+    function moveDrone(unit) {
+      const targetX = clamp(player.x + (player.facing < 0 ? 58 : -51), 0, worldWidth - unit.width);
+      const targetY = Math.max(0, player.y - 14 + Math.sin(elapsedTime / 155) * 3);
+      const dx = targetX - unit.x, dy = targetY - unit.y;
+      // Catch up after a long drop or a change of deck where a bulkhead separated the pair.
+      if (Math.hypot(dx, dy) > 280 && equipmentFits({ ...unit, x: targetX, y: targetY })) {
+        unit.x = targetX;
+        unit.y = targetY;
+        return;
+      }
+      const x = unit.x + clamp(dx * 0.12, -7, 7), y = Math.max(0, unit.y + clamp(dy * 0.12, -6, 6));
+      if (equipmentFits({ ...unit, x })) unit.x = x;
+      if (equipmentFits({ ...unit, y })) unit.y = y;
+    }
+
+    function updateSupport() {
+      for (let i = supportUnits.length - 1; i >= 0; i--) {
+        const unit = supportUnits[i];
+        if (unit.shutdown !== null) {
+          if (elapsedTime - unit.shutdown > 400) supportUnits.splice(i, 1);
+          continue;
+        }
+        const item = EQUIPMENT[unit.id];
+        if (unit.id === 'drone') {
+          moveDrone(unit);
+          const striker = enemies.find(e => e.attackTimer > 0 && !e.defeated &&
+            (CLOSE_ATTACK[e.type] || ['cybercity-thug', 'jungle-dinosaur'].includes(e.type)) &&
+            Math.abs(e.x + e.width / 2 - unit.x - unit.width / 2) < 42 &&
+            Math.abs(e.y + e.height / 2 - unit.y - unit.height / 2) < 32);
+          if (striker && solidOnSegment(striker.x + striker.width / 2, striker.y + striker.height / 2,
+            unit.x + unit.width / 2, unit.y + unit.height / 2) === null) damageDrone(unit, 10);
+        }
+        if (unit.shutdown !== null || elapsedTime < unit.nextScan) continue;
+        const x = unit.x + unit.width / 2, y = unit.y + unit.height * 0.38;
+        let best = item.range, aim = null;
+        for (const enemy of enemies) {
+          if (enemy.spawnGrace > 0 || enemy.defeated || !inCameraView(enemy)) continue;
+          const dx = enemy.x + enemy.width / 2 - x, dy = enemy.y + enemy.height / 2 - y;
+          const distance = Math.hypot(dx, dy);
+          if (distance < 8 || distance >= best || projectileHit({ width: 2, height: 2 }, x, y, dx, dy, [])) continue;
+          best = distance;
+          aim = { x: dx / distance, y: dy / distance };
+        }
+        unit.nextScan = elapsedTime + (aim ? item.cadence : 110);
+        if (!aim) continue;
+        unit.facing = aim.x < 0 ? -1 : 1;
+        unit.shot = elapsedTime;
+        const muzzleX = x + aim.x * 12, muzzleY = y + aim.y * 12;
+        bullets.push({
+          x: muzzleX - 1, y: muzzleY - 1, width: 2, height: 2, vx: aim.x * WEAPONS.rifle.bulletSpeed,
+          vy: aim.y * WEAPONS.rifle.bulletSpeed, damage: item.damage, weapon: 'rifle', support: true,
+          origin: { x, y }, muzzleX, muzzleY
+        });
+        // A localized sound with no player recoil, rumble or camera kick.
+        const pan = clamp((x - player.x - player.width / 2) / 330, -0.72, 0.72);
+        if (SETTINGS.sfx) window.combatAudio?.play('rifleFire', 'fire', unit.id === 'turret' ? 0.26 : 0.19, pan);
+        if (unit.id === 'turret' && --unit.rounds === 0) {
+          // Let the final shot pose play before showing the shutdown frame.
+          unit.shutdown = elapsedTime + 110;
+          equipmentNotice('turret-empty', 'Sentry Gun depleted');
+        }
+      }
+    }
+
+    function gearMeter(x, y, width, ratio, color) {
+      ctx.fillStyle = '#080e17';
+      ctx.fillRect(x - 1, y - 1, width + 2, 5);
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, width * clamp(ratio, 0, 1), 3);
+    }
+
+    function drawSupport(view, reduced) {
+      for (const unit of supportUnits) {
+        if (!onScreen(view, unit.x, unit.y, unit.width, unit.height, 28)) continue;
+        const item = EQUIPMENT[unit.id];
+        const frame = unit.shutdown !== null && elapsedTime >= unit.shutdown ? 3
+          : elapsedTime - unit.shot < 110 && !reduced ? 2 : elapsedTime - unit.deployed < 220 ? 0 : 1;
+        const w = unit.id === 'turret' ? 58 : 46, h = unit.id === 'turret' ? 42 : 32;
+        const x = unit.x + (unit.width - w) / 2, y = unit.y + unit.height - h;
+        if (!drawEquipmentSprite(ctx, unit.id, frame, x, y, w, h, unit.facing)) {
+          ctx.fillStyle = '#293d4a';
+          ctx.fillRect(unit.x + 3, y + 12, unit.width - 6, 13);
+          ctx.fillStyle = frame === 3 ? '#4b5260' : '#72daef';
+          ctx.fillRect(unit.x + (unit.facing === 1 ? unit.width - 11 : 5), y + 16, 6, 4);
+          if (unit.id === 'turret') {
+            ctx.fillStyle = '#526375';
+            ctx.fillRect(unit.x + 5, unit.y + unit.height - 15, 4, 15);
+            ctx.fillRect(unit.x + unit.width - 9, unit.y + unit.height - 15, 4, 15);
+          }
+        }
+        if (frame !== 3) gearMeter(unit.x, y - 4, unit.width,
+          unit.id === 'turret' ? unit.rounds / item.rounds : unit.health / item.health, unit.id === 'turret' ? '#ffc587' : '#73ddf1');
+      }
+    }
+
+    function drawActiveShield(reduced) {
+      const broken = shieldBreak && shieldBreak.until > elapsedTime;
+      if (!shieldRaised && !broken) return;
+      const id = shieldRaised ? player.shield : shieldBreak.id;
+      const item = EQUIPMENT[id];
+      const stock = player.equipment[id] || 0;
+      const frame = !shieldRaised ? 3 : stock < item.capacity * 0.33 ? 2
+        : ((id === 'ballistic' && stock < item.capacity * 0.7) || (elapsedTime - shieldImpact < 180 && !reduced)) ? 1 : 0;
+      const center = player.x + player.width / 2, w = 32, h = player.height + 7;
+      const x = center + player.facing * 19 - w / 2;
+      const y = player.y + player.height - h;
+      if (!drawEquipmentSprite(ctx, id, frame, x, y, w, h, player.facing)) {
+        ctx.fillStyle = id === 'energy' ? '#5ce2ff99' : '#778692';
+        ctx.fillRect(x + 12, y + 6, 9, h - 9);
+      }
+      if (shieldRaised) gearMeter(center - 12, y - 6, 24, stock / item.capacity, id === 'energy' ? '#73ddf1' : '#ffc587');
+    }
+
+    function syncEquipmentControls() {
+      const next = [player.shield, shieldRaised, ...Object.keys(EQUIPMENT).map(id => player.equipment[id] || 0)].join(':');
+      if (next === gearReadout) return;
+      gearReadout = next;
+      for (const button of equipmentButtons) {
+        const id = button.dataset.equipment === 'shield' ? player.shield : button.dataset.equipment;
+        button.hidden = !id || !player.equipment[id];
+        if (button.hidden) continue;
+        if (SHIELD_IDS.includes(id)) {
+          button.textContent = `Shield ${player.equipment[id]}`;
+          button.setAttribute('aria-label', `${shieldRaised ? 'Lower' : 'Raise'} ${EQUIPMENT[id].name}, ${player.equipment[id]} integrity`);
+          button.setAttribute('aria-pressed', String(shieldRaised));
+        }
+      }
+    }
+
     const NAMED_ATTACK = { 'jungle-dark-elf': { special: 'Dark elf violet lance' } };
     // A damage source: its name and the world x it came from (null: unknown,
     // and the indicator shows the neutral cue).
     function attackSource(type, kind, x = null) {
       const names = (NAMED_ATTACK[type] && namedNow(STORY.SPEAKERS.priestess?.namedAfter) ? NAMED_ATTACK[type] : ATTACK_NAME[type]) || {};
-      return { label: names[kind] || Object.values(names)[0] || 'an unknown attack', type, kind, x };
+      const energy = kind === 'special' && (type === 'cybercity-police' || type === 'jungle-dark-elf');
+      return { label: names[kind] || Object.values(names)[0] || 'an unknown attack', type, kind, x, energy };
     }
     // The last hit taken and the one that ended the run (cleared on stage entry and retry).
     let lastHit = null;
@@ -6803,6 +7123,7 @@
     // invulnerability (or by cover, which never reaches here) leaves no trace.
     function damagePlayer(amount, source = null) {
       if (player.invulnTimer > 0) return false;
+      amount = absorbWithShield(amount, source);
       player.health -= amount;
       player.invulnTimer = 520;
       player.hitFlashTimer = 180;
@@ -7094,6 +7415,9 @@
       // One grenade per new press of G: high with Up (or the aim ring high),
       // low and flat with Down or while crouched, otherwise a level lob.
       if (pressedKeys.has('g')) throwGrenade(up || aimUp, !(up || aimUp) && (down || aimDown || player.isDucking));
+      if (pressedKeys.has('h')) toggleShield();
+      if (pressedKeys.has('t')) deploySupport('turret');
+      if (pressedKeys.has('v')) deploySupport('drone');
       jumpBuffer = Math.max(0, jumpBuffer - dt);
       coyoteTime = Math.max(0, coyoteTime - dt);
       pressedKeys.clear();
@@ -7605,9 +7929,11 @@
           const wall = solidOnSegment(muzzle.x, muzzle.y, muzzle.x + aim.ux * reach, muzzle.y + aim.uy * reach);
           if (wall !== null) reach = wall;
           let hit = false;
+          const drone = supportUnits.find(unit => unit.id === 'drone' && unit.shutdown === null);
           for (let d = 0; d <= reach; d += 3) {
             const point = { x: muzzle.x + aim.ux * d, y: muzzle.y + aim.uy * d, width: 1, height: 1 };
             if (rectIntersect(point, player)) { reach = d; hit = true; break; }
+            if (drone && rectIntersect(point, drone)) { reach = d; damageDrone(drone, specialDamage(def)); break; }
           }
           if (hit) damagePlayer(specialDamage(def), attackSource(e.type, 'special', muzzle.x));
           const end = { x: muzzle.x + aim.ux * reach, y: muzzle.y + aim.uy * reach };
@@ -8022,17 +8348,20 @@
           continue;
         }
       }
+      updateSupport();
       advanceProjectiles(bullets, enemyTargets(), (b, hit) => {
         spawnHitSparks(hit.x, hit.y, b.weapon);
         const enemy = hit.target.enemy || hit.target;
         if (enemies.indexOf(enemy) < 0) return;
-        damageEnemy(enemy, b.damage, b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1), b);
+        damageEnemy(enemy, b.damage, b.support ? 'support' : b.weapon, Math.sign(b.vx) || (player.x < enemy.x ? 1 : -1), b);
       });
       updateGrenades(dt);
-      advanceProjectiles(enemyBullets, [player], (b, hit) => {
+      const drone = supportUnits.find(unit => unit.id === 'drone' && unit.shutdown === null);
+      advanceProjectiles(enemyBullets, drone ? [player, drone] : [player], (b, hit) => {
         spawnHitSparks(hit.x, hit.y, 'enemy');
         // A shot's side is where it was travelling from (its muzzle when known).
         if (hit.target === player) damagePlayer(b.damage, attackSource(b.source || b.kind, b.kind === 'police' ? 'special' : 'shot', b.origin?.x ?? (b.vx ? hit.x - Math.sign(b.vx) * 40 : null)));
+        else if (hit.target === drone && drone.shutdown === null) damageDrone(drone, b.damage);
         // A Breach Pulse breaking on cover or a wall plays one impact cue.
         else if (b.kind === 'police') playCueAt(hit.x, hit.y, 'robotAttack', 'Impact');
       });
@@ -9552,6 +9881,7 @@
       });
 
 
+      drawSupport(view, reduced);
       // Draw enemies. Sprites extend past the collision box, hence the margin.
       enemies.forEach(e => {
         if (!onScreen(view, e.x, e.y, e.width, e.height, 90)) return;
@@ -9662,6 +9992,7 @@
         ctx.fillStyle = laser ? '#d1ffff' : '#fff6ce';
         ctx.fillRect(x - b.width / 2, y - b.height / 2, b.width, b.height);
       });
+      drawActiveShield(reduced);
       drawGrenades(view);
       for (const flash of shotFlashes) {
         if (onScreen(view, flash.x, flash.y, 0, 0, 28)) drawMuzzleFlash(flash, reduced);
@@ -10214,6 +10545,7 @@
       const m = hudModel();
       syncHudReadout(m);
       syncGrenadeButton(m.grenades);
+      syncEquipmentControls();
       // Always the overlay canvas, at device resolution: over the playfield's
       // top left in landscape, above the playfield in portrait.
       if (hudStrip.hidden) hudStrip.hidden = false;
@@ -11208,18 +11540,23 @@
         panel.append(header);
         const grid = element('div', 'shop-grid');
         const shopTabs = [];
-        for (const [column, title] of ['Weapons', 'Ammunition'].entries()) {
+        const groups = [
+          ['Weapons', 'Weapons', item => item.type === 'weapon'],
+          ['Ammunition', 'Ammo', item => item.type === 'ammo' || item.type === 'grenade'],
+          ['Gear', 'Gear', item => item.type === 'equipment']
+        ];
+        for (const [column, [title, label, includes]] of groups.entries()) {
           const group = element('section', 'shop-group');
           group.append(element('h3', '', title));
           const list = element('div', 'menu-options');
-          shopTabs.push({ label: column === 0 ? 'Weapons' : 'Ammo', host: group, items: [], list });
-          SHOP_ITEMS.filter(item => (item.type === 'weapon') === (column === 0)).forEach(item => {
+          shopTabs.push({ label, host: group, items: [], list });
+          SHOP_ITEMS.filter(includes).forEach(item => {
             const weapon = WEAPONS[item.key];
             const row = addMenuRow(list, weapon?.name || item.name, SHOP_ITEMS.indexOf(item), true);
             row.classList.add('shop-row');
             shopTabs[column].items.push(row);
             // Ammo shows its quantity as a chip beside the price.
-            if (!weapon) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
+            if (item.qty) row.insertBefore(element('span', 'shop-qty', `+${item.qty}`), row.lastChild);
             const detail = weapon ? `DMG ${weapon.damage} · MAG ${weapon.magazine}${weapon.auto ? ' · AUTO' : ''}` : '';
             row.append(element('small', 'shop-stats', detail));
             if (item.type === 'grenade') {
@@ -11233,14 +11570,17 @@
               row.append(icon);
               return;
             }
-            weaponIconsReady.then(() => {
+            const gear = item.type === 'equipment';
+            (gear ? equipmentArtReady : weaponIconsReady).then(() => {
               if (!row.isConnected) return;
               const icon = element('canvas', 'shop-icon');
               icon.width = 64;
               icon.height = 48;
               icon.setAttribute('aria-hidden', 'true');
-              if (drawWeaponIcon(icon.getContext('2d'), item.key ?? item.ammoType,
-                weapon ? 'silhouette' : 'ammo', 0, 0, 64, 48)) {
+              const context = icon.getContext('2d');
+              const drawn = gear ? drawEquipmentSprite(context, item.key, SHIELD_IDS.includes(item.key) ? 0 : 1, 4, 2, 56, 44)
+                : drawWeaponIcon(context, item.key ?? item.ammoType, weapon ? 'silhouette' : 'ammo', 0, 0, 64, 48);
+              if (drawn) {
                 row.classList.add('has-icon');
                 row.append(icon);
               }
@@ -11405,14 +11745,25 @@
         SHOP_ITEMS.forEach((item, i) => {
           const owned = item.type === 'weapon' && player.ownedWeapons[item.key];
           const cost = item.cost ?? WEAPONS[item.key].cost;
-          const full = item.type === 'grenade' && player.grenades >= GRENADE_MAX;
-          const state = full ? 'full' : owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
+          const gear = item.type === 'equipment';
+          const stock = gear ? player.equipment[item.key] || 0 : 0;
+          const shieldOwned = gear && SHIELD_IDS.includes(item.key) && stock > 0;
+          const full = (item.type === 'grenade' && player.grenades >= GRENADE_MAX) || (gear && !shieldOwned && stock >= item.capacity);
+          const state = shieldOwned ? (player.shield === item.key ? 'equipped' : 'owned') : full ? 'full' : owned ? (player.weapon === item.key ? 'equipped' : 'owned') : (player.gold >= cost ? 'buy' : 'short');
           const value = state === 'equipped' ? 'Equipped' : (state === 'owned' ? 'Equip' : (state === 'full' ? 'Full' : `${cost} G`));
           const { row } = menuRows[i];
           row.dataset.state = state;
           menuRows[i].value.textContent = value;
           if (item.type === 'ammo') row.querySelector('.shop-stats').textContent = `In reserve ${player.reserveAmmo[item.ammoType]}`;
           if (item.type === 'grenade') row.querySelector('.shop-stats').textContent = `Carried ${player.grenades} of ${GRENADE_MAX}`;
+          if (gear) {
+            menuRows[i].value.textContent = shieldOwned ? (player.shield === item.key ? `${stock}/${item.capacity} · Ready` : 'Equip')
+              : state === 'full' ? 'Carried' : `${cost} G`;
+            const effect = SHIELD_IDS.includes(item.key)
+              ? `${Math.round(item.kinetic * 100)}% ballistic · ${Math.round(item.energy * 100)}% laser`
+              : item.key === 'turret' ? `${item.rounds} rounds · ground deploy` : `Follows · ${item.health} integrity`;
+            row.querySelector('.shop-stats').textContent = `${effect}${isMobile ? '' : ` · ${EQUIPMENT_KEYS[item.key]}`}`;
+          }
         });
       }
       // Fitted once the screen's own text is in (the briefing, the prices).

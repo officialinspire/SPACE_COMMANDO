@@ -212,6 +212,143 @@ const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height
       1`;
 
 const GROUPS = {
+  async equipment() {
+    const g = await page({ films: false });
+    const p = g.page;
+    await g.ev("startQuickplay('station'); player.gold = 400; 1");
+    await p.keyboard.press('p');
+    const row = name => p.locator('.shop-row', { hasText: name });
+    for (const name of ['Ballistic Shield', 'Energy Shield', 'Sentry Gun', 'Sentry Drone']) {
+      const item = row(name);
+      await reveal(g, item, { tap: false });
+      await item.locator('canvas').waitFor();
+      await item.click();
+    }
+    check('gear shop: four artworks, purchases, auto-equipping, and one-kit limit',
+      await g.ev(`(() => {
+        const before = player.gold;
+        purchaseEquipment(SHOP_ITEMS.find(item => item.key === 'turret'));
+        return before === 95 && player.gold === before && player.shield === 'energy' &&
+          JSON.stringify(player.equipment) === '{"ballistic":44,"energy":54,"turret":1,"drone":1}';
+      })()`));
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('h');
+    await p.waitForFunction(() => window.__ev('shieldRaised'));
+    await p.getByRole('button', { name: /Lower Energy Shield/ }).click();
+    await p.waitForFunction(() => !window.__ev('shieldRaised'));
+    await p.getByRole('button', { name: /Raise Energy Shield/ }).click();
+    await p.waitForFunction(() => window.__ev('shieldRaised'));
+    const shields = await g.ev(`(() => {
+      player.facing = 1;
+      const front = player.x + player.width / 2 + 40, back = player.x - 40;
+      const bullet = attackSource('robot', 'shot', front);
+      const laser = attackSource('jungle-dark-elf', 'special', front);
+      const energyBullet = absorbWithShield(20, bullet);
+      const rear = absorbWithShield(20, { ...bullet, x: back });
+      const energyLaser = absorbWithShield(20, laser);
+      let hits = 0;
+      while (player.equipment.energy && hits < 8) { absorbWithShield(20, laser); hits++; }
+      const laserBreak = !player.equipment.energy && !shieldRaised && player.shield === 'ballistic';
+      toggleShield();
+      const ballisticBullet = absorbWithShield(20, bullet);
+      hits = 0;
+      while (player.equipment.ballistic && hits < 8) { absorbWithShield(20, bullet); hits++; }
+      return { energyBullet, rear, energyLaser, laserBreak, ballisticBullet, ballisticBreak: !player.equipment.ballistic };
+    })()`);
+    check('shields: kinetic and laser absorption differ, rear hits bypass, both shields break',
+      shields.energyBullet === 3 && shields.rear === 20 && shields.energyLaser === 9 &&
+      shields.laserBreak && shields.ballisticBullet === 9 && shields.ballisticBreak, JSON.stringify(shields));
+
+    const support = await g.ev(`(() => {
+      const previousObstacles = obstacles;
+      obstacles = [{ x: 0, y: groundY, width: worldWidth, height: 42 }];
+      enemies.length = 0;
+      bullets.length = 0;
+      player.x = 150; player.y = groundY - player.height; player.facing = 1; snapCamera();
+      player.onGround = false;
+      const denied = !deploySupport('turret') && player.equipment.turret === 1;
+      player.onGround = true;
+      const deployed = deploySupport('turret') && deploySupport('drone') && !player.equipment.turret && !player.equipment.drone;
+      if (!deployed) {
+        obstacles = previousObstacles;
+        return { denied, deployed, shopNotice, status: statusState.current };
+      }
+      const turret = supportUnits.find(u => u.id === 'turret'), drone = supportUnits.find(u => u.id === 'drone');
+      const e = { x: player.x + 225, y: player.y, width: 32, height: 32, type: 'zombie' };
+      enemies.push(e);
+      const wall = { x: player.x + 155, y: player.y - 18, width: 16, height: 75 };
+      obstacles.push(wall);
+      elapsedTime += 1000;
+      updateSupport();
+      const cover = bullets.length === 0 && turret.rounds === 36;
+      obstacles.splice(obstacles.indexOf(wall), 1);
+      elapsedTime += 120;
+      updateSupport();
+      const firing = bullets.length === 2 && bullets.every(b => b.support) && turret.rounds === 35;
+      const remaining = turret.rounds;
+      updateSupport();
+      const cooldown = turret.rounds === remaining && bullets.length === 2;
+      turret.rounds = 1;
+      elapsedTime += 500;
+      updateSupport();
+      const depleted = turret.rounds === 0 && turret.shutdown !== null;
+      const oldX = drone.x;
+      player.x += 48;
+      for (let i = 0; i < 20; i++) { elapsedTime += STEP_MS; updateSupport(); }
+      const follows = drone.x > oldX + 20;
+      damageDrone(drone, 42);
+      const destroyed = drone.shutdown !== null && drone.health === 0;
+      enemies.length = 0;
+      elapsedTime += 600;
+      updateSupport();
+      obstacles = previousObstacles;
+      return { denied, deployed, cover, firing, cooldown, depleted, follows, destroyed, cleanup: supportUnits.length === 0 };
+    })()`);
+    check('support units: safe deployment, cover, fire cadence, gun depletion, drone follow, destruction and cleanup',
+      Object.keys(support).length === 9 && Object.values(support).every(Boolean), JSON.stringify(support));
+    const saved = await g.ev(`(() => {
+      const old = captureLoadout();
+      const clean = sanitizeLoadout({ ...old, equipment: { ballistic: 22, energy: -3, turret: 23, drone: 1, bad: 4 }, shield: 'ballistic' });
+      applyLoadout(clean);
+      const roundtrip = captureLoadout();
+      campaign.cleared = ['station'];
+      startFirefight('station', 131);
+      return { roundtrip: roundtrip.equipment, shield: roundtrip.shield, ffClean: Object.keys(player.equipment).length === 0 };
+    })()`);
+    check('gear save: durability and stock round-trip, invalid entries cannot enter saves, FIREFIGHT starts fresh',
+      saved.shield === 'ballistic' && saved.ffClean && JSON.stringify(saved.roundtrip) === '{"ballistic":22,"turret":1,"drone":1}', JSON.stringify(saved));
+    check('gear desktop: no script or art errors', !g.errors.length && !g.failed.some(f => f.includes('/equipment/')), [...g.errors, ...g.failed].join(' | '));
+    await g.close();
+
+    const m = await page({ device: 'iPhone 13', viewport: { width: 568, height: 320 } });
+    await m.ev("startQuickplay('station'); player.shield = 'ballistic'; player.equipment = { ballistic: 44, turret: 1, drone: 1 }; 1");
+    const gear = m.page.locator('.equipment-controls');
+    const shield = gear.getByRole('button', { name: /Raise Ballistic Shield/ });
+    await shield.tap();
+    await gear.getByRole('button', { name: /Lower Ballistic Shield/ }).waitFor();
+    check('gear touch: one tap raises equipped shield and exposes the integrity',
+      (await gear.getByRole('button', { name: /Lower Ballistic Shield, 44 integrity/ }).getAttribute('aria-pressed')) === 'true');
+    for (const size of [{ width: 568, height: 320 }, { width: 320, height: 568 }]) {
+      await m.page.setViewportSize(size);
+      const fits = await m.ev(`(() => {
+        const boxes = [...document.querySelectorAll('#mobile-controls button:not([hidden]), .equipment-controls button, .stick')];
+        const visible = boxes.filter(x => x.getBoundingClientRect().width && !x.classList.contains('stick-center'));
+        const gear = [...document.querySelectorAll('.equipment-controls button')];
+        return gear.every(el => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 44 && r.height >= 44 && r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+            visible.every(other => {
+              if (el === other) return true;
+              const o = other.getBoundingClientRect();
+              return r.right <= o.left || o.right <= r.left || r.bottom <= o.top || o.bottom <= r.top;
+            });
+        });
+      })()`);
+      check(`gear touch: all three targets fit without overlap at ${size.width}×${size.height}`, fits);
+    }
+    await m.close();
+  },
+
   async finalPolish() {
     const g = await page({ films: false });
     const p = g.page;
@@ -4118,6 +4255,24 @@ const GROUPS = {
       await g.page.getByRole('button', { name: 'Service Record', exact: true }).click();
       await g.page.locator('.record-award .record-sprite-image').first().waitFor();
       check('offline Service Record: saved profile and ribbon artwork load without a network', await g.page.locator('.record-summary').isVisible());
+      const gear = await g.page.evaluate(async () => {
+        const url = new URL('assets/sprites/equipment/manifest.json', document.baseURI);
+        const response = await fetch(url);
+        const manifest = await response.json();
+        return Promise.all(Object.values(manifest).map(async entry => {
+          const res = await fetch(new URL(entry.file, url));
+          const bitmap = await createImageBitmap(await res.blob());
+          const canvas = document.createElement('canvas');
+          canvas.width = bitmap.width; canvas.height = bitmap.height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          return res.ok && entry.frames.every(([x, y, w, h]) =>
+            ctx.getImageData(x - 1, y - 1, 1, 1).data[3] === 0 &&
+            ctx.getImageData(x, y, w, h).data.some((v, i) => i % 4 === 3 && v > 220));
+        }));
+      });
+      check('offline equipment: four transparent sheets and every animation frame load from the PWA cache', gear.length === 4 && gear.every(Boolean));
       await g.page.getByRole('button', { name: 'Back', exact: true }).click();
       await g.page.locator('.menu-layer button', { hasText: 'Story mode' }).click(); await wait(300);
       await g.page.locator('.menu-layer .action-campaign').click();

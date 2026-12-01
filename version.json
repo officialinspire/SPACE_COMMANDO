@@ -1,7 +1,7 @@
 {
-  "build": "2026.12.01.34",
+  "build": "2026.12.01.38",
   "files": {
-    "styles.css": "318961adfaa4",
+    "styles.css": "fdfb51fb004e",
     "combat-audio.js": "011fcfe96225",
     "station-layout.js": "0d7d67b80a07",
     "missions.js": "e5de3cb57c0f",
@@ -9,14 +9,15 @@
     "firefight.js": "55a54d6b0c29",
     "profiles.js": "132a30753f9d",
     "achievements.js": "8a0722d9ef98",
-    "index.js": "0728d14a7507",
+    "index.js": "f881f7133a30",
     "assets/sprites/manifest.json": "0d88c6ec65a6",
     "assets/environments/manifest.json": "cd2f99792b96",
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",
     "assets/ui/weapon-icons/manifest.json": "285ada60518f",
     "assets/sprites/squad-leader/manifest.json": "be76a68032db",
+    "assets/sprites/equipment/manifest.json": "127ad528fe8a",
     "preload.js": "bc89cf92beb5",
-    "runtime-assets.json": "26fd3719380e",
+    "runtime-assets.json": "9f5e1c7d58ab",
     "manifest.webmanifest": "99a86c750f64"
   }
 }
