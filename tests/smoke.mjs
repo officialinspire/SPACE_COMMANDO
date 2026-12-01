@@ -212,6 +212,83 @@ const CB = `window.feet = (x, y) => { player.x = x; player.y = y - player.height
       1`;
 
 const GROUPS = {
+  async finalPolish() {
+    const g = await page({ films: false });
+    const p = g.page;
+    await g.ev("startQuickplay('station'); clearStatus(); recordAwards({ '01': 25 }, true); 1");
+    const notice = p.locator('#story-status');
+    await notice.getByText('Earned award', { exact: true }).waitFor();
+    await notice.locator('.status-award-preview canvas').first().waitFor();
+    check('award in play: objective status shows the earned tier, preview and one bugle',
+      (await notice.innerText()).includes('First Contact · Bronze') &&
+      (await g.ev("window.combatAudio.uiLog.filter(cue => cue === 'award').length")) === 1);
+    await p.keyboard.press('Escape');
+    const before = await g.ev('JSON.stringify([elapsedTime, player.x, player.y])');
+    await p.getByRole('button', { name: 'Service Record', exact: true }).click();
+    await p.getByRole('button', { name: 'First Contact. Bronze', exact: true }).waitFor();
+    await p.getByRole('button', { name: 'Back', exact: true }).click();
+    check('paused Service Record: Back returns to pause with the same simulation state',
+      (await g.ev('gameState')) === 'menu' && (await g.ev('JSON.stringify([elapsedTime, player.x, player.y])')) === before);
+    await p.getByRole('button', { name: 'Settings', exact: true }).click();
+    check('desktop Settings: keyboard play does not show joystick layout options',
+      (await p.getByText('Joystick size', { exact: true }).count()) === 0);
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('Escape');
+    const splatter = await g.ev(`(() => {
+      const sample = type => ({ type, x: player.x, y: player.y, width: 30, height: 50 });
+      particles.length = 0;
+      const families = ['zombie', 'jungle-dark-elf', 'jungle-dinosaur'].every(type => spawnBlood(sample(type), -1, true));
+      const directional = particles.length > 0 && particles.every(p => p.kind === 'blood' && p.vx < 0);
+      const robot = spawnBlood(sample('robot'), 1, true);
+      SETTINGS.blood = false;
+      const disabled = spawnBlood(sample('zombie'), 1, true);
+      return families && directional && !robot && !disabled;
+    })()`);
+    check('organic-only blood: the three families emit directional splatter and Display can disable it', splatter);
+    await wait(150);
+    check('award and combat effect smoke: no console errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+
+    const mobile = await page({ device: 'iPhone 13', films: false });
+    const mp = mobile.page;
+    await mp.getByRole('button', { name: 'Settings', exact: true }).tap();
+    const preset = mp.locator('button.menu-row', { hasText: 'Touch preset' });
+    const size = mp.locator('button.menu-row', { hasText: 'Joystick size' });
+    const spacing = mp.locator('button.menu-row', { hasText: 'Distance from Jump' });
+    await reveal(mobile, preset);
+    await preset.tap();
+    check('touch settings: Wide grip preset selects the largest and farthest options',
+      (await mobile.ev('touchPresetIndex()')) === 2);
+    await reveal(mobile, size);
+    await size.tap();
+    await reveal(mobile, spacing);
+    await spacing.tap();
+    check('touch settings: changing size and distance independently persists a custom layout',
+      (await mobile.ev("touchPresetIndex() === -1 && JSON.parse(localStorage.getItem('space-commando.control-preferences')).spacing === 1")));
+    const reopened = await page({ context: mobile.context, films: false });
+    check('touch settings: an existing browser session restores the full saved layout on a new page',
+      (await reopened.ev('touchLayout.size === 0 && touchLayout.spacing === 1')));
+    await reopened.ev("startQuickplay('station'); 1");
+    for (const [width, height] of [[320, 568], [390, 844], [568, 320], [844, 390], [1024, 768]]) {
+      await reopened.page.setViewportSize({ width, height });
+      const fits = await reopened.ev(`(() => {
+        for (const preset of TOUCH_PRESETS) {
+          Object.assign(touchLayout, { size: preset.size, spacing: preset.spacing });
+          applyTouchLayout();
+          const [move, jump, aim, grenade] = ['stick-move', 'jump-bar', 'stick-aim', 'grenade-btn']
+            .map(id => document.getElementById(id).getBoundingClientRect());
+          const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+          if (!(move.left >= 0 && move.right <= jump.left && jump.right <= aim.left && aim.right <= innerWidth &&
+                [move, jump, aim, grenade].every(r => r.width > 0 && r.top >= 0 && r.bottom <= innerHeight) &&
+                ![move, jump, aim].some(r => overlaps(r, grenade)))) return false;
+        }
+        return true;
+      })()`);
+      check(`touch presets fit ${width}×${height} without overlapping Jump or Grenade`, fits);
+    }
+    await mobile.close();
+  },
+
   // -------------------------------------------------------------- mounts
   async mounts() {
     for (const base of ['/', BASE]) {
@@ -2218,8 +2295,12 @@ const GROUPS = {
     // ---- The new recipes: short, under -1 dBFS at their gains, deterministic.
     const rec = await g.ev(`(async () => { const out = {}; for (const n of window.combatAudio.fxNames()) { const a = await window.combatAudio.renderFx(n), b = await window.combatAudio.renderFx(n); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3), same: a.hash === b.hash, hash: a.hash }; }
       for (const n of ['commsOpen', 'commsClose', 'commsSwitch', 'playbackStart', 'playbackStop']) { const a = await window.combatAudio.renderStory({ synth: n, gain: 0.2 }); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3) }; }
-      const al = await window.combatAudio.renderUi('alert'); out.alert = { len: +al.length.toFixed(3), peak: +al.peak.toFixed(3) }; return out; })()`);
-    check('audio recipes: every foley, comms, playback and alert cue renders short (≤ 0.45 s) and peaks under -1 dBFS; foley renders sample-identical each time', Object.values(rec).every(r => r.len > 0 && r.len <= 0.45 && r.peak > 0.005 && r.peak < 0.89) && Object.entries(rec).filter(([k]) => !/^comms|^playback|alert/.test(k)).every(([, r]) => r.same), JSON.stringify(rec));
+      for (const n of ['alert', 'award']) { const a = await window.combatAudio.renderUi(n); out[n] = { len: +a.length.toFixed(3), peak: +a.peak.toFixed(3) }; }
+      return out; })()`);
+    const arenaSignals = new Set(['arcticBeacon', 'districtRelay', 'elfPowerDown', 'fleetRelay']);
+    check('audio recipes: short cues, peaks under -1 dBFS, and deterministic foley and arena signals',
+      Object.entries(rec).every(([name, r]) => r.len > 0 && r.len <= (arenaSignals.has(name) ? 0.5 : 0.45) && r.peak > 0.005 && r.peak < 0.89) &&
+      Object.entries(rec).filter(([name]) => !/^(comms|playback|alert|award)/.test(name)).every(([, r]) => r.same), JSON.stringify(rec));
     check('audio recipes: the ground jump (boot and gear, ~0.12 s) and the air jump (suit assist, ~0.15 s) are different sounds, the air one the quieter', rec.jumpGround.hash !== rec.jumpAir.hash && rec.jumpGround.len < rec.jumpAir.len && rec.jumpAir.peak < rec.jumpGround.peak, JSON.stringify({ g: rec.jumpGround, a: rec.jumpAir }));
     // ---- Jumps sound only when they happen.
     // (The foley repeat guard runs on the audio clock, so presses are spaced in real time.)

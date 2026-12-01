@@ -807,6 +807,7 @@
     effects: 'system',
     sfx: true,
     haptics: true,
+    blood: true,
     musicVolume: 0.6,
     // Independent levels: 0 Off, 1 Low, 2 Medium, 3 High (the original mix).
     musicLevel: 3,
@@ -815,7 +816,49 @@
   const AUDIO_LEVELS = [0, 0.35, 0.7, 1];
   const AUDIO_LEVEL_NAMES = ['Off', 'Low', 'Medium', 'High'];
 
-  const SETTING_KEYS = ['difficulty', 'audio', 'particles', 'effects', 'sfx', 'haptics'];
+  const SETTING_KEYS = ['difficulty', 'audio', 'particles', 'effects', 'sfx', 'haptics', 'touchPreset', 'touchSize', 'touchSpacing', 'blood'];
+  const CONTROL_KEY = 'space-commando.control-preferences';
+  const TOUCH_SIZES = [['Small', 0.85], ['Standard', 1], ['Large', 1.18]];
+  const TOUCH_SPACING = [['Farther', 0], ['Standard', 10], ['Closer', 28]];
+  const TOUCH_PRESETS = [
+    { name: 'Compact', size: 0, spacing: 2 },
+    { name: 'Balanced', size: 1, spacing: 1 },
+    { name: 'Wide grip', size: 2, spacing: 0 }
+  ];
+  const touchLayout = { size: 1, spacing: 1 };
+  try {
+    const saved = JSON.parse(saveStorage?.getItem(CONTROL_KEY) || 'null');
+    if (saved?.version === 1) {
+      if (Object.hasOwn(TOUCH_SIZES, saved.size) && Number.isInteger(saved.size)) touchLayout.size = saved.size;
+      if (Object.hasOwn(TOUCH_SPACING, saved.spacing) && Number.isInteger(saved.spacing)) touchLayout.spacing = saved.spacing;
+      if (typeof saved.blood === 'boolean') SETTINGS.blood = saved.blood;
+    }
+  } catch { /* defaults remain usable */ }
+  function touchPresetIndex() {
+    return TOUCH_PRESETS.findIndex(p => p.size === touchLayout.size && p.spacing === touchLayout.spacing);
+  }
+  function applyTouchLayout() {
+    document.body.style.setProperty('--stick-scale', TOUCH_SIZES[touchLayout.size][1]);
+    document.body.style.setProperty('--stick-inset', `${TOUCH_SPACING[touchLayout.spacing][1]}px`);
+  }
+  function saveControlPreferences() {
+    try { saveStorage?.setItem(CONTROL_KEY, JSON.stringify({ version: 1, ...touchLayout, blood: SETTINGS.blood })); }
+    catch { /* the chosen settings still apply for this session */ }
+  }
+  function adjustTouchLayout(key, step) {
+    if (key === 'touchPreset') {
+      const current = touchPresetIndex();
+      const index = current < 0 ? step > 0 ? 0 : TOUCH_PRESETS.length - 1 : (current + step + TOUCH_PRESETS.length) % TOUCH_PRESETS.length;
+      const { size, spacing } = TOUCH_PRESETS[index];
+      Object.assign(touchLayout, { size, spacing });
+    } else {
+      const field = key === 'touchSize' ? 'size' : 'spacing';
+      const count = key === 'touchSize' ? TOUCH_SIZES.length : TOUCH_SPACING.length;
+      touchLayout[field] = (touchLayout[field] + step + count) % count;
+    }
+    applyTouchLayout();
+    saveControlPreferences();
+  }
   const hapticsSupported = typeof navigator.vibrate === 'function';
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -1228,7 +1271,7 @@
         const cue = scene && STORY.SCENES[scene.id].music;
         return cue ? { name: cue, key: `scene:${musicEntry.scene}` } : stageTrack;
       }
-      if (gameState === 'play' || gameState === 'menu' || gameState === 'shop') return stageTrack;
+      if (gameState === 'play' || gameState === 'menu' || gameState === 'shop' || (gameState === 'record' && recordReturn === 'menu')) return stageTrack;
       if (gameState === 'settings') return prevSettingsState === 'menu' ? stageTrack : { name: 'menu', key: 'menu' };
       if (gameState === 'credits') return { name: 'credits', key: `credits:${musicEntry.credits}` };
       if (gameState === 'gameover') {
@@ -1625,8 +1668,7 @@
           mainMenuSelection = 0;
         }
       } else if (gameState === 'menu') {
-        // Pause menu options: 0 Resume, 1 Retry stage, 2 Star map, 3 Settings
-        const optionsCount = 4;
+        const optionsCount = activeProfile ? 5 : 4;
         if (e.key === 'ArrowUp') {
           mainMenuSelection = (mainMenuSelection + optionsCount - 1) % optionsCount;
         } else if (e.key === 'ArrowDown') {
@@ -1645,6 +1687,8 @@
             prevSettingsState = 'menu';
             settingsSelection = 0;
             gameState = 'settings';
+          } else if (mainMenuSelection === 4 && activeProfile) {
+            openServiceRecord('menu');
           }
           uiCue(mainMenuSelection === 0 ? 'back' : 'confirm');
         } else if (e.key === 'Escape') {
@@ -1682,6 +1726,11 @@
               }
             }
             // The music director follows the music level on the next frame.
+          } else if (key.startsWith('touch')) {
+            adjustTouchLayout(key, e.key === 'ArrowLeft' ? -1 : 1);
+          } else if (key === 'blood') {
+            SETTINGS.blood = !SETTINGS.blood;
+            saveControlPreferences();
           } else if (key === 'particles') {
             SETTINGS.particles = !SETTINGS.particles;
           } else if (key === 'haptics') {
@@ -1719,7 +1768,7 @@
           } else if (startMenuSelection === 3) {
             openCredits('start');
           } else if (startMenuSelection === START_OPTIONS.indexOf('Service Record')) {
-            gameState = 'record';
+            openServiceRecord('start');
           } else if (startMenuSelection === START_OPTIONS.indexOf('Change Profile')) {
             gameState = 'profiles';
           }
@@ -1807,8 +1856,8 @@
       if (document.body.dataset.boot !== 'ready') return;
       if (gameState === 'profiles' || gameState === 'record') {
         if (e.key === 'Escape' && activeProfile && !document.querySelector('dialog[open]')) {
-          gameState = 'start';
-          syncMenu();
+          if (gameState === 'record') closeServiceRecord();
+          else { gameState = 'start'; syncMenu(); }
         }
         return;
       }
@@ -1849,9 +1898,11 @@
     // Mobile controls
     const isMobile =
       /Mobi|Android|iPhone|iPad|iPod|Tablet/i.test(navigator.userAgent) ||
-      navigator.maxTouchPoints > 0;
+      (navigator.maxTouchPoints > 0 && (window.matchMedia('(pointer: coarse)').matches ||
+        /^Mac/i.test(navigator.platform)));
 
     if (isMobile) {
+      applyTouchLayout();
       const ctrlBar = document.getElementById('mobile-controls');
       ctrlBar.hidden = false;
       document.body.setAttribute('data-touch', '');
@@ -2955,7 +3006,7 @@
     // silently; a key is announced at most once per `quiet` window.
     const statusState = { current: null, pending: null, said: new Map() };
     const statusLog = [];
-    function showStatus(key, text, { critical = false, ms = 4500, quiet = 12000, silentUpdate = false } = {}) {
+    function showStatus(key, text, { critical = false, ms = 4500, quiet = 12000, silentUpdate = false, award = null } = {}) {
       const cur = statusState.current;
       if (cur && cur.key === key && cur.text === text) { cur.left = Math.max(cur.left, ms); return; }
       // A counter ticking over: new text in place, no announcement, no entrance.
@@ -2964,11 +3015,25 @@
         statusBox.querySelector('.status-text').textContent = text;
         return;
       }
-      const note = { key, text, critical, left: ms };
-      if (cur && cur.critical && !critical && cur.key !== key) { statusState.pending = note; return; }
+      const note = { key, text, critical, left: ms, award };
+      if (cur && (cur.critical || cur.award) && !critical && cur.key !== key) {
+        statusState.pending = note;
+        return;
+      }
+      if (cur?.award && critical) {
+        const [id, tier] = cur.award;
+        awardQueue.set(id, Math.max(tier, awardQueue.get(id) || 0));
+      }
       statusState.current = note;
-      statusBox.dataset.priority = critical ? 'critical' : 'info';
-      statusBox.querySelector('.status-tag').textContent = critical ? 'Alert' : 'Status';
+      statusBox.dataset.priority = critical ? 'critical' : award ? 'award' : 'info';
+      statusBox.querySelector('.status-award-preview')?.remove();
+      statusBox.querySelector('.status-tag').textContent = critical ? 'Alert' : award ? 'Earned award' : 'Status';
+      if (award) {
+        const [id, tier] = award;
+        const preview = awardSprite(awards.byId[id], tier);
+        preview.classList.add('status-award-preview');
+        statusBox.insertBefore(preview, statusBox.querySelector('.status-text'));
+      }
       statusBox.querySelector('.status-text').textContent = text;
       statusBox.hidden = false;
       statusBox.classList.remove('enter');
@@ -2977,7 +3042,8 @@
       const last = statusState.said.get(key);
       const fresh = !last || last.text !== text || elapsedTime - last.at > quiet;
       if (fresh) {
-        statusState.said.set(key, { text, at: elapsedTime }); announceStatus(text, critical);
+        statusState.said.set(key, { text, at: elapsedTime }); announceStatus(award ? `Earned award. ${text}` : text, critical);
+        if (award && gameState === 'play') uiCue('award');
         // A fresh alert gets one soft warning cue (never for a counter ticking over or a repeat).
         if (critical && gameState === 'play') uiCue('alert');
       }
@@ -2994,7 +3060,7 @@
       statusBox.hidden = true;
       const next = statusState.pending;
       statusState.pending = null;
-      if (next) showStatus(next.key, next.text, { critical: next.critical, ms: next.left });
+      if (next) showStatus(next.key, next.text, { critical: next.critical, ms: next.left, award: next.award });
     }
     function hideStatus(key) {
       if (statusState.current?.key === key) { statusState.current.left = 0; updateStatus(0); }
@@ -3663,7 +3729,8 @@
     function syncStoryHud() {
       // Story cues sit lower while a radio caption or scene caption is up.
       window.combatAudio?.duckStory(Boolean(scene) || (Boolean(story) && !captionBox.hidden));
-      const show = (Boolean(story) || Boolean(ff)) && gameState === 'play';
+      const show = (Boolean(story) || Boolean(ff) || Boolean(statusState.current?.award)) && gameState === 'play';
+      objectivePanel.hidden = !story && !ff;
       setCached('show', show, v => { storyHud.hidden = !v; });
       setCached('motion', effectsReduced(), v => { storyHud.classList.toggle('reduce-motion', v); });
       const prompt = show && story?.near ? story.data.anchors[story.near].prompt : show ? ffPrompt() : '';
@@ -3688,6 +3755,7 @@
       screenBandPx = Math.min(height * 0.4, covered);
       setCached('label', ff ? ({ ctf: 'Capture the Flag', infiltrate: 'Infiltrate and Destroy' }[ff.type] || 'FIREFIGHT') : 'Objective', v => { objectivePanel.querySelector('.objective-label').textContent = v; });
       if (ff) { syncFirefightHud(); return; }
+      if (!story) return;
       const step = story.data.steps[story.step];
       setCached('objective', step?.text || '', v => { objectiveText.textContent = v; if (v) announceStatus(`Objective: ${v}`); });
       const parts = [];
@@ -6257,6 +6325,37 @@
       }
     }
 
+    const BLOOD_PALETTE = {
+      zombie: ['#9f3b3a', '#603033'],
+      'jungle-dark-elf': ['#ab536e', '#682d49'],
+      'jungle-dinosaur': ['#b14038', '#762b2e']
+    };
+
+    function spawnBlood(enemy, direction, lethal) {
+      const palette = BLOOD_PALETTE[enemy.type];
+      if (!palette || !SETTINGS.particles || !SETTINGS.blood) return false;
+      if (!lethal && elapsedTime - (enemy.bloodAt ?? -Infinity) < 72) return false;
+      if (particles.length > 180) return false;
+      enemy.bloodAt = elapsedTime;
+      const reduced = effectsReduced();
+      const count = reduced ? 3 : lethal ? 12 : 6;
+      // Visual variation uses the hit position and clock without advancing
+      // the random stream used for gameplay, enemy behavior or drops.
+      const phase = Math.floor(elapsedTime / 17) + Math.round(enemy.x);
+      for (let i = 0; i < count; i++) {
+        const spread = Math.sin(phase + i * 2.4);
+        const amount = 1 + (Math.cos(phase * 0.43 + i * 3.3) + 1) * (lethal ? 1.65 : 0.95);
+        const life = (reduced ? 155 : 245) + i * 11;
+        particles.push({
+          kind: 'blood', x: enemy.x + enemy.width / 2, y: enemy.y + enemy.height * 0.42,
+          vx: (direction || 1) * amount * (reduced ? 0.5 : 1), vy: spread * amount - 0.9,
+          gravity: 0.15, drag: 0.96, life, maxLife: life,
+          color: palette[i % palette.length], size: 1.2 + (i % 4) * (lethal ? 0.7 : 0.4)
+        });
+      }
+      return true;
+    }
+
     function spawnHitSparks(x, y, weapon) {
       if (!SETTINGS.particles) return;
       const tint = { laser: '#9dfdff', shotgun: '#ffd8a0', police: '#6fc8ff', elf: '#c58bff', thug: '#ffb36b', armor: '#c9d6e6' }[weapon] || '#fff59a';
@@ -6423,7 +6522,9 @@
         screenShakeTimer = Math.max(screenShakeTimer, 55);
         screenShakeStrength = Math.max(screenShakeStrength, 2.2);
       }
-      if (enemy.health > 0) return false;
+      const lethal = enemy.health <= 0;
+      const blood = spawnBlood(enemy, direction, lethal);
+      if (!lethal) return false;
       enemy.defeated = true;
       if (shot) {
         const weaponAward = { pistol: '02', rifle: '03', shotgun: '04', laser: '05', grenade: '06' }[weapon];
@@ -6435,7 +6536,7 @@
         recordAwards(delta);
       }
       creditDefeat(enemy);
-      spawnParticles(enemy);
+      if (!blood) spawnParticles(enemy);
       // The drop callout names what actually spawned.
       const drop = spawnPickups(enemy);
       addFloatingText(enemy.x + enemy.width / 2, enemy.y - 8, dropLabel(drop), '#ffd66b');
@@ -6840,7 +6941,7 @@
           muzzleX: muzzle.x, muzzleY: muzzle.y
         });
       }
-      const kind = key === 'shotgun' || key === 'laser' ? key : 'default';
+      const kind = key;
       addShotFlash(muzzle.x, muzzle.y, dirX, dirY, kind);
       spawnMuzzleParticles(muzzle.x, muzzle.y, dirX, dirY, kind);
       addShotKick(key, dirX, dirY);
@@ -7496,6 +7597,7 @@
           // One blue pulse from the carbine muzzle; it flies and can be blocked like any shot.
           enemyBullets.push({ x: muzzle.x - 5, y: muzzle.y - 2, vx: aim.ux * def.shotSpeed, vy: aim.uy * def.shotSpeed,
             width: 10, height: 4, damage: specialDamage(def), kind: 'police', source: e.type, origin: { x: e.x + e.width / 2, y: muzzle.y } });
+          addShotFlash(muzzle.x, muzzle.y, aim.ux, aim.uy, 'police');
           spawnHitSparks(muzzle.x, muzzle.y, 'police');
         } else {
           // One brief violet lance: it ends at the first solid or at the player.
@@ -7509,6 +7611,7 @@
           }
           if (hit) damagePlayer(specialDamage(def), attackSource(e.type, 'special', muzzle.x));
           const end = { x: muzzle.x + aim.ux * reach, y: muzzle.y + aim.uy * reach };
+          addShotFlash(muzzle.x, muzzle.y, aim.ux, aim.uy, 'elf');
           beams.push({ x0: muzzle.x, y0: muzzle.y, x1: end.x, y1: end.y, life: frame.ms, maxLife: frame.ms, hit });
           spawnHitSparks(end.x, end.y, 'elf');
         }
@@ -7824,6 +7927,7 @@
               damage: Math.max(1, Math.round(total / (ranged.volley || 1))), kind: e.type, source: e.type,
               origin: { x: e.x + e.width / 2, y: e.y + e.height / 2 }
             });
+            addShotFlash(e.x + (e.targetDir < 0 ? 0 : e.width), e.y + e.height / 2, e.targetDir, 0, e.type);
             playEnemyCue(e, 'Attack');
             e.attackTimer = 140;
           };
@@ -8191,17 +8295,20 @@
       const attacking = enemy.windupTimer > 0 || enemy.attackTimer > 0;
       const facing = attacking ? enemy.targetDir : enemy.dir;
       let frame;
-      if (enemy.windupTimer > 0) {
-        // Prioritize the telegraph over hit flinches while a strike is queued.
-        frame = get('Attack', enemy.type === 'ghost' ? 0 : 55);
-      } else if (enemy.hitTimer > 0) frame = get('Hit', 170 - enemy.hitTimer);
-      else if (enemy.attackTimer > 0) {
-        const strike = enemy.type === 'ghost' ? 45 : 120;
-        frame = get('Attack', strike + (ranged ? 140 : (CLOSE_ATTACK[enemy.type]?.strike || 200)) - enemy.attackTimer);
-      } else if (enemy.recoverTimer > 0) {
-        // A whiff holds the lunge's recovery pose (the clip's last frame).
-        frame = get('Attack', 1e6);
+      const attack = atlases.enemies?.clips?.[enemy.type + 'Attack'];
+      const close = CLOSE_ATTACK[enemy.type];
+      if (attack?.length) {
+        const trigger = attack[0][6] + (enemy.type === 'ghost' ? 0 : attack[1][6]);
+        const total = attack.reduce((sum, f) => sum + f[6], 0);
+        if (enemy.windupTimer > 0) {
+          const charge = clamp(1 - enemy.windupTimer / (ranged || close).windup, 0, 1);
+          frame = get('Attack', charge * (trigger - 1));
+        } else if (enemy.attackTimer > 0) {
+          const progress = clamp(1 - enemy.attackTimer / (ranged ? 140 : close.strike), 0, 1);
+          frame = get('Attack', trigger + progress * (total - trigger));
+        } else if (enemy.recoverTimer > 0) frame = attack.at(-1);
       }
+      if (!frame && enemy.hitTimer > 0) frame = get('Hit', 170 - enemy.hitTimer);
       frame ||= get('Move', enemy.animTime / (enemy.animVariance || 1), true);
       return { frame, facing: facing || 1 };
     }
@@ -9209,46 +9316,107 @@
         ctx.beginPath(); ctx.arc(footX + sp.dir * 30, footY - 30, 12 + charge * 8, 0, Math.PI * 2); ctx.fill();
       }
       drawExpansionFrame(e.type, frame, footX, footY, facing);
-      if (e.dodge?.phase === 'recover' && Math.floor(performance.now() / 90) % 2) {
+      if (e.dodge?.phase === 'recover' && (effectsReduced() || Math.floor(elapsedTime / 90) % 2)) {
         ctx.fillStyle = 'rgba(120,110,140,0.35)';
         ctx.fillRect(footX - 16, footY - 50, 32, 50);
       }
       // A pulsing glow marks the dinosaur's vulnerable landing.
       if (sp?.vulnerable) {
-        ctx.globalAlpha = 0.25 + Math.sin(performance.now() / 70) * 0.12;
+        ctx.globalAlpha = effectsReduced() ? 0.18 : 0.25 + Math.sin(elapsedTime / 70) * 0.12;
         ctx.fillStyle = '#ffe27a';
         ctx.fillRect(footX - 36, footY - 46, 72, 46);
         ctx.globalAlpha = 1;
       }
     }
 
-    // Violet lances and bite arcs, drawn in code.
-    function drawSpecialEffects(view) {
+    // Keep high-energy rounds distinct through shape, hue and a pale core.
+    const SHOT_COLORS = {
+      pistol: ['#ffbd69', '#fff2cd'], rifle: ['#ffc258', '#ffffe2'], shotgun: ['#ff9c52', '#ffe3b6'],
+      laser: ['#4bd9f1', '#d7ffff'], robot: ['#ff684c', '#ffd3a4'], alien: ['#ffc14a', '#fff3b8'],
+      police: ['#67abff', '#d1eeff'], elf: ['#b38aff', '#ede2ff']
+    };
+
+    function drawShotTrace(x, y, endX, endY, colors, core, alpha, reduced) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      const line = new Path2D();
+      line.moveTo(x, y);
+      line.lineTo(endX, endY);
+      ctx.strokeStyle = colors[0];
+      ctx.lineWidth = core * (reduced ? 1.35 : 3.6);
+      ctx.globalAlpha = alpha * (reduced ? 0.35 : 0.37);
+      ctx.stroke(line);
+      ctx.strokeStyle = colors[1];
+      ctx.lineWidth = core;
+      ctx.globalAlpha = alpha;
+      ctx.stroke(line);
+      ctx.restore();
+    }
+
+    function drawMuzzleFlash(f, reduced) {
+      const [color, core] = SHOT_COLORS[f.kind] || SHOT_COLORS.pistol;
+      const life = Math.max(0, f.life / f.maxLife);
+      const energy = ['laser', 'elf', 'police', 'robot', 'alien'].includes(f.kind);
+      const wide = f.kind === 'shotgun';
+      const len = (energy ? 19 : wide ? 15 : 12) * (0.68 + life * 0.32);
+      const alpha = life * (reduced ? 0.4 : 0.86);
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(Math.atan2(f.dirY, f.dirX));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(-2, 0);
+      ctx.lineTo(3, -3);
+      ctx.lineTo(len, 0);
+      ctx.lineTo(3, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = core;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len * 0.64, 0); ctx.stroke();
+      if (!reduced && (energy || wide)) {
+        ctx.globalAlpha = alpha * 0.52;
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(4 + (1 - life) * 11, 0, 2.2, (wide ? 9 : 6) - life * 2.2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawSwipe(x, y, dir, radius, tint, progress, reduced) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(dir, 1);
+      ctx.rotate(-0.35 + progress * 0.62);
+      for (const [delta, w, a] of [[0, 2, 0.75], [4, 1, 0.34]]) {
+        ctx.strokeStyle = tint;
+        ctx.globalAlpha = a * (1 - progress) * (reduced ? 0.48 : 1);
+        ctx.lineWidth = w;
+        ctx.beginPath(); ctx.arc(0, 0, radius + delta, -0.92, 0.78); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawSpecialEffects(view, reduced) {
       for (const b of beams) {
+        if (!onScreen(view, Math.min(b.x0, b.x1), Math.min(b.y0, b.y1), Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0), 22)) continue;
         const t = b.life / b.maxLife;
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = `rgba(160,90,255,${0.35 * t})`;
-        ctx.lineWidth = 7;
-        ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x1, b.y1); ctx.stroke();
-        ctx.strokeStyle = `rgba(230,200,255,${0.9 * t})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x1, b.y1); ctx.stroke();
-        ctx.fillStyle = `rgba(214,170,255,${0.8 * t})`;
-        ctx.beginPath(); ctx.arc(b.x1, b.y1, 3 + (1 - t) * 4, 0, Math.PI * 2); ctx.fill();
-        ctx.lineCap = 'butt';
+        drawShotTrace(b.x0, b.y0, b.x1, b.y1, SHOT_COLORS.elf, reduced ? 1.3 : 2.4, t, reduced);
+        ctx.save();
+        ctx.strokeStyle = SHOT_COLORS.elf[0];
+        ctx.globalAlpha = t * (reduced ? 0.35 : 0.7);
+        ctx.beginPath(); ctx.arc(b.x1, b.y1, 3 + (1 - t) * 8, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
       }
       for (const s of slashes) {
         const e = s.e;
-        if (!enemies.includes(e) || !e.special) continue;
+        if (!enemies.includes(e) || !e.special || !onScreen(view, e.x, e.y, e.width, e.height, 70)) continue;
         const art = expansionArt[e.type];
         const frame = art.clips.special[art.trigger];
         const jaw = framePoint(e, frame, frame.contact, e.special.dir);
-        const t = s.life / s.maxLife;
-        ctx.strokeStyle = `rgba(255,236,200,${0.8 * t})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(jaw.x - e.special.dir * 6, jaw.y, 12, e.special.dir > 0 ? -1.1 : Math.PI - 0.9, e.special.dir > 0 ? 0.9 : Math.PI + 1.1);
-        ctx.stroke();
+        drawSwipe(jaw.x - e.special.dir * 6, jaw.y, e.special.dir, 15, '#ffe4b8', 1 - s.life / s.maxLife, reduced);
       }
     }
 
@@ -9416,7 +9584,7 @@
         if (e.type === 'robot') {
           const f = e.targetDir || e.dir || 1;
           if (e.ventTimer > 0) {
-            ctx.globalAlpha = 0.35 + Math.sin(performance.now() / 60) * 0.15;
+            ctx.globalAlpha = reduced ? 0.35 : 0.35 + Math.sin(elapsedTime / 60) * 0.15;
             ctx.fillStyle = '#ff8a3d';
             ctx.fillRect(px + (f > 0 ? -6 : e.width - 2), e.y + 2, 8, e.height - 4);
             ctx.globalAlpha = 1;
@@ -9425,7 +9593,14 @@
             ctx.fillRect(px + (f > 0 ? e.width + 1 : -4), e.y + 3, 3, e.height - 6);
           }
         }
-        if (!drawSprite('enemies', frame, px + e.width / 2, originY, facing)) {
+        const close = CLOSE_ATTACK[e.type];
+        if (close && !e.windupTimer && e.attackTimer > close.strike * 0.53) {
+          const progress = clamp((1 - e.attackTimer / close.strike) / 0.47, 0, 1);
+          drawSwipe(px + e.width / 2 + facing * 10, e.y + e.height * 0.44, facing, 19,
+            e.type === 'ghost' ? '#a4c8ff' : '#e8b790', progress, reduced);
+        }
+        const kick = !reduced && RANGED[e.type] && !e.windupTimer && e.attackTimer > 0 ? 3 * (e.attackTimer / 140) ** 2 : 0;
+        if (!drawSprite('enemies', frame, px + e.width / 2, originY, facing, ACTOR_SCALE, kick)) {
           const frames = LEGACY[e.type];
           const tile = frames?.[Math.floor(e.animTime / 140) % frames.length];
           if (!drawLegacy(tile, px, e.y, e.width, e.height, facing)) {
@@ -9449,6 +9624,19 @@
           const size = p.size || 2.2;
           if (!onScreen(view, p.x, p.y, 0, 0, size * 2)) return;
           const alpha = Math.max(0, p.life / p.maxLife);
+          if (p.kind === 'blood') {
+            if (!SETTINGS.blood) return;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(Math.atan2(p.vy, p.vx));
+            ctx.globalAlpha = alpha * 0.86;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, size * (1 + Math.abs(p.vx) * 0.21), size * 0.57, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            return;
+          }
           ctx.globalAlpha = alpha * (p.glow ? 0.38 + p.glow : 0.5);
           ctx.fillStyle = p.color;
           ctx.beginPath();
@@ -9464,57 +9652,30 @@
         if (!onScreen(view, b.x, b.y, b.width, b.height, 26)) return;
         const x = b.x + b.width / 2;
         const y = b.y + b.height / 2;
-        const speed = Math.hypot(b.vx, b.vy);
-        const trail = Math.min(SHOT_FEEDBACK[b.weapon].trail, Math.hypot(x - b.muzzleX, y - b.muzzleY));
+        const speed = Math.hypot(b.vx, b.vy) || 1;
         const laser = b.weapon === 'laser';
-        ctx.strokeStyle = laser ? 'rgba(78,239,255,0.58)' : 'rgba(255,185,74,0.68)';
-        ctx.lineWidth = laser ? 3 : 1.5;
-        ctx.beginPath();
-        ctx.moveTo(x - b.vx / speed * trail, y - b.vy / speed * trail);
-        ctx.lineTo(x, y);
-        ctx.stroke();
+        const trail = Math.min(SHOT_FEEDBACK[b.weapon].trail * (laser && !reduced ? 1.35 : 1), Math.hypot(x - b.muzzleX, y - b.muzzleY));
+        drawShotTrace(x - b.vx / speed * trail, y - b.vy / speed * trail, x, y,
+          SHOT_COLORS[b.weapon], laser ? 1.8 : 1, 0.9, reduced);
         ctx.fillStyle = 'rgba(8,14,26,0.8)';
         ctx.fillRect(x - b.width / 2 - 0.7, y - b.height / 2 - 0.7, b.width + 1.4, b.height + 1.4);
         ctx.fillStyle = laser ? '#d1ffff' : '#fff6ce';
         ctx.fillRect(x - b.width / 2, y - b.height / 2, b.width, b.height);
       });
       drawGrenades(view);
-      // Draw muzzle/shot flashes
-      shotFlashes.forEach(f => {
-        if (!onScreen(view, f.x, f.y, 0, 0, 24)) return;
-        const t = f.life / f.maxLife;
-        const len = f.kind === 'laser' ? 20 : (f.kind === 'shotgun' ? 15 : 10);
-        ctx.globalAlpha = Math.max(0, t * (reduced ? 0.35 : 0.9));
-        ctx.strokeStyle = f.kind === 'laser' ? '#99ffff' : '#ffdd88';
-        ctx.lineWidth = f.kind === 'shotgun' ? 4 : 2;
-        ctx.beginPath();
-        ctx.moveTo(f.x, f.y);
-        ctx.lineTo(f.x + f.dirX * len, f.y + f.dirY * len);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      });
-      // Draw enemy bullets
-      drawSpecialEffects(view);
-      enemyBullets.forEach(b => {
-        if (!onScreen(view, b.x, b.y, b.width, b.height, 4)) return;
-        if (b.kind === 'police') {
-          // Blue breach pulse with a short glowing tail along its flight.
-          const cx = b.x + b.width / 2, cy = b.y + b.height / 2, sp = Math.hypot(b.vx, b.vy) || 1;
-          ctx.strokeStyle = 'rgba(80,170,255,0.45)';
-          ctx.lineWidth = 5;
-          ctx.beginPath(); ctx.moveTo(cx - b.vx / sp * 14, cy - b.vy / sp * 14); ctx.lineTo(cx, cy); ctx.stroke();
-          ctx.strokeStyle = '#bfe6ff';
-          ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.moveTo(cx - b.vx / sp * 7, cy - b.vy / sp * 7); ctx.lineTo(cx + b.vx / sp * 3, cy + b.vy / sp * 3); ctx.stroke();
-          return;
-        }
-        ctx.fillStyle = 'rgba(255,92,92,0.35)';
-        ctx.fillRect(b.x - 1, b.y - 1, b.width + 2, b.height + 2);
-        ctx.fillStyle = b.kind === 'alien' ? '#ffc75b' : '#ff6668';
-        ctx.fillRect(b.x, b.y, b.width, b.height);
-        ctx.fillStyle = '#fff0ce';
-        ctx.fillRect(b.x + (b.vx > 0 ? b.width - 3 : 0), b.y + 1, 3, 2);
-      });
+      for (const flash of shotFlashes) {
+        if (onScreen(view, flash.x, flash.y, 0, 0, 28)) drawMuzzleFlash(flash, reduced);
+      }
+      drawSpecialEffects(view, reduced);
+      for (const bolt of enemyBullets) {
+        if (!onScreen(view, bolt.x, bolt.y, bolt.width, bolt.height, 24)) continue;
+        const x = bolt.x + bolt.width / 2, y = bolt.y + bolt.height / 2;
+        const speed = Math.hypot(bolt.vx, bolt.vy) || 1;
+        const length = bolt.kind === 'police' ? 16 : 12;
+        const colors = SHOT_COLORS[bolt.kind] || SHOT_COLORS.robot;
+        drawShotTrace(x - bolt.vx * length / speed, y - bolt.vy * length / speed,
+          x + bolt.vx * 3 / speed, y + bolt.vy * 3 / speed, colors, 2.3, 0.9, reduced);
+      }
       // Draw player (a staged scene's actor stands in for it).
       const ppx = player.x;
       const { frame, kick } = playerSprite();
@@ -10864,6 +11025,16 @@
       return wrap;
     }
 
+    let recordReturn = 'start';
+    function openServiceRecord(from) {
+      recordReturn = from;
+      gameState = 'record';
+    }
+    function closeServiceRecord() {
+      gameState = recordReturn;
+      uiCue('back');
+      syncMenu();
+    }
     function buildServiceRecord(panel) {
       const record = activeProfile.awards;
       const totals = awards.metrics(record, campaign, firefightBests);
@@ -10936,7 +11107,7 @@
       for (const name of categories) showButton(filters, name, () => {
         category = name; page = 0; uiCue('tick'); render();
       });
-      showButton(footer, 'Back', () => { gameState = 'start'; syncMenu(); });
+      showButton(footer, 'Back', closeServiceRecord);
       const previous = showButton(footer, '‹ Previous', () => { if (page > 0) { page--; uiCue('tick'); render(); } });
       footer.append(count);
       const next = showButton(footer, 'Next ›', () => { if (next.getAttribute('aria-disabled') !== 'true') { page++; uiCue('tick'); render(); } });
@@ -10949,8 +11120,16 @@
     let awardToast = null;
     let lastAwardToast = -Infinity;
     function syncAwardToast(now) {
-      const safe = document.body.dataset.boot === 'ready' && (gameState === 'gameover' ||
-        (gameState === 'play' && playMode === 'firefight' && ff?.phase === 'intermission'));
+      const play = document.body.dataset.boot === 'ready' && gameState === 'play' && !talkOpen();
+      if (play && !statusState.current && awardQueue.size && now - lastAwardToast >= 3600) {
+        const [id, tier] = awardQueue.entries().next().value;
+        awardQueue.delete(id);
+        lastAwardToast = now;
+        const title = awards.byId[id].title;
+        const grade = awards.tierNames[tier - 1];
+        showStatus(`award-${id}-${tier}`, `${title} · ${grade}`, { ms: 3500, award: [id, tier] });
+      }
+      const safe = document.body.dataset.boot === 'ready' && gameState === 'gameover';
       if (awardToast && (!safe || now - lastAwardToast > 3500)) {
         awardToast.remove();
         awardToast = null;
@@ -10966,9 +11145,9 @@
       dismiss.type = 'button';
       dismiss.setAttribute('aria-label', 'Dismiss award notification');
       dismiss.addEventListener('click', () => { awardToast?.remove(); awardToast = null; });
-      awardToast.append(label, dismiss);
+      awardToast.append(awardSprite(awards.byId[id], tier), label, dismiss);
       document.body.append(awardToast);
-      uiCue('confirm');
+      uiCue('award');
     }
 
     function buildMenu(mode) {
@@ -11118,8 +11297,9 @@
       const options = element('div', 'menu-options');
       const labels = {
         start: START_OPTIONS,
-        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings'],
-        settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics'],
+        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings', ...(activeProfile ? ['Service Record'] : [])],
+        settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics',
+          'Touch preset', 'Joystick size', 'Distance from Jump', 'Blood effects'],
         gameover: endOptions.map(([label]) => label)
       }[mode];
       if (mode === 'gameover' && endKind === 'firefight' && ff && ff.type !== 'survival') {
@@ -11176,8 +11356,10 @@
       }
     }
 
-    // Settings in three groups; Up and Down follow this order.
-    const SETTINGS_GROUPS = [['Game', [0, 5]], ['Audio', [1, 4]], ['Display', [2, 3]]];
+    // Touch layout rows appear only on phones and tablets. Keyboard bindings
+    // are independent and remain available on all devices.
+    const SETTINGS_GROUPS = [['Game', [0, 5]], ['Audio', [1, 4]], ['Display', [2, 3, 9]],
+      ...(isMobile ? [['Touch', [6, 7, 8]]] : [])];
     const SETTINGS_ORDER = SETTINGS_GROUPS.flatMap(([, ids]) => ids);
 
     function syncMenu(moveFocus = false) {
@@ -11212,7 +11394,8 @@
         const effectText = SETTINGS.effects === 'system' ? (effectsReduced() ? 'System · Reduced' : 'System · Full') :
           SETTINGS.effects === 'full' ? 'Full' : 'Reduced';
         const hapticText = hapticsSupported ? (SETTINGS.haptics ? 'On' : 'Off') : (SETTINGS.haptics ? 'On · not supported' : 'Off');
-        const values = [SETTINGS.difficulty, AUDIO_LEVEL_NAMES[SETTINGS.musicLevel], SETTINGS.particles ? 'On' : 'Off', effectText, AUDIO_LEVEL_NAMES[SETTINGS.sfxLevel], hapticText];
+        const values = [SETTINGS.difficulty, AUDIO_LEVEL_NAMES[SETTINGS.musicLevel], SETTINGS.particles ? 'On' : 'Off', effectText, AUDIO_LEVEL_NAMES[SETTINGS.sfxLevel], hapticText,
+          TOUCH_PRESETS[touchPresetIndex()]?.name || 'Custom', TOUCH_SIZES[touchLayout.size][0], TOUCH_SPACING[touchLayout.spacing][0], SETTINGS.blood ? 'On' : 'Off'];
         menuRows.forEach(({ value }, i) => { value.textContent = values[i]; });
       } else if (mode === 'map') {
         syncStarMap();
@@ -11272,12 +11455,12 @@
         // Walks and holds play out on their own; every line waits for Next.
         if (scene.stage) { stageAdvance(frameMs); stageCamera(frameMs); }
       }
+      syncAwardToast(now);
       syncStoryHud();
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);
       syncArenaBed();
-      syncAwardToast(now);
       drawGame();
       requestAnimationFrame(loop);
     }

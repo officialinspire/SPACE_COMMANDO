@@ -732,7 +732,23 @@
     lp.connect(g).connect(out);
     return dur;
   };
-  const UI_GAIN = { tick: 0.1, confirm: 0.16, back: 0.14, denied: 0.18, alert: 0.17 };
+  // A soft two-note bugle call, rolled off above the brass harmonics.
+  UI_RECIPES.award = (ctx, out, t) => {
+    const bus = filter(ctx, 'lowpass', 1550, 0.72);
+    bus.connect(out);
+    for (const [at, f, length] of [[0, 392, 0.15], [0.13, 523.25, 0.25]]) {
+      const note = ctx.createGain();
+      const overtones = ctx.createGain();
+      overtones.gain.value = 0.22;
+      const start = t + at;
+      env(note.gain, start, [[0, 0], [0.025, 0.45], [length * 0.55, 0.3], [length, 0]]);
+      osc(ctx, 'triangle', f, start, length).connect(note);
+      osc(ctx, 'sine', f * 2, start, length).connect(overtones).connect(note);
+      note.connect(bus);
+    }
+    return 0.38;
+  };
+  const UI_GAIN = { tick: 0.1, confirm: 0.16, back: 0.14, denied: 0.18, alert: 0.17, award: 0.21 };
   function stopUi() {
     for (const voice of uiVoices.splice(0)) { clearTimeout(voice.timer); try { voice.gain.disconnect(); } catch {} }
   }

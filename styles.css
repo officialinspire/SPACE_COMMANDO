@@ -662,9 +662,17 @@ body[data-touch] .curtain { position: fixed; }
    Two sticks over the playfield's lower corners and a few compact buttons
    beside them. The middle of the screen stays clear. Hidden outside play,
    so menus, the shop and scenes take direct taps. */
-.touch-controls {
-  --stick: clamp(96px, min(26vh, 22vw), 132px);
+body[data-touch] {
+  --stick-base: clamp(96px, min(26vh, 22vw), 132px);
   --gap: max(10px, 1.6vw);
+  --touch-width: calc(100vw - var(--safe-left) - var(--safe-right));
+  --touch-core: 300px; /* Jump + Grenade and matching space on its left */
+  --stick: clamp(74px, calc(var(--stick-base) * var(--stick-scale, 1)),
+    min(calc((var(--touch-width) - var(--touch-core)) / 2 - var(--gap)), 40vh));
+  --stick-side: max(var(--gap), min(calc(var(--gap) + var(--stick-inset, 10px)),
+    calc((var(--touch-width) - var(--touch-core)) / 2 - var(--stick))));
+}
+.touch-controls {
   position: fixed;
   inset: 0;
   z-index: 2;
@@ -679,7 +687,7 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 .touch-controls {
   --center: max(48px, calc(var(--stick) * .42));
   /* Free width between the two sticks. */
-  --between: calc(100vw - var(--safe-left) - var(--safe-right) - 2 * (var(--gap) + var(--stick)));
+  --between: calc(100vw - var(--safe-left) - var(--safe-right) - 2 * (var(--stick-side) + var(--stick)));
   --bar-w: clamp(92px, calc(var(--between) - 20px), 220px);
   --bar-h: 46px;
   --bar-bottom: calc(var(--safe-bottom) + var(--gap));
@@ -693,8 +701,8 @@ body:not([data-state="play"]) .touch-controls { display: none; }
   height: var(--stick);
   pointer-events: none;
 }
-.stick-move { left: calc(var(--safe-left) + var(--gap)); }
-.stick-aim { right: calc(var(--safe-right) + var(--gap)); }
+.stick-move { left: calc(var(--safe-left) + var(--stick-side)); }
+.stick-aim { right: calc(var(--safe-right) + var(--stick-side)); }
 .stick-ring {
   position: absolute;
   inset: 0;
@@ -859,10 +867,23 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 
 /* Short landscape: slightly smaller sticks. */
 @media (orientation: landscape) and (max-height: 420px) {
-  .touch-controls { --stick: clamp(92px, 30vh, 118px); --gap: max(8px, 1.2vw); }
+  body[data-touch] { --stick-base: clamp(92px, 30vh, 118px); --gap: max(8px, 1.2vw); }
   /* The bar sits low, under the deck line, to keep the player in view. */
   .touch-controls { --bar-h: 44px; --bar-bottom: calc(var(--safe-bottom) + 2px); }
   /* The bar leaves room for the Grenade button on each side. */
+  .touch-controls { --bar-w: clamp(92px, calc(var(--between) - 2 * (var(--grenade-w) + 14px)), 220px); }
+}
+/* Keep the horizontal gap useful on short handsets by stacking Grenade
+   above Jump whenever the side-by-side arrangement constrains the sticks. */
+@media (orientation: landscape) and (max-width: 660px) {
+  body[data-touch] { --touch-core: 144px; }
+  .touch-controls { --bar-w: clamp(92px, calc(var(--between) - 14px), 220px); }
+  .touch-slot-grenade {
+    left: calc(var(--safe-left) + var(--touch-width) / 2 - var(--grenade-w) / 2);
+    bottom: calc(var(--bar-bottom) + var(--bar-h) + 11px);
+  }
+}
+@media (orientation: landscape) and (min-width: 661px) and (min-height: 421px) {
   .touch-controls { --bar-w: clamp(92px, calc(var(--between) - 2 * (var(--grenade-w) + 14px)), 220px); }
 }
 /* Very short landscape (iPhone SE): the bar draws 36 px tall so it stays
@@ -875,15 +896,15 @@ body:not([data-state="play"]) .touch-controls { display: none; }
 }
 /* Portrait: the sticks sit in the space below the playfield. */
 @media (orientation: portrait) {
-  .touch-controls { --stick: clamp(104px, 30vw, 140px); --gap: max(14px, 4vw); }
+  body[data-touch] { --stick-base: clamp(104px, 30vw, 140px); --gap: max(14px, 4vw); --touch-core: 108px; }
   /* Grenade above the bar, between the sticks. */
   .touch-slot-grenade { left: calc(var(--safe-left) + (100vw - var(--safe-left) - var(--safe-right)) / 2 - var(--grenade-w) / 2); bottom: calc(var(--bar-bottom) + var(--bar-h) + 8px); }
-  body[data-touch] .game-shell { padding-bottom: calc(var(--safe-bottom) + 30vw + 72px); }
+  body[data-touch] .game-shell { padding-bottom: calc(var(--safe-bottom) + max(30vw, var(--stick)) + 72px); }
 }
 /* Narrow portrait (320–360 px): slightly smaller sticks so the bar fits
    between them, and the Grenade slot above it stays under Use. */
 @media (orientation: portrait) and (max-width: 360px) {
-  .touch-controls { --stick: 96px; --gap: 10px; }
+  body[data-touch] { --stick-base: 96px; --gap: 10px; }
 }
 /* On touch screens menus and scenes cover the whole screen; the controls
    are hidden outside play, so nothing is reserved for them there. */
@@ -1246,6 +1267,10 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   letter-spacing: .1em;
   text-transform: uppercase;
 }
+@media (max-width: 360px) {
+  .menu-tabs[aria-label="Settings"] { gap: 4px; }
+  .menu-tabs[aria-label="Settings"] .menu-tab { min-width: 0; padding-inline: 4px; letter-spacing: .04em; }
+}
 .menu-tab[aria-selected="true"] { color: #0b0e12; background: var(--cyan); border-color: var(--cyan); }
 .menu-tab:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 .menu-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
@@ -1424,3 +1449,13 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .title-art .menu-options .menu-row { margin: 0; min-height: 44px; }
   .title-art .menu-hint { display: none; }
 }
+
+.story-status[data-priority="award"] { align-items: center; border-color: #9f7844; border-left-color: #dfb66e; background: #201d17f2; }
+.story-status[data-priority="award"] .status-tag { color: #f2cc8f; }
+.status-award-preview { flex: 0 0 auto; width: 35px; height: 23px; }
+.status-award-preview .record-devices .record-sprite { width: 7px; height: 7px; }
+.status-award-preview .record-devices .record-symbol { font-size: 7px; line-height: 7px; }
+.status-award-preview:not(.record-medal) > .record-sprite-image { max-height: 17px; align-self: start; }
+.status-award-preview:not(.record-medal) > .record-devices { bottom: -1px; }
+.status-award-preview.record-medal > .record-devices { top: 0; }
+.record-toast > .record-sprite { flex: 0 0 43px; height: 32px; }
