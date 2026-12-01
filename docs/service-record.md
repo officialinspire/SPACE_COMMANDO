@@ -1,12 +1,12 @@
 # SPACE COMMANDO Service Record
 
-The player selects one of three local profiles before play. Their Service Record shows the shipped Commando portrait with an inspectable rack of ribbons and medals. The first release includes 50 awards, with three cumulative tiers each.
+The player selects one of three local profiles before play. Their Service Record shows the shipped Commando portrait with an inspectable rack of ribbons and medals. The Service Record includes 100 awards, with three cumulative tiers each.
 
 ## Implementation sequence
 
 1. **Profiles and migration.** Give each local slot a stable profile ID and editable name. Scope campaign progress, checkpoints, saved loadouts, FIREFIGHT records, and award data to the active profile. Keep device settings shared. Confirm deletion by profile name. Flush writes and invalidate in-flight run callbacks before switching slots. Import valid `space-commando.campaign` and `space-commando.firefight` records into slot 1 once. Preserve the original keys as recovery copies and prevent reimport after slot deletion. Retain session play with a storage notice if persistence fails.
 2. **Achievement tracking.** Use permanent IDs and a declarative catalog. Store exact counters and earned tiers separately from award definitions. Attribute combat awards at confirmed hostile deaths, including the firing stance recorded on a projectile and a unique grenade ID for multikills. Count wins only at final resolution. Protect each kill, round, and campaign completion against repeat events. Track campaign run ID and difficulty history across retries and checkpoint resumes. Backfill only counts or lower bounds provable from migrated saves, with unknown earn dates left unknown.
-3. **Service Record UI and release QA.** Use All, Combat, Campaign, FIREFIGHT, Objectives, and Fieldcraft tabs. Show unlocked count out of 50. Keep all awards inspectable with criteria, three thresholds, earned devices, and next-tier progress. Page the gallery and keep the detail view within the viewport. Queue concise award notifications at safe breaks and respect mute and reduced-motion preferences. Validate the art mapping and add compact exports to the existing preload/offline inventory when wiring the UI. Test migration, slot isolation, all three tiers, missing art, mobile orientations, keyboard/touch, offline use, and campaign and FIREFIGHT regressions. Stamp the release with `tools/release.mjs` when gameplay changes ship.
+3. **Service Record UI and release QA.** Use All, Combat, Campaign, FIREFIGHT, Objectives, and Fieldcraft tabs. Show unlocked count out of 100. Keep all awards inspectable with criteria, three thresholds, earned devices, and next-tier progress. Page the gallery and keep the detail view within the viewport. Queue concise award notifications at safe breaks and respect mute and reduced-motion preferences. Validate the art mapping and add compact exports to the existing preload/offline inventory when wiring the UI. Test migration, slot isolation, all three tiers, missing art, mobile orientations, keyboard/touch, offline use, and campaign and FIREFIGHT regressions. Stamp the release with `tools/release.mjs` when gameplay changes ship.
 
 ## Award and tier rules
 
@@ -16,13 +16,15 @@ The player selects one of three local profiles before play. Their Service Record
 - FIREFIGHT wins count per round, even on a retried seed, with one finalized result per round. Hard-only award 25 requires the whole round to be played on Hard. For a sweep or mode set, use the minimum lifetime wins among its required maps or modes. Frontier covers Arctic Base, Neo Hong Kong, Elf Space Ship, and Human Space Ship. Classic covers the four campaign FIREFIGHT arenas. Award 37 uses the elapsed time shown on the results report.
 - A valid pickup must change the relevant inventory or health counter. Track the dedicated Survival intermission health pickup separately. Include its final wave for award 34. Exclude despawns, requeues, friendly targets, test-only actions, and losses from win counters.
 
+Awards 51–100 track qualifying actions from this release onward. Existing profiles keep their prior award progress. A revisit win counts only in a rebuilt campaign arena. The new tours advance when all four required destinations have reached the next set.
+
 ## Source art
 
 [PNG source sheets and exact sprite crops](../assets/ui/achievements/source/README.md)
 
 Use the shipped portrait or player sprite for the character display. The award sheets are standalone assets. The game can render built-in silhouettes and tier labels until the artwork is wired.
 
-## 50-award catalog
+## 100-award catalog
 
 ### Combat
 
@@ -98,3 +100,53 @@ Use the shipped portrait or player sprite for the character display. The award s
 | 48 | Overwatch | Ribbon | Defeat a hostile with a player projectile fired while crouched | 5 / 25 / 75 |
 | 49 | Blast Efficiency | Ribbon | Defeat at least two hostiles with one grenade, counting that grenade once | 1 / 5 / 15 |
 | 50 | Full Spectrum | Medal | Win a FIREFIGHT round with confirmed kills from at least three distinct weapon IDs in that round | 1 / 5 / 12 |
+| 51 | Breach Specialist | Ribbon | Defeat hostiles with the Warden Breacher | 5 / 30 / 100 |
+| 52 | Coil Service | Ribbon | Defeat hostiles with the Lancer Coilgun | 5 / 30 / 100 |
+| 53 | Thorn Service | Ribbon | Defeat hostiles with the Thorn Needler | 5 / 30 / 100 |
+| 54 | Eclipse Service | Ribbon | Defeat hostiles with the Eclipse Lance | 5 / 30 / 100 |
+| 55 | Through the Line | Ribbon | Defeat two hostiles with the same Eclipse Lance projectile | 1 / 5 / 15 |
+| 56 | Plate Breaker | Medal | Defeat a robot sentry with a frontal Lancer shot while it is braced | 1 / 5 / 15 |
+| 57 | Apex Detail | Ribbon | Defeat Jungle dinosaurs | 5 / 30 / 100 |
+| 58 | Through the Reeds | Ribbon | Defeat a dinosaur in tall grass before it emerges | 1 / 5 / 15 |
+| 59 | Ambush Reversal | Medal | Defeat a dinosaur within 2.5 seconds of its tall-grass reveal | 1 / 5 / 15 |
+| 60 | Second Lift | Ribbon | Defeat a hostile with a shot fired during the first 400 ms of a double jump | 2 / 12 / 35 |
+| 61 | Ballistic Detail | Ribbon | Absorb hits with the Ballistic Shield | 5 / 25 / 75 |
+| 62 | Hardlight Detail | Ribbon | Absorb energy hits with the Energy Shield | 3 / 15 / 50 |
+| 63 | Shield Sidearm | Ribbon | Defeat hostiles with pistol rounds fired while a shield is raised | 3 / 20 / 60 |
+| 64 | Damage Denied | Ribbon | Stop damage across both shield types | 50 / 250 / 750 |
+| 65 | Last Barrier | Medal | Survive a hit that would have been lethal without your shield | 1 / 5 / 15 |
+| 66 | Fixed Defense | Ribbon | Defeat hostiles with a deployed Sentry Gun | 5 / 30 / 100 |
+| 67 | Wingman Service | Ribbon | Defeat hostiles with a deployed Sentry Drone | 5 / 30 / 100 |
+| 68 | Combined Deployment | Medal | Win a FIREFIGHT round after deploying both a Sentry Gun and a Sentry Drone in that round | 1 / 5 / 15 |
+| 69 | Last Belt | Ribbon | Fire the final round from a deployed Sentry Gun | 1 / 5 / 15 |
+| 70 | Air Launch | Ribbon | Successfully deploy a Sentry Drone while airborne | 1 / 5 / 15 |
+| 71 | Airborne Grenadier | Ribbon | Defeat hostiles with grenades thrown while airborne | 2 / 10 / 30 |
+| 72 | Extinction Charge | Medal | Defeat a dinosaur with a grenade blast | 1 / 5 / 15 |
+| 73 | Triple Blast | Ribbon | Defeat at least three hostiles with one grenade, counting each grenade once | 1 / 4 / 12 |
+| 74 | Broken Guard | Ribbon | Survive a hit that breaks a raised shield | 1 / 5 / 15 |
+| 75 | Protected Position | Medal | Win one FIREFIGHT round with both a shield block and a sentry kill during the round | 1 / 5 / 15 |
+| 76 | Quarantine Revisit | Ribbon | Win in the rebuilt Space Station FIREFIGHT arena | 1 / 5 / 15 |
+| 77 | Ravine Revisit | Ribbon | Win in the rebuilt Jungle Planet FIREFIGHT arena | 1 / 5 / 15 |
+| 78 | Freight Revisit | Ribbon | Win in the rebuilt CyberCity FIREFIGHT arena | 1 / 5 / 15 |
+| 79 | Archive Revisit | Ribbon | Win in the rebuilt Ancient Planet Ruins FIREFIGHT arena | 1 / 5 / 15 |
+| 80 | Revisit Tour | Medal | Complete sets of wins with one win at each of the four rebuilt FIREFIGHT arenas | 1 / 3 / 8 |
+| 81 | Station Operations | Ribbon | Win Capture the Flag or Infiltrate and Destroy at the rebuilt Space Station arena | 1 / 4 / 12 |
+| 82 | Jungle Operations | Ribbon | Win Capture the Flag or Infiltrate and Destroy at the rebuilt Jungle Planet arena | 1 / 4 / 12 |
+| 83 | City Operations | Ribbon | Win Capture the Flag or Infiltrate and Destroy at the rebuilt CyberCity arena | 1 / 4 / 12 |
+| 84 | Ruins Operations | Ribbon | Win Capture the Flag or Infiltrate and Destroy at the rebuilt Ancient Planet Ruins arena | 1 / 4 / 12 |
+| 85 | Operations Tour | Medal | Complete sets of objective-mode wins across all four rebuilt FIREFIGHT arenas | 1 / 3 / 8 |
+| 86 | Automated Hold | Ribbon | Win Survival at a rebuilt campaign arena with at least one sentry kill in the round | 1 / 4 / 12 |
+| 87 | Shielded Colors | Ribbon | Personally score a flag capture with your shield raised | 1 / 5 / 15 |
+| 88 | Shielded Disable | Ribbon | Finish disabling a terminal with your shield raised | 1 / 5 / 15 |
+| 89 | Elite Requisition | Medal | Win a round played entirely on Hard with a confirmed rare-weapon kill in that round | 1 / 5 / 12 |
+| 90 | Fast Way Out | Medal | Win Infiltrate and Destroy at a rebuilt campaign arena in 150 seconds or less | 1 / 4 / 12 |
+| 91 | Station Field Trial | Ribbon | Clear Space Station with a rare weapon equipped at the exit | 1 / 3 / 6 |
+| 92 | Jungle Field Trial | Ribbon | Clear Jungle Planet with a rare weapon equipped at the exit | 1 / 3 / 6 |
+| 93 | City Field Trial | Ribbon | Clear CyberCity with a rare weapon equipped at the exit | 1 / 3 / 6 |
+| 94 | Ruins Field Trial | Ribbon | Clear Ancient Planet Ruins with a rare weapon equipped at the exit | 1 / 3 / 6 |
+| 95 | Field Trials Tour | Medal | Complete sets of Story clears across all four missions with a rare weapon equipped at each exit | 1 / 2 / 4 |
+| 96 | Shield Requisition | Ribbon | Purchase a Ballistic Shield or Energy Shield | 2 / 10 / 30 |
+| 97 | Rare Ordnance | Ribbon | Buy ammunition for a rare weapon | 3 / 15 / 50 |
+| 98 | Support Requisition | Ribbon | Purchase a Sentry Gun or Sentry Drone | 2 / 10 / 30 |
+| 99 | Rare Arsenal | Medal | Win a FIREFIGHT round while owning all four rare weapons | 1 / 5 / 12 |
+| 100 | Rare Spectrum | Medal | Win a FIREFIGHT round with confirmed kills using at least two different rare weapons in that round | 1 / 5 / 12 |

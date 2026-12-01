@@ -10,10 +10,10 @@ const P = context.SpaceProfiles;
 const dir = '../assets/ui/achievements/';
 const art = JSON.parse(read(dir + 'runtime/manifest.json'));
 const source = JSON.parse(read(dir + 'source/frames.json'));
-const names = [...read('../docs/service-record.md').matchAll(/^\| (\d\d) \| ([^|]+) \| (Ribbon|Medal) \| [^|]+ \| ([\d /]+) \|$/gm)];
-assert.equal(A.catalog.length, 50);
-assert.equal(names.length, 50);
-assert.equal(Object.keys(art.awards).length, 50);
+const names = [...read('../docs/service-record.md').matchAll(/^\| (\d{2,3}) \| ([^|]+) \| (Ribbon|Medal) \| [^|]+ \| ([\d /]+) \|$/gm)];
+assert.equal(A.catalog.length, 100);
+assert.equal(names.length, 100);
+assert.equal(Object.keys(art.awards).length, 100);
 assert.equal(Object.keys(art.devices).length, 6);
 let checked = 0;
 for (const [{ id, title, type, thresholds }, [, idSpec, nameSpec, typeSpec, tiersSpec]] of A.catalog.map((award, i) => [award, names[i]])) {
@@ -39,6 +39,18 @@ for (const kind of ['awards', 'devices']) for (const [id, value] of Object.entri
   const [width, height] = art.sheets[sheet].size;
   assert(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= width && y + h <= height);
 }
+const restored = A.restore(JSON.parse(JSON.stringify({
+  version: 1,
+  stats: { '01': 500, '76': 3, '77': 5, '78': 4, '79': 8, '100': 5 },
+  earned: { '01': ['2026-11-30', null, null], '100': ['2026-12-01', '2026-12-01'] }
+})));
+assert.equal(restored.stats['01'], 500);
+assert.equal(restored.earned['01'].length, 3);
+assert.equal(restored.earned['100'].length, 2);
+assert.equal(A.metrics(restored, { cleared: [] }, {})['80'], 3);
+delete restored.stats['79'];
+assert.equal(A.metrics(restored, { cleared: [] }, {})['80'], 0);
+
 const memory = new Map([['oldCampaign', JSON.stringify({ cleared: ['station'] })]]);
 const backend = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value) };
 const legacy = { campaignKey: 'oldCampaign', firefightKey: 'oldFirefight', campaign: x => x, firefight: x => x };
@@ -56,4 +68,4 @@ assert.equal(reloaded.slots[1].id, other.id);
 assert(memory.has('oldCampaign'));
 const malformed = P.open({ getItem: () => '{bad', setItem: assert.fail }, () => {}, legacy);
 assert.equal(malformed.flush(), false);
-console.log(`Service Record: ${checked} tier boundaries, 56 art mappings, legacy import, deletion, and stale-write protection passed.`);
+console.log(`Service Record: ${checked} tier boundaries, 106 art mappings, legacy import, deletion, and stale-write protection passed.`);

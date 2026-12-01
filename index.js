@@ -1735,7 +1735,12 @@
             }
           }
           persistInventory(shopFrom === 'loadout' && loadoutFrom === 'start');
-          if (player.gold < beforePurchase) recordAwards({ '44': 1 });
+          if (player.gold < beforePurchase) {
+            const delta = { '44': 1 };
+            if (item.type === 'equipment') delta[SHIELD_IDS.includes(item.key) ? '96' : '98'] = 1;
+            if (item.type === 'ammo' && RARE_WEAPONS.includes(item.ammoType)) delta['97'] = 1;
+            recordAwards(delta);
+          }
           // A purchase or equip confirms; a refused one (short of gold, pouch full) is denied.
           uiCue(/^Requires|^Clear|full/.test(shopNotice) ? 'denied' : 'confirm');
         } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
@@ -2461,6 +2466,7 @@
       if (!record) return {};
       const index = awards.stageIds.indexOf(id);
       const delta = { [String(11 + index)]: 1 };
+      if (index >= 0 && RARE_WEAPONS.includes(player.weapon)) delta[String(91 + index)] = 1;
       if (record.missionDifficulty?.stage === id && record.missionDifficulty.low === 2) {
         delta['17'] = 1;
         if (!record.hardClears.includes(id)) record.hardClears.push(id);
@@ -5365,6 +5371,8 @@
       const run = {
         seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.arenaVersion(stageId),
         hardOnly: SETTINGS.difficulty === 'hard', weaponsWithKills: new Set(),
+        revisit: layout.rooms.some(room => room.sourceRoom), deployedGear: new Set(),
+        shieldBlocks: 0, supportKills: 0,
         waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)) : [],
         wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
         spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null, reason: null,
@@ -5632,7 +5640,7 @@
       if (theirs.carrier === 'player' && nearPoint(player, c.playerBase, R.BASE_HALF, 6)) {
         if (ours.state === 'home') {
           c.score.player++;
-          recordAwards({ '31': 1 });
+          recordAwards({ '31': 1, '87': Number(shieldRaised) });
           c.captures.push({ by: 'player', at: Math.round(run.time) });
           flagHome(theirs);
           addFloatingText(player.x + player.width / 2, player.y - 10, 'CAPTURE', '#8adddf');
@@ -5766,7 +5774,7 @@
             inf.progress += dt;
             if (inf.progress >= R.DISABLE_MS) {
               t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
-              recordAwards({ '33': 1 });
+              recordAwards({ '33': 1, '88': Number(shieldRaised) });
               addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
               if (customArenaMap()) arenaSignal();
               else storySfx([['bulkhead-servo', 0]]);
@@ -5896,6 +5904,21 @@
         '45': Number(STANDARD_WEAPONS.every(key => player.ownedWeapons[key])),
         '50': Number(run.weaponsWithKills.size >= 3)
       } : {};
+      if (won) {
+        const rareKills = RARE_WEAPONS.filter(key => run.weaponsWithKills.has(key)).length;
+        delta['68'] = Number(run.deployedGear?.size === SUPPORT_IDS.length);
+        delta['75'] = Number(run.shieldBlocks > 0 && run.supportKills > 0);
+        delta['89'] = Number(run.hardOnly && rareKills > 0);
+        delta['99'] = Number(RARE_WEAPONS.every(key => player.ownedWeapons[key]));
+        delta['100'] = Number(rareKills >= 2);
+        const classic = awards.stageIds.indexOf(run.stage);
+        if (run.revisit && classic >= 0) {
+          delta[String(76 + classic)] = 1;
+          if (run.type !== 'survival') delta[String(81 + classic)] = 1;
+          if (run.type === 'survival' && run.supportKills > 0) delta['86'] = 1;
+          if (run.type === 'infiltrate' && t <= 150000) delta['90'] = 1;
+        }
+      }
       recordAwards(delta, true);
       showEnd('firefight');
     }
@@ -6672,6 +6695,11 @@
     }
     const robotArmored = e => e.type === 'robot' && !(e.ventTimer > 0);
 
+    const WEAPON_AWARDS = {
+      pistol: '02', rifle: '03', shotgun: '04', laser: '05', grenade: '06',
+      warden: '51', lancer: '52', thorn: '53', eclipse: '54'
+    };
+
     function damageEnemy(enemy, amount, weapon, direction, shot = null) {
       const index = enemies.indexOf(enemy);
       if (index < 0 || enemy.defeated) return false;
@@ -6700,12 +6728,31 @@
       if (!lethal) return false;
       enemy.defeated = true;
       if (shot) {
-        const weaponAward = { pistol: '02', rifle: '03', shotgun: '04', laser: '05', grenade: '06' }[weapon];
+        const weaponAward = WEAPON_AWARDS[weapon];
         const familyAward = { robot: '07', ghost: '08', alien: '09', 'jungle-dark-elf': '10' }[enemy.type];
         const delta = { '01': 1, '47': Number(Boolean(shot.airborne)), '48': Number(Boolean(shot.crouched)) };
         if (weaponAward) delta[weaponAward] = 1;
         if (familyAward) delta[familyAward] = 1;
         if (playMode === 'firefight' && WEAPON_KEYS.includes(weapon)) ff?.weaponsWithKills.add(weapon);
+        if (weapon === 'eclipse') {
+          shot.confirmedKills = (shot.confirmedKills || 0) + 1;
+          if (shot.confirmedKills === 2) delta['55'] = 1;
+        }
+        if (weapon === 'lancer' && enemy.type === 'robot' && enemy.queuedShot && !enemy.ventTimer &&
+            direction === -(enemy.targetDir || enemy.dir || 1)) delta['56'] = 1;
+        if (enemy.type === 'jungle-dinosaur') {
+          delta['57'] = 1;
+          if (enemy.inTallGrass && !enemy.grassRevealed) delta['58'] = 1;
+          if (enemy.grassRevealed && elapsedTime - enemy.grassRevealAt <= 2500) delta['59'] = 1;
+          if (weapon === 'grenade') delta['72'] = 1;
+        }
+        if (shot.afterDoubleJump) delta['60'] = 1;
+        if (weapon === 'pistol' && shot.shielded) delta['63'] = 1;
+        if (shot.support === 'turret' || shot.support === 'drone') {
+          delta[shot.support === 'turret' ? '66' : '67'] = 1;
+          if (playMode === 'firefight' && ff && !ff.result) ff.supportKills = (ff.supportKills || 0) + 1;
+        }
+        if (weapon === 'grenade' && shot.thrownAirborne) delta['71'] = 1;
         recordAwards(delta);
       }
       creditDefeat(enemy);
@@ -6776,7 +6823,8 @@
       const facing = player.facing || 1;
       const [vx, vy] = GRENADE.throws[aimUp ? 'high' : (aimLow ? 'low' : 'level')];
       const { box, blocked } = grenadeSpawn(facing);
-      const g = { ...box, vx: vx * facing + player.vx * GRENADE.carry, vy, fuse: GRENADE.fuseMs, resting: false, bounces: 0, id: (grenadeLog.length + 1) };
+      const g = { ...box, vx: vx * facing + player.vx * GRENADE.carry, vy, fuse: GRENADE.fuseMs, resting: false, bounces: 0,
+        id: grenadeLog.length + 1, thrownAirborne: !player.onGround && !player.isClimbing };
       // Flush against a wall: it rebounds off it at once.
       if (blocked) g.vx = -g.vx * GRENADE.wallBounce;
       grenades.push(g);
@@ -6863,7 +6911,8 @@
         const killed = damageEnemy(enemy, damage, 'grenade', direction, g);
         hits.push({ type: enemy.type, damage: +damage.toFixed(2), killed });
       }
-      if (hits.filter(hit => hit.killed).length >= 2) recordAwards({ '49': 1 });
+      const defeated = hits.filter(hit => hit.killed).length;
+      if (defeated >= 2) recordAwards({ '49': 1, '73': Number(defeated >= 3) });
       const reduced = effectsReduced();
       blasts.push({ x: cx, y: cy, at: elapsedTime, life: reduced ? 260 : 420, reduced });
       if (!reduced) {
@@ -7049,6 +7098,10 @@
         player.shield = SHIELD_IDS.find(key => player.equipment[key]) || null;
         equipmentNotice('shield-break', `${item.name} destroyed`);
       }
+      const survived = amount - stopped < player.health;
+      recordAwards({ '61': Number(id === 'ballistic'), '62': Number(id === 'energy' && Boolean(energy)),
+        '64': stopped, '65': Number(survived && amount >= player.health), '74': Number(survived && !remaining) });
+      if (playMode === 'firefight' && ff && !ff.result) ff.shieldBlocks = (ff.shieldBlocks || 0) + 1;
       return amount - stopped;
     }
 
@@ -7081,6 +7134,8 @@
       }
       delete player.equipment[id];
       supportUnits.push(unit);
+      if (playMode === 'firefight' && ff && !ff.result) ff.deployedGear?.add(id);
+      if (id === 'drone' && !player.onGround && !player.isClimbing) recordAwards({ '70': 1 });
       equipmentNotice(id, `${item.name} deployed`);
       return true;
     }
@@ -7145,7 +7200,7 @@
         const muzzleX = x + aim.x * 12, muzzleY = y + aim.y * 12;
         bullets.push({
           x: muzzleX - 1, y: muzzleY - 1, width: 2, height: 2, vx: aim.x * WEAPONS.rifle.bulletSpeed,
-          vy: aim.y * WEAPONS.rifle.bulletSpeed, damage: item.damage, weapon: 'rifle', support: true,
+          vy: aim.y * WEAPONS.rifle.bulletSpeed, damage: item.damage, weapon: 'rifle', support: unit.id,
           origin: { x, y }, muzzleX, muzzleY
         });
         // A localized sound with no player recoil, rumble or camera kick.
@@ -7155,6 +7210,7 @@
           // Let the final shot pose play before showing the shutdown frame.
           unit.shutdown = elapsedTime + 110;
           equipmentNotice('turret-empty', 'Sentry Gun depleted');
+          recordAwards({ '69': 1 });
         }
       }
     }
@@ -7397,6 +7453,8 @@
           vy: (dirY - dirX * angle) * weapon.bulletSpeed,
           width: size, height: size, damage: weapon.damage, weapon: key, origin, range: weapon.range, pierce: weapon.pierce,
           airborne: !player.onGround && !player.isClimbing, crouched: player.isDucking,
+          afterDoubleJump: !player.onGround && !player.isClimbing && elapsedTime - airJumpAt <= 400,
+          shielded: key === 'pistol' && shieldRaised,
           muzzleX: muzzle.x, muzzleY: muzzle.y
         });
       }
@@ -9405,6 +9463,7 @@
       const feet = enemy.y + enemy.height;
       const bed = beds.find(([, , left, base, , opts]) => x > left + 14 && x < left + opts.w - 14 &&
         Math.abs(feet - (base - 12)) < 18);
+      enemy.inTallGrass = Boolean(bed);
       const gap = Math.hypot(x - player.x - player.width / 2, feet - player.y - player.height);
       const disturbed = enemy.special || enemy.hitTimer > 0;
       if (bed && gap > GRASS_REVEAL_RANGE && !disturbed && !effectsReduced()) {

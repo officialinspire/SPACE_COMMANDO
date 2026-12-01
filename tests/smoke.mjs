@@ -1634,6 +1634,58 @@ const GROUPS = {
     await g.close();
   },
 
+  async awardExpansion() {
+    const g = await page({ films: false });
+    const p = g.page;
+    const click = name => p.getByRole('button', { name, exact: true }).click();
+    const progress = await g.ev(`(() => {
+      window.__frozen = true;
+      campaign.cleared = ['station'];
+      startFirefight('station', 18, 'survival');
+      const target = () => ({ type: 'zombie', x: player.x + 90, y: player.y, width: 32, height: 32,
+        health: 1, maxHealth: 3, speed: 0, dir: 1, onGround: true, animTime: 0 });
+      const first = target(), second = target(), third = target();
+      enemies = [first, second, third];
+      const shot = {};
+      damageEnemy(first, 99, 'eclipse', 1, shot);
+      damageEnemy(second, 99, 'eclipse', 1, shot);
+      damageEnemy(second, 99, 'eclipse', 1, shot);
+      damageEnemy(third, 99, 'support', 1, { support: 'turret' });
+      player.weapon = 'pistol';
+      player.shield = 'ballistic';
+      player.equipment.ballistic = 44;
+      shieldRaised = true;
+      player.facing = 1;
+      player.health = 7;
+      const incoming = absorbWithShield(10, { x: player.x + 100, kind: 'shot' });
+      ff.deployedGear.add('turret').add('drone');
+      ff.weaponsWithKills.add('warden');
+      endFirefight(true, 'waves');
+      endFirefight(true, 'waves');
+      startFirefight('station', 18, 'survival');
+      endFirefight(false, 'defeat');
+      const awards = activeProfile.awards;
+      return { stats: awards.stats, earned: awards.earned, incoming, pierced: shot.confirmedKills };
+    })()`);
+    check('expanded awards: a piercing kill pair, sentry kill and potentially lethal shield block get distinct credit',
+      progress.pierced === 2 && progress.stats['54'] === 2 && progress.stats['55'] === 1 &&
+      progress.stats['66'] === 1 && progress.stats['65'] === 1 && progress.incoming < 7, JSON.stringify(progress));
+    check('expanded awards: combined gear, rare weapon variety, and rebuilt arena credit only one victory',
+      ['68', '75', '76', '86', '100'].every(id => progress.stats[id] === 1 && progress.earned[id]?.length === 1), JSON.stringify(progress));
+    await g.ev(`gameState = 'start'; syncMenu(); window.__frozen = false; 1`);
+    await click('Service Record');
+    await click('Combat');
+    const ribbon = p.getByRole('button', { name: 'Through the Line. Bronze', exact: true });
+    for (let i = 0; i < 7 && !(await ribbon.isVisible()); i++) await click('Next ›');
+    await ribbon.click();
+    const frame = p.locator('dialog .record-sprite > .record-sprite-image').first();
+    await frame.waitFor();
+    check('expanded awards: the Service Record renders new artwork and a Bronze device',
+      await frame.evaluate(canvas => canvas.width > 100 && canvas.height > 40) &&
+      await p.locator('dialog [data-metal="bronze"]').count() === 1);
+    await g.close();
+  },
+
   async serviceRecord() {
     const legacyCampaign = { version: 1, cleared: ['station'], entry: { stage: 'jungle', seed: 77 } };
     const legacyBests = { version: 1, stages: { 'arctic-base': { runs: 8, wins: 8, bestWaves: 5, bestTime: 123456 } },
