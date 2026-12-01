@@ -513,6 +513,8 @@
     'seal-release': { synth: 'hiss', gain: 0.13, dur: 0.42 },
     'relay-startup': { clip: 'laserReload', rate: 0.85, gain: 0.42 },
     'station-alarm': { synth: 'alarm', cycles: 6, gain: 0.07 },
+    // FIREFIGHT Arctic Base: the radar/objective cue (a terminal down, a capture, extraction open, a wave held).
+    'radar-ping': { synth: 'radarPing', gain: 0.11 },
     'distant-blast': { clip: 'grenadeExplosion', rate: 0.72, lowpass: 600, gain: 0.55 },
     'station-blast': { clip: 'grenadeExplosion', rate: 0.6, lowpass: 1300, gain: 0.85 },
     'courier-ignition': { synth: 'ignition', gain: 0.32 },

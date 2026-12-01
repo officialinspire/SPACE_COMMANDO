@@ -127,7 +127,9 @@ const STORY = sandbox.SpaceStory;
   const list = JSON.parse(fs.readFileSync(file('runtime-assets.json'), 'utf8'));
   const bad = list.files.filter(f => /^assets\/characters\/|^assets\/environments\/source\/|\.svg$/.test(f.p) || !fs.existsSync(file(f.p)));
   const groups = new Set(list.files.map(f => f.g));
-  check(`pwa: the runtime inventory (${list.files.length} files) lists only shipped runtime files (no source sheets), every one present, in the shell, boot, four stage, films and fallback groups`, !bad.length && ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'films', 'fallback'].every(g => groups.has(g)) && list.files.every(f => f.p === 'runtime-assets.json' || (f.b > 0 && /^[0-9a-f]{12}$/.test(f.h))), JSON.stringify(bad.map(f => f.p)));
+  const arctic = list.files.filter(f => f.g === 'arctic-base');
+  check(`pwa: the Arctic Base FIREFIGHT map's runtime art (${arctic.length} files, ${Math.round(arctic.reduce((n, f) => n + f.b, 0) / 1024)} KB) is its own preload group: four rooms, three parallax layers, wisps, terrain and prop atlases, the preview; no source PNG`, arctic.length === 11 && arctic.every(f => /^assets\/environments\/arctic-base\/(rooms\/)?[\w-]+\.webp$/.test(f.p)) && arctic.reduce((n, f) => n + f.b, 0) < 1.2 * 1048576, arctic.map(f => f.p).join());
+  check(`pwa: the runtime inventory (${list.files.length} files) lists only shipped runtime files (no source sheets), every one present, in the shell, boot, four stage, Arctic Base, films and fallback groups`, !bad.length && ['shell', 'boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'films', 'fallback'].every(g => groups.has(g)) && list.files.every(f => f.p === 'runtime-assets.json' || (f.b > 0 && /^[0-9a-f]{12}$/.test(f.h))), JSON.stringify(bad.map(f => f.p)));
 }
 
 // ------------------------------------------------------- who knows the elves
@@ -591,6 +593,53 @@ const quotaIds = new Set();
     // Rosters for the objective types: only the destination's registry families, deterministic by seed.
     const rosterOk = stages.every(st => FF.roster(st, 9, 'normal', STORY.ENEMIES[st]).every(t => STORY.ENEMIES[st].includes(t))) && JSON.stringify(FF.roster('desert', 9, 'hard', STORY.ENEMIES.desert)) === JSON.stringify(FF.roster('desert', 9, 'hard', STORY.ENEMIES.desert));
     check('firefight objectives: defenders, raiders, guards and hunters come only from the destination\'s registry families, in a seeded order', rosterOk);
+  }
+  // ---- The FIREFIGHT map registry and Arctic Base.
+  {
+    const ids = FF.MAP_IDS;
+    check('firefight maps: the registry lists the four campaign destinations under their stage ids (open on a campaign clear) and Arctic Base as a standalone map', ['station', 'jungle', 'cyber', 'desert'].every(id => FF.MAPS[id]?.campaign === id && ids.includes(id)) && FF.MAPS['arctic-base']?.standalone && ids.at(-1) === 'arctic-base', ids.join());
+    const A = FF.MAPS['arctic-base'];
+    const declared = ['name', 'preview', 'rooms', 'seedVariation', 'art', 'audio', 'kit', 'enemies'].every(k => A[k]);
+    const known = A.enemies.every(t => STORY.ENEMIES[A.host].includes(t)) && FF.WAVES['arctic-base'].every(w => Object.keys(w.mix).every(t => A.enemies.includes(t)));
+    check('Arctic Base: its entry declares a preview, rooms, seed variation, art, audio, kit and an enemy pool of existing ids its host (the Station) fields; its waves draw only from that pool', declared && known && exists(A.preview) && A.kit.owned.every(w => weapons.includes(w)), JSON.stringify({ declared, known }));
+    const roomOrder = ['tundra-approach', 'cargo-intake', 'generator-hall', 'radar-control'];
+    const aseeds = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff, ...Array.from({ length: 21 }, (_, i) => Math.imul(i + 11, 2654435761) >>> 0)];
+    for (const type of ['survival', 'ctf', 'infiltrate']) {
+      const bad = [], sigs = new Set();
+      let first = 0, identity = true;
+      for (const seed of aseeds) {
+        const r = FF.build('arctic-base', seed, LAYOUT, config, type);
+        const reasons = [...FF.checkArena(r.layout, r.mission, LAYOUT), ...FF.checkObjectives(type, r.objectives, r.layout, r.mission, LAYOUT)];
+        if (reasons.length) bad.push(`${seed}: ${reasons[0]}`);
+        if (r.attempt === 0) first++;
+        if (r.mission.rooms.map(x => x.id).join() !== roomOrder.join() || r.mission.world.width !== 4000) identity = false;
+        sigs.add(JSON.stringify([r.mission.rooms.map(x => x.solids.length), r.mission.lanes.map(l => l.x), r.objectives && JSON.stringify(r.objectives).length]));
+      }
+      check(`Arctic Base ${type}: ${aseeds.length} seeds each validate (movement, headroom, two routes, a loop, a safe start, fair lanes, reachable recovery and objectives), ${first} on the first try; the rooms keep their identity and order while cover, lanes and sockets vary (${sigs.size} variants)`, !bad.length && identity && sigs.size >= aseeds.length * 0.6, bad.slice(0, 3).join('; '));
+      const safe = A.safe(type), safeLayout = LAYOUT.buildAuthored(safe, config, { validate: true });
+      const sr = [...FF.checkArena(safeLayout, safe, LAYOUT), ...FF.placeObjectives(type, safe, safeLayout, LAYOUT).reasons];
+      check(`Arctic Base ${type}: the authored fallback layout validates`, !sr.length && safe.safe, sr.join('; '));
+    }
+    // The route design, on the authored layout.
+    const m = A.safe('survival'), L = LAYOUT.buildAuthored(m, config, { validate: true });
+    const lintel = L.solids.find(o => o.type === 'wall' && o.x === 1000);
+    const floorUnder = LAYOUT.surfaceUnder(L.graph.surfaces, 990, 32, 528);
+    const doors = L.solids.filter(o => /door|gate/.test(o.type || '') || o.role === 'door');
+    check('Arctic Base cargo door: a choke point (the floor runs under its lintel with ≥ 80 of headroom, one walkable floor through it); its blast-door leaf stays open, so there is no moving door at all', lintel && 528 - (lintel.y + lintel.height) >= 80 && floorUnder && floorUnder.x0 <= 900 && floorUnder.x1 >= 1100 && !doors.length, JSON.stringify({ lintel, floor: floorUnder && [floorUnder.x0, floorUnder.x1], doors: doors.length }));
+    const joins = L.ladders.filter(l => Math.abs(l.bottom - 528) < 1).length;
+    const ledge = LAYOUT.surfaceUnder(L.graph.surfaces, 790, 32, 388), gallery = LAYOUT.surfaceUnder(L.graph.surfaces, 1300, 32, 388);
+    check('Arctic Base routes: the upper route (tundra ledge, the cargo gallery over the door, the generator catwalk, the radar deck) meets the floor at ≥ 5 ladders; the exterior snowfield has fence cover and no upper deck over most of it', joins >= 5 && ledge && gallery && ledge.id === gallery.id && !L.graph.surfaces.some(su => su.y < 500 && su.x1 > 100 && su.x0 < 700) && m.rooms[0].solids.some(sd => sd[0] === 'barricade'), JSON.stringify({ joins }));
+    const sv = FF.build('arctic-base', 7, LAYOUT, config, 'survival').mission;
+    const ext = sv.lanes.filter(l => l.room === 'tundra-approach'), gal = sv.lanes.filter(l => l.y < 528);
+    check('Arctic Base Survival: starts at the cargo intake\'s resupply station (its recovery point), with exterior lanes on the snowfield and gallery lanes on the upper routes, all ≥ 420 from the start', sv.start.x > 1000 && sv.start.x < 2000 && Math.abs(sv.recovery[0][0] - 1520) < 1 && ext.length >= 2 && gal.length >= 2 && sv.lanes.every(l => Math.abs(l.x - (sv.start.x + 16)) >= 420), JSON.stringify({ start: sv.start, ext: ext.length, gal: gal.length }));
+    const ct = FF.build('arctic-base', 7, LAYOUT, config, 'ctf').objectives;
+    check('Arctic Base CTF: bases at opposite ends (yours on the tundra, theirs by the radar room\'s far end), ≥ 3000 apart, reachable both ways', ct.playerBase.x < 300 && ct.enemyBase.x > 3700 && ct.enemyBase.x - ct.playerBase.x >= 3000, JSON.stringify([ct.playerBase, ct.enemyBase]));
+    const inf = FF.build('arctic-base', 7, LAYOUT, config, 'infiltrate').objectives;
+    const inRoom = (p, x0, x1) => p.x >= x0 && p.x < x1;
+    check('Arctic Base Infiltrate: one guarded terminal in each of the cargo intake, the generator hall and radar control, in that order, then extraction at the airlock', inRoom(inf.targets[0], 1000, 2000) && inRoom(inf.targets[1], 2000, 3000) && inRoom(inf.targets[2], 3000, 4000) && inf.targets.every(t => t.posts.length >= 1) && inf.extract.x > 3800, JSON.stringify(inf.targets.map(t => [t.x, t.y])));
+    // The legacy arenas are unchanged by the registry (the same geometry for the same seed).
+    const leg = FF.build('jungle', 4242, LAYOUT, config), leg2 = FF.build('jungle', 4242, LAYOUT, config, 'survival');
+    check('firefight maps: a campaign destination builds the same arena through the registry as before', JSON.stringify(leg.layout.solids) === JSON.stringify(leg2.layout.solids) && !leg.mission.map);
   }
   // Bounded retry: with every generated arena failing, the build gives up after its attempts and returns the destination's safe arena.
   let calls = 0;

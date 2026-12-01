@@ -210,6 +210,152 @@
      279
     ]
    }
+  },
+  "arctic-base": {
+   "kind": "firefight-map",
+   "rooms": {
+    "tundra-approach": "arctic-base/rooms/tundra-approach.webp",
+    "cargo-intake": "arctic-base/rooms/cargo-intake.webp",
+    "generator-hall": "arctic-base/rooms/generator-hall.webp",
+    "radar-control-and-extraction": "arctic-base/rooms/radar-control-and-extraction.webp"
+   },
+   "parallax": {
+    "far": "arctic-base/far.webp",
+    "mid": "arctic-base/mid.webp",
+    "near": "arctic-base/near.webp"
+   },
+   "preview": "arctic-base/preview.webp",
+   "wisps": {
+    "image": "arctic-base/wisps.webp",
+    "sprites": {
+     "wisp-01": [
+      659,
+      0,
+      205,
+      112
+     ],
+     "wisp-02": [
+      452,
+      0,
+      205,
+      124
+     ],
+     "wisp-03": [
+      222,
+      0,
+      228,
+      125
+     ],
+     "wisp-04": [
+      0,
+      0,
+      220,
+      131
+     ]
+    }
+   },
+   "objects": "arctic-base/terrain.webp",
+   "objectsSize": [
+    1367,
+    191
+   ],
+   "sprites": {
+    "deck-straight": [
+     0,
+     132,
+     158,
+     59
+    ],
+    "deck-left-cap": [
+     160,
+     132,
+     132,
+     59
+    ],
+    "deck-right-cap": [
+     1233,
+     0,
+     132,
+     61
+    ],
+    "grated-floor": [
+     450,
+     132,
+     152,
+     42
+    ],
+    "ceiling-strip": [
+     604,
+     132,
+     161,
+     40
+    ],
+    "exterior-wall": [
+     50,
+     0,
+     162,
+     122
+    ],
+    "ladder": [
+     0,
+     0,
+     48,
+     130
+    ],
+    "service-hatch": [
+     362,
+     0,
+     121,
+     110
+    ],
+    "catwalk": [
+     1069,
+     0,
+     162,
+     62
+    ],
+    "ramp": [
+     754,
+     0,
+     163,
+     84
+    ],
+    "snowbank": [
+     294,
+     132,
+     154,
+     59
+    ],
+    "door-frame": [
+     214,
+     0,
+     146,
+     112
+    ],
+    "door-leaf": [
+     636,
+     0,
+     116,
+     96
+    ],
+    "low-cover": [
+     919,
+     0,
+     148,
+     64
+    ],
+    "tall-barrier": [
+     485,
+     0,
+     149,
+     100
+    ]
+   },
+   "background": "arctic-base/far.webp",
+   "backgroundSize": [
+    1280,
+    427
+   ]
   }
  },
  "sets": {
@@ -360,6 +506,136 @@
      0,
      594,
      284
+    ]
+   }
+  },
+  "arctic-props": {
+   "image": "arctic-base/props.webp",
+   "size": [
+    1327,
+    229
+   ],
+   "sourceScale": 0.5,
+   "sprites": {
+    "radar-dish": [
+     0,
+     0,
+     143,
+     135
+    ],
+    "pipe-elbows": [
+     633,
+     0,
+     110,
+     108
+    ],
+    "floodlight": [
+     145,
+     0,
+     80,
+     124
+    ],
+    "airlock-panel": [
+     959,
+     0,
+     134,
+     98
+    ],
+    "heater": [
+     1095,
+     0,
+     112,
+     94
+    ],
+    "battery-cabinet": [
+     745,
+     0,
+     106,
+     106
+    ],
+    "sample-rack": [
+     1209,
+     0,
+     116,
+     93
+    ],
+    "utility-sled": [
+     683,
+     137,
+     138,
+     62
+    ],
+    "supply-locker": [
+     853,
+     0,
+     104,
+     102
+    ],
+    "ice-cables": [
+     419,
+     137,
+     130,
+     64
+    ],
+    "frost-patch": [
+     905,
+     137,
+     122,
+     42
+    ],
+    "low-wisp": [
+     551,
+     137,
+     130,
+     64
+    ],
+    "radiator-steam": [
+     227,
+     0,
+     94,
+     116
+    ],
+    "resupply-station": [
+     0,
+     137,
+     141,
+     92
+    ],
+    "flag-neutral": [
+     323,
+     0,
+     101,
+     116
+    ],
+    "flag-cyan": [
+     426,
+     0,
+     102,
+     116
+    ],
+    "flag-amber": [
+     530,
+     0,
+     101,
+     116
+    ],
+    "terminal-on": [
+     143,
+     137,
+     136,
+     90
+    ],
+    "terminal-off": [
+     281,
+     137,
+     136,
+     90
+    ],
+    "ice-particles": [
+     823,
+     137,
+     80,
+     61
     ]
    }
   }

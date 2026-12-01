@@ -4,7 +4,7 @@
 // playable scene (the boot set and Space Station) is in before anything
 // else and nothing floods a slow connection.
 //
-// Order: boot, station, jungle, cyber, desert, then the later films. The
+// Order: boot, station, jungle, cyber, desert, the Arctic Base FIREFIGHT map, then the later films. The
 // shell is the page's own (the service worker precaches it); fallbacks are
 // never preloaded. A stage asked for (ensure) jumps the queue. Each file is
 // read through once, which puts it in the service worker's cache (or the
@@ -20,7 +20,7 @@
   const BUILD = document.querySelector('meta[name="commando-build"]')?.content || '';
   const LIMIT = 3;
   const RETRY_MS = [800, 2400];
-  const ORDER = ['boot', 'station', 'jungle', 'cyber', 'desert', 'films'];
+  const ORDER = ['boot', 'station', 'jungle', 'cyber', 'desert', 'arctic-base', 'films'];
   const saveData = Boolean(navigator.connection?.saveData);
   const files = [];
   const byGroup = Object.fromEntries(ORDER.map(g => [g, []]));

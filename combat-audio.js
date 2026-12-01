@@ -152,7 +152,7 @@
   document.addEventListener('visibilitychange', () => {
     if (!context) return;
     // Pending, delayed and looping story cues (and interface cues) never survive a hidden tab.
-    if (document.hidden) { stopStory(); stopUi(); stopFx(); }
+    if (document.hidden) { stopStory(); stopUi(); stopFx(); stopAmbience(0.05); }
     if (document.hidden) context.suspend().catch(() => {});
     else if (unlocked) context.resume().catch(() => {});
   });
@@ -273,6 +273,18 @@
       env(ng.gain, t, [[0, 0], [0.03, 0.08], [dur - 0.05, 0.08], [dur, 0]]);
       o1.connect(g).connect(out);
       n.connect(hp).connect(ng).connect(out);
+      return dur;
+    },
+    // Radar ping: an objective cue for a FIREFIGHT map: two short sine pings
+    // (1.3 kHz, then 1.15 kHz) with a soft tail, well clear of gunfire.
+    radarPing(ctx, out, t) {
+      const dur = 0.42;
+      for (const [at, f] of [[0, 1300], [0.16, 1150]]) {
+        const o = osc(ctx, 'sine', f, t + at, 0.24);
+        const g = ctx.createGain();
+        env(g.gain, t + at, [[0, 0], [0.006, 0.6], [0.24, 0]]);
+        o.connect(g).connect(out);
+      }
       return dur;
     },
     // Seal release: a decaying high hiss.
@@ -637,6 +649,60 @@
     return kind;
   }
 
+  // ---------------------------------------------------------------------
+  // Ambience beds for a FIREFIGHT map, synthesized (no new audio files):
+  //   wind       outdoors: band-passed noise, its level and colour drifting slowly
+  //   machinery  indoors: a low generator hum (two sines) under a soft fan
+  //              whir (band-passed noise pulsing at about 6 Hz)
+  // Quiet by design (well under music and combat), through the effects
+  // master, so the Sound effects level and Off apply. One bed at a time,
+  // crossfaded; set(null) fades it out. The game stops it on pause, retry,
+  // exit and a hidden tab.
+  let ambience = null;
+  const AMBIENCE_GAIN = { wind: 0.05, machinery: 0.04 };
+  function stopAmbience(fade = 0.6) {
+    if (!ambience) return;
+    const a = ambience;
+    ambience = null;
+    try {
+      const now = context.currentTime;
+      a.gain.gain.cancelScheduledValues(now);
+      a.gain.gain.setValueAtTime(a.gain.gain.value, now);
+      a.gain.gain.linearRampToValueAtTime(0, now + fade);
+      for (const n of a.nodes) n.stop?.(now + fade + 0.05);
+    } catch {}
+    setTimeout(() => { try { a.gain.disconnect(); } catch {} }, (fade + 0.2) * 1000);
+  }
+  function setAmbience(kind) {
+    if (!kind) { stopAmbience(); return null; }
+    if (ambience?.kind === kind) return kind;
+    stopAmbience(0.9);
+    if (!context || context.state !== 'running' || !output || document.hidden) return null;
+    const now = context.currentTime;
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(AMBIENCE_GAIN[kind] || 0.03, now + 1.2);
+    gain.connect(output);
+    const nodes = [];
+    const noise = () => { const n = context.createBufferSource(); n.buffer = noiseFor(context); n.loop = true; n.start(now); nodes.push(n); return n; };
+    const lfo = (freq, depth, param) => { const o = context.createOscillator(); o.frequency.value = freq; const g = context.createGain(); g.gain.value = depth; o.connect(g).connect(param); o.start(now); nodes.push(o); };
+    if (kind === 'wind') {
+      const bp = filter(context, 'bandpass', 520, 0.7);
+      const g = context.createGain(); g.gain.value = 0.8;
+      noise().connect(bp).connect(g).connect(gain);
+      lfo(0.11, 260, bp.frequency);
+      lfo(0.07, 0.35, g.gain);
+    } else {
+      for (const f of [55, 110]) { const o = context.createOscillator(); o.frequency.value = f; const g = context.createGain(); g.gain.value = f === 55 ? 0.5 : 0.18; o.connect(g).connect(gain); o.start(now); nodes.push(o); }
+      const bp = filter(context, 'bandpass', 900, 1.1);
+      const g = context.createGain(); g.gain.value = 0.35;
+      noise().connect(bp).connect(g).connect(gain);
+      lfo(6.2, 0.12, g.gain);
+    }
+    ambience = { kind, gain, nodes };
+    return kind;
+  }
+
   // A cleared clip with an optional rate, low-pass and repeats.
   // ---------------------------------------------------------------------
   // Interface cues: original recipes for a restrained military console,
@@ -841,6 +907,8 @@
     fxNames: () => Object.keys(FX),
     setBed,
     bed: () => bed?.kind || null,
+    setAmbience,
+    ambience: () => ambience?.kind || null,
     playStory,
     stopStory,
     renderStory,

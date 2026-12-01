@@ -597,14 +597,14 @@ const GROUPS = {
       check('setup locked Start: Enter on a disabled Start stays on the setup screen', s.gs === 'ffsetup' && s.dest === 'desert', JSON.stringify(s));
       // Game types: walking past them changes nothing; Enter on one picks it and Start names it.
       await g.ev(`ffSetup.row = 1; ffSetup.dest = 'jungle'; syncMenu(true); 1`); // Jungle
-      await key(g, 'ArrowDown', 3); // → CyberCity, Ruins, Survival Waves
+      await key(g, 'ArrowDown', 4); // → CyberCity, Ruins, Arctic Base, Survival Waves
       await key(g, 'ArrowDown', 3); // → Capture the Flag, Infiltrate, Start
       s = await g.ev(`ffState()`);
-      const walked = { type: s.type, row: s.row, dest: s.dest };
+      const walked = { type: s.type, row: s.row, dest: s.dest, start: await g.ev(`FF_ROW.start`) };
       await g.ev(`ffSetup.dest = 'jungle'; syncMenu(); 1`); // (an open destination)
       await key(g, 'ArrowUp'); await key(g, 'Enter'); await wait(100); // pick Infiltrate and Destroy
       const picked = await g.ev(`ffState()`);
-      check('setup types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, and Start is enabled for it ("Infiltrate and Destroy · Jungle Planet")', walked.type === 'survival' && walked.row === 7 && walked.dest === 'desert' && picked.type === 'infiltrate' && picked.start === 'false' && picked.startDetail === 'Infiltrate and Destroy · Jungle Planet' && /Infiltrate and Destroy on Jungle Planet/.test(picked.status), JSON.stringify({ walked, picked }));
+      check('setup types: walking past the types keeps Survival Waves; Enter picks Infiltrate and Destroy, and Start is enabled for it ("Infiltrate and Destroy · Jungle Planet")', walked.type === 'survival' && walked.row === walked.start && walked.dest === 'arctic-base' && picked.type === 'infiltrate' && picked.start === 'false' && picked.startDetail === 'Infiltrate and Destroy · Jungle Planet' && /Infiltrate and Destroy on Jungle Planet/.test(picked.status), JSON.stringify({ walked, picked }));
       // Back (Escape) returns focus to FIREFIGHT on the title; the choices are kept.
       await key(g, 'Escape'); await wait(150);
       const back2 = await g.ev(`ffState()`);
@@ -686,6 +686,122 @@ const GROUPS = {
       check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
         startBox && startBox.height >= 44 && run.gs === 'play' && run.mode === 'firefight' && run.stage === 'station' && back.gs === 'ffsetup' && back.focus === 'Start' && title.gs === 'start' && title.focus === 'FIREFIGHT', JSON.stringify({ run, back: { gs: back.gs, focus: back.focus }, title: { gs: title.gs, focus: title.focus } }));
       check(`setup phone ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+  },
+
+  // ------------------------------------------- the Arctic Base FIREFIGHT map
+  // A standalone map in the FIREFIGHT registry: selectable without any
+  // campaign clear, its own art (room paintings, parallax, wisps, atlases),
+  // the Station's enemies and music, its own waves, kit, sockets and records.
+  async arctic() {
+    const A = `
+      window.tick = (n = 1) => { for (let i = 0; i < n && gameState === 'play'; i++) updateGame(STEP_MS); };
+      window.toPoint = p => { player.x = p.x - player.width / 2; player.y = p.y - player.height; player.vx = 0; player.vy = 0; player.onGround = true; player.isClimbing = false; snapCamera(); };
+      window.geo = () => JSON.stringify([layout.solids.map(o => [o.type, o.x, o.y, o.width, o.height]), layout.ladders.map(l => [l.x, l.top, l.bottom])]);
+      window.runInfo = () => ({ gs: gameState, map: ff && ff.stage, host: ff && ff.host, type: ff && ff.type, seed: ff && ff.seed, env: stageEnv(), rooms: layout.rooms.map(r => r.id).join(), label: document.querySelector('.story-objective .objective-label')?.textContent, banner: stageBanner && stageBanner.text, fallback: ff && ff.fallback });
+      1`;
+    const waitPlay = g => g.page.waitForFunction(() => window.__ev('gameState') === 'play', null, { timeout: 20000 }).catch(() => {});
+    const waitArt = g => g.page.waitForFunction(() => window.__ev(`Boolean(envArt['arctic-base']?.objects && Object.keys(envArt['arctic-base'].rooms || {}).length >= 3 && artSets['arctic-props'])`), null, { timeout: 15000 }).catch(() => {});
+    {
+      const g = await page({ films: false });
+      await g.ev(A);
+      const saved = await g.ev(`localStorage.getItem(SAVE_KEY)`);
+      // Setup: Arctic Base is open with no campaign clear, its preview loaded.
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().click(); await wait(200);
+      const rows = await g.page.$$eval('.ff-dest', r => r.map(b => b.textContent.trim()));
+      await g.page.locator('.ff-dest', { hasText: 'Arctic Base' }).click(); await wait(100);
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('has-art'), null, { timeout: 8000 }).catch(() => {});
+      const setup = await g.page.evaluate(() => ({ src: document.querySelector('.ff-layer')?.getAttribute('src'), art: document.querySelector('.ff-frame').classList.contains('has-art'), caption: document.querySelector('.ff-caption .ff-long')?.textContent, start: document.querySelector('.ff-start').getAttribute('aria-disabled'), detail: document.querySelector('.ff-start .menu-detail')?.textContent }));
+      check('Arctic Base setup: listed after the four destinations and open without any campaign clear (the others still locked); its own preview shows, captioned as the arena\'s representative view; Start is live', rows.length === 5 && /^Arctic Base\s*Open$/.test(rows[4]) && rows.slice(0, 4).every(r => /Locked/.test(r)) && /arctic-base\/preview\.webp/.test(setup.src || '') && setup.art && /Representative of the Arctic Base arena/.test(setup.caption) && setup.start === 'false' && setup.detail === 'Survival Waves · Arctic Base', JSON.stringify({ rows, setup }));
+      // Survival from the title by keyboard: Escape, FIREFIGHT, down to Arctic Base, down to Start.
+      await g.page.keyboard.press('Escape'); await wait(150);
+      const backOn = await g.ev(`gameState + ':' + startMenuSelection`);
+      await g.page.keyboard.press('Enter'); await wait(200);   // (focus came back to FIREFIGHT)
+      await g.ev(`ffSetup.row = 0; syncMenu(true); 1`);
+      for (let i = 0; i < 4; i++) { await g.page.keyboard.press('ArrowDown'); await wait(40); }
+      for (let i = 0; i < 4; i++) { await g.page.keyboard.press('ArrowDown'); await wait(40); }
+      await g.page.keyboard.press('Enter');
+      await waitPlay(g); await waitArt(g);
+      let r = await g.ev(`({ ...runInfo(), start: player.x, room: roomAt(player.x + 16, player.y + player.height)?.id, resupply: layout.arena.mission.recovery[0], paintings: layout.rooms.filter(rm => paintingFor(rm)).length })`);
+      check('Arctic Base Survival (keyboard, from the title; Back had returned focus to FIREFIGHT): runs on the Arctic Base map with the Station as host, its own environment and four painted rooms, starting in the cargo intake by the resupply station', backOn === 'start:1' && r.gs === 'play' && r.map === 'arctic-base' && r.host === 'station' && r.type === 'survival' && r.env === 'arctic-base' && r.rooms === 'tundra-approach,cargo-intake,generator-hall,radar-control' && r.room === 'cargo-intake' && r.resupply[0] === 1520 && r.paintings === 4 && r.banner === 'FIREFIGHT · Arctic Base' && !r.fallback, JSON.stringify(r));
+      // Waves: Sentries and Breach Infantry only; the restock medkit at the resupply station.
+      r = await g.ev(`(() => { window.__frozen = true; const types = new Set(); ff.timer = 0; for (let t = 0; t < 60 * 70 && ff.wave < 1 && gameState === 'play'; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); for (const e of enemies) { types.add(e.type); if (e.__t === undefined) e.__t = 0; if (++e.__t > 90) damageEnemy(e, 99, 'rifle', 1); } }
+        window.__frozen = false; return { types: [...types], wave: ff.wave, phase: ff.phase, medkit: pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - 1520) < 10) }; })()`);
+      check('Arctic Base Survival waves: only Sentries and Breach Infantry; the first wave clears and the restock medkit lands at the resupply station', r.types.length && r.types.every(t => ['robot', 'zombie'].includes(t)) && r.wave === 1 && r.medkit, JSON.stringify(r));
+      // Ambience: machinery inside, wind outside; silent when paused.
+      const amb = {};
+      await g.page.mouse.click(640, 360); await wait(100);
+      amb.inside = await g.ev(`(toPoint({ x: 1500, y: 528 }), syncAmbience(), window.combatAudio.ambience())`);
+      amb.outside = await g.ev(`(toPoint({ x: 400, y: 528 }), syncAmbience(), window.combatAudio.ambience())`);
+      await g.page.keyboard.press('Escape'); await wait(150);
+      amb.paused = await g.ev(`(syncAmbience(), window.combatAudio.ambience())`);
+      await g.page.keyboard.press('Escape'); await wait(150);
+      amb.resumed = await g.ev(`(syncAmbience(), window.combatAudio.ambience())`);
+      amb.sfxOff = await g.ev(`(() => { SETTINGS.sfx = false; syncAmbience(); const a = window.combatAudio.ambience(); SETTINGS.sfx = true; return a; })()`);
+      check('Arctic Base ambience: machinery tones in the interior rooms and wind on the tundra (synthesized, through the effects level), silent when paused or with Sound effects off, back on resume', amb.inside === 'machinery' && amb.outside === 'wind' && amb.paused === null && amb.resumed === 'wind' && amb.sfxOff === null, JSON.stringify(amb));
+      // Results, Retry Same Map, New Map; records under the map's id.
+      r = await g.ev(`(() => { const g1 = geo(), seed = ff.seed; player.invulnTimer = 0; damagePlayer(1e6); tick(2); syncMenu(); const res = { heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent), amb: (syncAmbience(), window.combatAudio.ambience()) };
+        retrySameMap(); const same = { ...runInfo(), geo: geo() === g1, sameSeed: ff.seed === seed };
+        newFirefightMap(); const fresh = { ...runInfo(), geo: geo() !== g1, newSeed: ff.seed !== seed };
+        return { res, same, fresh, bests: JSON.parse(localStorage.getItem('space-commando.firefight')) }; })()`);
+      check('Arctic Base results: "Overrun", the story names Arctic Base, the ambience stops; Retry Same Map keeps the map, type, seed and geometry; New Map keeps the map and type with a new seed and layout', r.res.heading === 'Overrun' && r.res.lines.some(l => /Arctic Base/.test(l)) && r.res.amb === null && r.same.map === 'arctic-base' && r.same.type === 'survival' && r.same.sameSeed && r.same.geo && r.fresh.map === 'arctic-base' && r.fresh.type === 'survival' && r.fresh.newSeed && r.fresh.geo, JSON.stringify(r));
+      check('Arctic Base records: kept under the map\'s own id in the FIREFIGHT records (beside the destinations\'), never in the campaign save', r.bests.stages['arctic-base']?.runs === 1 && Object.keys(r.bests.stages).length === 1 && (await g.ev(`localStorage.getItem(SAVE_KEY)`)) === saved, JSON.stringify(r.bests));
+      // CTF and Infiltrate by click from the setup screen.
+      for (const [type, name, title] of [['ctf', 'Capture the Flag', 'You 0 – 0 Raiders'], ['infiltrate', 'Infiltrate and Destroy', 'Target 1 of 3']]) {
+        await g.ev(`ffOrigin = 'setup'; openFirefightSetup(); syncMenu(true); 1`); await wait(150);
+        await g.page.locator('.ff-dest', { hasText: 'Arctic Base' }).click(); await g.page.locator('.ff-type', { hasText: name }).click(); await g.page.locator('.ff-start').click();
+        await waitPlay(g);
+        r = await g.ev(`(() => { ff.timer = 0; player.invulnTimer = 1e9; tick(3); syncStoryHud(); const o = ff.obj; return { ...runInfo(), title: objectiveText.textContent, start: Math.round(player.x), bases: o.playerBase && [o.playerBase.x, o.enemyBase.x], targets: o.targets && o.targets.map(t => roomAt(t.x, t.y)?.id), extract: o.extract && roomAt(o.extract.x, o.extract.y)?.id }; })()`);
+        const ok = type === 'ctf' ? r.bases[0] < 300 && r.bases[1] > 3700 : r.targets.join() === 'cargo-intake,generator-hall,radar-control' && r.extract === 'radar-control';
+        check(`Arctic Base ${name} (click, from the setup screen): starts at the tundra end with its own HUD (${title}); ${type === 'ctf' ? 'bases at opposite ends' : 'terminals in the intake, the generators and radar control, then extraction'}`, r.gs === 'play' && r.map === 'arctic-base' && r.type === type && r.title.startsWith(title) && r.start < 300 && ok, JSON.stringify(r));
+        await g.ev(`player.invulnTimer = 0; damagePlayer(1e6); tick(2); 1`);
+      }
+      const b = await g.ev(`JSON.parse(localStorage.getItem('space-commando.firefight'))`);
+      check('Arctic Base records by type: Capture the Flag and Infiltrate records under types.<type>["arctic-base"]', b.types.ctf['arctic-base']?.runs === 1 && b.types.infiltrate['arctic-base']?.runs === 1, JSON.stringify(b.types));
+      // A legacy arena from the same setup screen: the Space Station, unchanged.
+      await g.ev(`campaign = { unlocked: ['station', 'jungle'], cleared: ['station'], entry: null }; ffOrigin = 'setup'; openFirefightSetup(); syncMenu(true); 1`); await wait(150);
+      await g.page.locator('.ff-dest', { hasText: 'Space Station' }).click(); await g.page.locator('.ff-type', { hasText: 'Survival Waves' }).click(); await g.page.locator('.ff-start').click();
+      await waitPlay(g);
+      r = await g.ev(`({ ...runInfo(), painted: layout.rooms.some(rm => rm.painting), amb: (syncAmbience(), window.combatAudio.ambience()), kit: player.weapon })`);
+      check('legacy arena: the Space Station FIREFIGHT still runs from the setup screen on its own seeded arena (no map env, no paintings, no ambience), its own kit', r.map === 'station' && r.host === 'station' && !r.env && !r.painted && r.amb === null && r.kit === 'rifle' && r.banner === 'FIREFIGHT · Space Station', JSON.stringify(r));
+      check('arctic: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- Touch, on a phone.
+    {
+      const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 390, height: 844 } });
+      await g.ev(A);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().tap(); await wait(250);
+      const dest = g.page.locator('.ff-dest', { hasText: 'Arctic Base' });
+      const presses = await reveal(g, dest); await dest.tap(); await wait(100);
+      const picked = await g.ev(`ffSetup.dest + ' ' + ffSetup.row`);
+      const type = g.page.locator('.ff-type', { hasText: 'Capture the Flag' });
+      await reveal(g, type); await type.tap(); await wait(100);
+      const kept = await g.ev(`ffSetup.dest`);
+      await g.page.locator('.ff-start').tap();
+      await waitPlay(g);
+      await wait(400);
+      const r = await g.ev(`({ ...runInfo(), inView: (() => { const b = document.querySelector('.story-objective').getBoundingClientRect(); return b.width > 0 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; })() })`);
+      check('Arctic Base touch (390×844): FIREFIGHT, Arctic Base, Capture the Flag and Start by taps (switching tabs keeps the picked destination); the run starts with its HUD in view', picked.startsWith('arctic-base') && kept === 'arctic-base' && r.gs === 'play' && r.map === 'arctic-base' && r.type === 'ctf' && r.inView, JSON.stringify(r));
+      check('arctic touch: no console errors', !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    // ---- A failed preview and a failed room painting.
+    {
+      const g = await page({ films: false, block: ['**/arctic-base/preview.webp', '**/arctic-base/rooms/cargo-intake.webp'] });
+      await g.ev(A);
+      await g.page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().click(); await wait(200);
+      await g.page.locator('.ff-dest', { hasText: 'Arctic Base' }).click();
+      await g.page.waitForFunction(() => document.querySelector('.ff-frame')?.classList.contains('no-art'), null, { timeout: 8000 }).catch(() => {});
+      const pv = await g.page.evaluate(() => ({ noArt: document.querySelector('.ff-frame').classList.contains('no-art'), missing: document.querySelector('.ff-missing')?.textContent, start: document.querySelector('.ff-start').getAttribute('aria-disabled') }));
+      await g.page.locator('.ff-start').click();
+      await waitPlay(g);
+      await g.page.waitForFunction(() => window.__ev(`(envArt['arctic-base']?.failed || []).length > 0 && Object.keys(envArt['arctic-base']?.rooms || {}).length >= 3`), null, { timeout: 10000 }).catch(() => {});
+      await wait(300);
+      const r = await g.ev(`({ ...runInfo(), failed: envArt['arctic-base'].failed, painted: layout.rooms.map(rm => Boolean(paintingFor(rm))), frames: (() => { let n = 0; for (let i = 0; i < 30; i++) { drawGame(); n++; } return n; })() })`);
+      check('Arctic Base failed assets: a missing preview shows "Arctic Base · preview unavailable" and Start still works; a missing room painting leaves that room on the plain arena walls while the others stay painted, with no errors', pv.noArt && pv.missing === 'Arctic Base · preview unavailable' && pv.start === 'false' && r.gs === 'play' && r.map === 'arctic-base' && r.failed.some(f => /cargo-intake/.test(f)) && r.painted.join() === 'true,false,true,true' && r.frames === 30, JSON.stringify({ pv, r }));
+      check('arctic failed assets: no script errors', !g.errors.filter(e => !/Failed to load|ERR_FAILED|404/.test(e)).length, g.errors.join(' | '));
       await g.close();
     }
   },

@@ -379,6 +379,26 @@
       floorDecor: [{ sprite: 'clay-urn', box: [8, 7, 211, 302], height: 34 }, { sprite: 'pillar-base', box: [5, 8, 291, 289], height: 40 }],
       hangDecor: [{ sprite: 'bronze-lamp', box: [6, 8, 166, 265], height: 20 }],
       tint: '#1a1208'
+    },
+    // Arctic Base (a FIREFIGHT map): exterior decks in the snow, grated
+    // floors inside; fences and barriers for cover. Its scenery (room
+    // paintings, parallax, props) is drawn dimmer than these combat surfaces,
+    // which carry a lit lip (`lip`).
+    'arctic-base': {
+      deck: { sprite: 'deck-straight', box: [0, 0, 158, 59], body: [15, 52] },
+      floorSkins: { interior: { sprite: 'grated-floor', box: [0, 0, 152, 42], body: [1, 40] } },
+      catwalk: { sprite: 'catwalk', box: [0, 0, 162, 62], body: [29, 52] },
+      ladder: { sprite: 'ladder', box: [0, 0, 48, 130], rails: [5, 42] },
+      wall: { sprite: 'exterior-wall', box: [0, 0, 162, 122] },
+      cover: {
+        crate: { sprite: 'low-cover', box: [0, 0, 148, 64], surface: 21 },
+        shield: { sprite: 'tall-barrier', box: [0, 0, 149, 100], surface: 23 },
+        barricade: { sprite: 'low-cover', box: [0, 0, 148, 64], surface: 21 }
+      },
+      floorDecor: [],
+      hangDecor: [],
+      lip: 'rgba(150,220,235,0.55)',
+      tint: '#0b121c'
     }
   };
   for (const art of Object.values(ENV_ART)) {
@@ -409,7 +429,7 @@
   // is simply not drawn, so the kit art and flat fallbacks stay as they were.
   // Decor names a sprite as `<set>:<name>`: props, city and ruins name these
   // sets; kit names the stage's own objects atlas.
-  const SET_ALIAS = { props: 'industrial-props', city: 'cyberpunk-city-strips', ruins: 'desert-temple-ruins-strips' };
+  const SET_ALIAS = { props: 'industrial-props', city: 'cyberpunk-city-strips', ruins: 'desert-temple-ruins-strips', arctic: 'arctic-props' };
   const STAGE_SETS = { station: ['industrial-props'], jungle: ['industrial-props'], cyber: ['industrial-props', 'cyberpunk-city-strips'], desert: ['desert-temple-ruins-strips'] };
   const artSets = {};
   const artSetRequested = {};
@@ -471,9 +491,18 @@
       if (!level || !entry || entry.requested) return entry?.requested;
       const bg = loadSpriteImage(new URL(level.background, envManifestURL));
       const objects = loadSpriteImage(new URL(level.objects, envManifestURL));
+      // A FIREFIGHT map's level also carries its parallax layers, room
+      // paintings and snow wisps; each is optional and drawn only once loaded.
+      const extra = (map, put) => Object.entries(map || {}).map(([key, rel]) => {
+        const img = loadSpriteImage(new URL(rel, envManifestURL));
+        return img.ready.then(() => put(key, img.image), () => { (entry.failed ||= []).push(rel); });
+      });
       entry.requested = Promise.allSettled([
         bg.ready.then(() => { entry.background = bg.image; }),
-        objects.ready.then(() => { entry.objects = objects.image; })
+        objects.ready.then(() => { entry.objects = objects.image; }),
+        ...extra(level.parallax, (k, im) => { (entry.parallax ||= {})[k] = im; }),
+        ...extra(level.rooms, (k, im) => { (entry.rooms ||= {})[k] = im; }),
+        ...extra(level.wisps ? { wisps: level.wisps.image } : null, (k, im) => { entry.wisps = { image: im, sprites: level.wisps.sprites }; })
       ]);
       return entry.requested;
     });
@@ -1742,10 +1771,10 @@
         const rows = FF_ROW.back + 1;
         if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') ffSetup.row = (ffSetup.row + rows - 1) % rows;
         else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') ffSetup.row = (ffSetup.row + 1) % rows;
-        if (ffSetup.row < STAGES.length && e.key.startsWith('Arrow')) ffSetup.dest = STAGES[ffSetup.row].id;
+        if (ffSetup.row < FF_MAP_IDS.length && e.key.startsWith('Arrow')) ffSetup.dest = FF_MAP_IDS[ffSetup.row];
         if (e.key === 'Enter') {
           const row = ffSetup.row;
-          if (row < STAGES.length) { ffSetup.dest = STAGES[row].id; uiCue('tick'); }
+          if (row < FF_MAP_IDS.length) { ffSetup.dest = FF_MAP_IDS[row]; uiCue('tick'); }
           else if (row < FF_ROW.start) { ffSetup.type = FF_TYPES[row - FF_ROW.types].id; uiCue('tick'); }
           else if (row === FF_ROW.start) launchFirefightSetup();
           else { uiCue('back'); leaveFirefightSetup(); }
@@ -2304,6 +2333,7 @@
       if (!retry) musicEntry.stage++;
       resetRunState();
       playMode = mode;
+      if (mode !== 'firefight') ffMapId = null;
       applyLoadout(loadout);
       sessionEntry = { stage: id, seed, loadout: captureLoadout(), elapsed, checkpoint: mode === 'campaign' ? checkpoint || null : null };
       if (sessionEntry.checkpoint) applyLoadout(checkpoint.loadout);
@@ -2369,7 +2399,7 @@
       const P = window.commandoPreload;
       if (preparing) return;
       if (!P || !id || P.ready(id)) { go(); return; }
-      preparing = { id, name: stageById(id)?.name || id, from: gameState };
+      preparing = { id, name: stageById(id)?.name || FF?.MAPS?.[id]?.name || id, from: gameState };
       syncMenu();
       P.ensure(id).then(() => {
         const p = preparing;
@@ -2407,16 +2437,38 @@
     // cleared (unlocked is not enough). Each run starts from the
     // destination's own kit on a seeded arena.
     const FF = window.SpaceFirefight;
-    function firefightOpen(id) { return Boolean(FF) && campaign.cleared.includes(id); }
+    // FIREFIGHT maps (firefight.js MAPS): the four campaign destinations (map
+    // id = stage id; open on that stage's campaign clear) and standalone maps
+    // (open from the start). A run plays on its map's host stage (its roster,
+    // sprite sheets and music); the map supplies the arena, art, kit and waves.
+    const FF_MAP_IDS = FF?.MAP_IDS || STAGES.map(s => s.id);
+    const ffMapDef = id => FF?.MAPS?.[id] || { id, name: stageById(id)?.name || id, campaign: id };
+    const ffHost = id => { const m = ffMapDef(id); return m.campaign || m.host || 'station'; };
+    // The map of the FIREFIGHT run in play (null in the campaign and Quickplay).
+    let ffMapId = null;
+    const ffArenaName = () => (playMode === 'firefight' && ffMapId ? ffMapDef(ffMapId).name : STAGES[stageIndex].name);
+    function firefightOpen(id) {
+      const m = FF?.MAPS?.[id];
+      return Boolean(FF && m) && (m.standalone || campaign.cleared.includes(m.campaign));
+    }
+    // The environment art in play: a FIREFIGHT map's own, else the stage's.
+    const stageEnv = () => (playMode === 'firefight' && ffMapId && ffMapDef(ffMapId).art?.env) || STAGES[stageIndex].env;
+    // A map's art: its environment level, its prop set and its host's sheets.
+    function warmMapArt(id) {
+      const m = ffMapDef(id);
+      return Promise.allSettled([warmStageArt(ffHost(id)), m.art?.env ? warmEnvArt(m.art.env) : null, m.art?.props ? warmArtSet(m.art.props) : null]);
+    }
     // The game type of the run being started (Survival Waves from the Star Map).
     let ffType = 'survival';
     function startFirefight(id, seed = freshSeed(id), type = 'survival') {
       if (!firefightOpen(id)) return;
       ffType = FF.TYPES?.includes(type) ? type : 'survival';
-      startStage('firefight', id, seed >>> 0, FF.KITS[id]);
+      ffMapId = id;
+      if (ffMapDef(id).art) warmMapArt(id);
+      startStage('firefight', ffHost(id), seed >>> 0, ffMapDef(id).kit || FF.KITS[id]);
     }
-    // Retry Same Map: the same destination, type and seed. New Map: the same type, a new seed.
-    function retrySameMap() { startFirefight(STAGES[stageIndex].id, ff.seed, ff.type); }
+    // Retry Same Map: the same map, type and seed. New Map: the same map and type, a new seed.
+    function retrySameMap() { startFirefight(ff.stage, ff.seed, ff.type); }
 
     // ---- FIREFIGHT setup: title → FIREFIGHT. Pick a destination (its arena
     // opens once that stage is cleared in the campaign, as on the Star Map),
@@ -2431,7 +2483,7 @@
       { name: 'Infiltrate and Destroy', id: 'infiltrate', ready: true,
         text: () => `Disable ${FF_RULES.infiltrate?.TARGETS ?? 3} guarded terminals in order with Use, then reach extraction within ${Math.round((FF_RULES.infiltrate?.TIME_MS ?? 360000) / 60000)} minutes. A hit or leaving the terminal interrupts a disable.` }
     ];
-    const FF_ROW = { types: STAGES.length, start: STAGES.length + FF_TYPES.length, back: STAGES.length + FF_TYPES.length + 1 };
+    const FF_ROW = { types: FF_MAP_IDS.length, start: FF_MAP_IDS.length + FF_TYPES.length, back: FF_MAP_IDS.length + FF_TYPES.length + 1 };
     // Preview art per destination, bottom layer first: the Station's parallax
     // plates stacked, the planets' level backdrops. (All shipped runtime art.)
     const FF_PREVIEW = {
@@ -2441,10 +2493,12 @@
       desert: ['assets/environments/desert-temple-ruins/background.webp']
     };
     const ffTypeById = id => FF_TYPES.find(t => t.id === id) || FF_TYPES[0];
-    function firefightLockText(stage) { return `Clear ${stage.name} in the campaign to open its arena.`; }
+    function firefightLockText(map) { return `Clear ${stageById(map.campaign)?.name || map.name} in the campaign to open its arena.`; }
+    // A map's preview layers (the campaign destinations' above, a standalone map's own image).
+    const ffPreviewFor = id => FF_PREVIEW[id] || (ffMapDef(id).preview ? [ffMapDef(id).preview] : []);
     // Why Start can't run, or '' when it can.
     function firefightBlock() {
-      const stage = stageById(ffSetup.dest), type = ffTypeById(ffSetup.type);
+      const stage = ffMapDef(ffSetup.dest), type = ffTypeById(ffSetup.type);
       if (!FF) return 'FIREFIGHT is unavailable in this build';
       if (!firefightOpen(stage.id)) return 'Locked';
       if (!type.ready) return 'Coming in the next pass';
@@ -2453,13 +2507,13 @@
     function openFirefightSetup(fromRun = false) {
       resetGameplayInput();
       stopStorySfx();
-      if (!ffSetup.dest || !stageById(ffSetup.dest)) {
-        // The furthest destination already open, else the first.
-        const open = STAGES.filter(stage => firefightOpen(stage.id));
-        ffSetup.dest = (open.at(-1) || STAGES[0]).id;
+      if (!ffSetup.dest || !FF_MAP_IDS.includes(ffSetup.dest)) {
+        // The furthest campaign destination already open, else the first map.
+        const open = FF_MAP_IDS.filter(id => ffMapDef(id).campaign && firefightOpen(id));
+        ffSetup.dest = open.at(-1) || FF_MAP_IDS[0];
       }
       // Back from a run: on Start; from the title: on the destination.
-      ffSetup.row = fromRun ? FF_ROW.start : stageOrder(ffSetup.dest);
+      ffSetup.row = fromRun ? FF_ROW.start : FF_MAP_IDS.indexOf(ffSetup.dest);
       gameState = 'ffsetup';
     }
     function leaveFirefightSetup() {
@@ -2470,10 +2524,11 @@
       const id = ffSetup.dest;
       if (firefightBlock()) { uiCue('denied'); return; }
       uiCue('confirm');
-      prepareStage(id, () => { ffOrigin = 'setup'; startFirefight(id, freshSeed(id), ffSetup.type); });
+      // A standalone map waits for its own preload group; a destination for its stage's.
+      prepareStage(ffMapDef(id).group || ffHost(id), () => { ffOrigin = 'setup'; startFirefight(id, freshSeed(id), ffSetup.type); });
     }
     function newFirefightMap() {
-      const id = STAGES[stageIndex].id;
+      const id = ff.stage;
       let seed = freshSeed(id);
       if (seed === ff.seed) seed = (seed + 0x9E3779B9) >>> 0;
       startFirefight(id, seed, ff.type);
@@ -2587,7 +2642,7 @@
     // destination's known-safe arena (see firefight.js).
     function buildArena(stage) {
       const config = { worldWidth: DEFAULT_WORLD_WIDTH, worldHeight, deckY: DECK_Y, movement: MOVEMENT, body: { width: 32, height: 32 } };
-      const built = FF.build(stage.id, levelSeed, window.SpaceStation, config, ffType);
+      const built = FF.build(ffMapId || stage.id, levelSeed, window.SpaceStation, config, ffType);
       layout = built.layout;
       layout.arena = built;
       worldWidth = layout.world.width;
@@ -2595,7 +2650,8 @@
       obstacles = layout.solids;
       ladders = layout.ladders;
       storyPlan = null;
-      decorations = stage.env ? placeDecorations(stage.env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
+      const env = stageEnv();
+      decorations = env ? placeDecorations(env).filter(d => !d.floor || !layout.solids.some(o => o.role === 'cover' && d.x + d.w > o.x - 60 && d.x < o.x + o.width + 60)).map(d => ({ ...d, dim: true })) : [];
     }
 
     function buildGenerated(stage, data) {
@@ -2624,7 +2680,8 @@
       const list = [];
       const nearLadder = x => ladders.some(l => x > l.x - 48 && x < l.x + l.width + 48);
       const nearCover = (x, w) => obstacles.some(o => o.role === 'cover' && x + w > o.x - 8 && x < o.x + o.width + 8);
-      for (const surface of layout.dropSurfaces) {
+      // (A map with authored decor has no random props: both lists empty.)
+      for (const surface of art.floorDecor.length ? layout.dropSurfaces : []) {
         for (let x = surface.x0 + 40 + rng() * 120; x < surface.x1 - 60; x += 220 + rng() * 260) {
           const decor = art.floorDecor[Math.floor(rng() * art.floorDecor.length)];
           const w = decor.height * decor.box[2] / decor.box[3];
@@ -2632,7 +2689,7 @@
           list.push({ decor, x, y: surface.y - decor.height, w, h: decor.height, flip: rng() < 0.5, floor: true });
         }
       }
-      for (const ob of obstacles) {
+      for (const ob of art.hangDecor.length ? obstacles : []) {
         if (!['slab', 'catwalk', 'terrace'].includes(ob.type) || ob.y >= groundY) continue;
         for (let x = ob.x + 30 + rng() * 80; x < ob.x + ob.width - 50; x += 260 + rng() * 260) {
           const decor = art.hangDecor[Math.floor(rng() * art.hangDecor.length)];
@@ -2707,7 +2764,7 @@
         placeSupplies();
       }
       snapCamera();
-      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${STAGES[index].name}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
+      stageBanner = { text: playMode === 'quickplay' ? `Quickplay · ${STAGES[index].name}` : playMode === 'firefight' ? `FIREFIGHT · ${ffArenaName()}` : `Stage ${index + 1} · ${STAGES[index].name}`, at: performance.now() };
       ff = playMode === 'firefight' ? newFirefightRun() : null;
     }
 
@@ -4959,17 +5016,37 @@
     let ff = null;
     const FF_BEST_KEY = 'space-commando.firefight';
     const FF_RULES = FF?.RULES || {};
+    // A FIREFIGHT map's ambience (combat-audio's beds): wind in an exterior
+    // room, machinery inside, only in play with Sound effects on; pause,
+    // results, a retry's reset, the menus and a hidden tab all silence it.
+    function syncAmbience() {
+      const audio = playMode === 'firefight' && ffMapId ? ffMapDef(ffMapId).audio : null;
+      let want = null;
+      if (audio && gameState === 'play' && SETTINGS.sfx && !document.hidden && !ff?.result) {
+        const room = roomAt(player.x + player.width / 2, player.y + player.height);
+        want = room?.exterior ? audio.exterior : audio.interior;
+      }
+      window.combatAudio?.setAmbience?.(want || null);
+    }
+    // A map's objective cue (Arctic Base: the radar ping), on objective moments.
+    function ffCue() {
+      const cue = ff && ffMapDef(ff.stage).audio?.cue;
+      if (cue) storySfx([[cue, 0]]);
+    }
     function newFirefightRun() {
-      const stageId = STAGES[stageIndex].id;
+      // `stage` is the map id (records, retries and waves key on it); `host` the stage whose roster plays.
+      const host = STAGES[stageIndex].id;
+      const stageId = ffMapId || host;
       const type = layout.arena?.type || 'survival';
+      const pool = (ffMapDef(stageId).enemies || stageEnemies(host)).filter(t => stageEnemies(host).includes(t));
       const run = {
-        seed: levelSeed, stage: stageId, type, difficulty: SETTINGS.difficulty, version: FF.VERSION,
-        waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)) : [],
+        seed: levelSeed, stage: stageId, host, map: stageId, type, difficulty: SETTINGS.difficulty, version: FF.VERSION,
+        waves: type === 'survival' ? FF.schedule(stageId, levelSeed, SETTINGS.difficulty, pool) : [],
         wave: 0, phase: 'intro', timer: FF.INTRO_MS, pending: [], next: 0, failSince: null, laneIndex: 0,
         spawned: 0, dropped: 0, requeued: 0, substituted: 0, kills: 0, time: 0, result: null, reason: null,
         fallback: Boolean(layout.arena?.fallback), placementFallback: Boolean(layout.arena?.placementFallback), attempt: layout.arena?.attempt ?? 0,
         obj: layout.arena?.objectives || null,
-        roster: type === 'survival' ? [] : FF.roster(stageId, levelSeed, SETTINGS.difficulty, stageEnemies(stageId)), rosterIndex: 0
+        roster: type === 'survival' ? [] : FF.roster(stageId, levelSeed, SETTINGS.difficulty, pool), rosterIndex: 0
       };
       const region = p => p ? layout.regions.find(r => r.id === p.region) || regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 }) : null;
       const point = p => p && { x: p.x, y: p.y, reg: region(p) };
@@ -5042,7 +5119,7 @@
     }
 
     function spawnFirefightOpponent(run, wave) {
-      const stageId = run.stage;
+      const stageId = run.host || run.stage;
       const item = run.pending[0];
       let type = item.type;
       if (!enemyEligible(stageId, type)) {
@@ -5090,9 +5167,9 @@
       let type = null;
       for (let k = 0; k < run.roster.length && !type; k++) {
         const t = run.roster[(run.rosterIndex + k) % run.roster.length];
-        if (enemyEligible(run.stage, t)) { type = t; run.rosterIndex = (run.rosterIndex + k + 1) % run.roster.length; }
+        if (enemyEligible(run.host || run.stage, t)) { type = t; run.rosterIndex = (run.rosterIndex + k + 1) % run.roster.length; }
       }
-      type ||= stageEnemies(run.stage).find(t => enemyEligible(run.stage, t));
+      type ||= stageEnemies(run.host || run.stage).find(t => enemyEligible(run.host || run.stage, t));
       if (!type) return null;
       const pts = points.map(p => ({ x: p.x - 16, y: p.y, region: p.reg?.id ?? regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 })?.id })).filter(p => p.region != null);
       const before = enemies.length;
@@ -5208,6 +5285,7 @@
           flagHome(theirs);
           addFloatingText(player.x + player.width / 2, player.y - 10, 'CAPTURE', '#8adddf');
           storySfx([['seal-release', 0]]);
+          ffCue();
           announceStatus(`Capture. You ${c.score.player}, raiders ${c.score.enemy}.`);
           if (c.score.player >= R.CAPTURES) { endFirefight(true, 'captures'); return; }
         } else if (!c.waitHint || run.time - c.waitHint > 5000) { c.waitHint = run.time; showStatus('flag', 'Your flag must be home to score. Get it back.', { critical: true, ms: 3600 }); }
@@ -5338,6 +5416,7 @@
               t.done = true; inf.disabling = false; inf.progress = 0; inf.index++;
               addFloatingText(t.x, t.y - 46, 'OFFLINE', '#ffcf7a');
               storySfx([['bulkhead-servo', 0]]);
+              ffCue();
               // Its guards rotate: to the next active terminal, or (after the
               // last) to the approaches to extraction.
               ffRotateGuards();
@@ -5407,6 +5486,7 @@
       const [rx, ry] = layout.arena.mission.recovery[0];
       if (!pickups.some(pk => pk.type === 'health' && Math.abs(pk.x - rx) < 8)) pickups.push({ type: 'health', value: 25, x: rx, y: ry - 20, restY: ry - 20, vy: 0, width: 12, height: 12 });
       addFloatingText(player.x + player.width / 2, player.y - 10, 'RESTOCK', '#8adddf');
+      ffCue();
       announceStatus(`Wave ${run.wave} cleared. Restocked. Next wave in ${Math.round(FF.INTERMISSION_MS / 1000)} seconds.`);
     }
 
@@ -5480,7 +5560,7 @@
     }
     // The results of a Capture the Flag or Infiltrate and Destroy run.
     function ffReport() {
-      const run = ff, stage = STAGES[stageIndex], out = [];
+      const run = ff, stage = { name: ffArenaName() }, out = [];
       const diff = `${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`;
       const best = ffRecord(run.type, run.stage);
       if (run.type === 'ctf') {
@@ -8039,11 +8119,27 @@
     function drawStation(view) {
       const screenX = view.x * CAMERA.zoom;
       const rise = (maxViewY - view.y) * CAMERA.zoom;
-      const env = STAGES[stageIndex].env;
+      const env = stageEnv();
       if (env) {
         // Environment stages: one painted backdrop with slow parallax.
         const bg = envArt[env]?.background;
-        if (bg) {
+        const par = envArt[env]?.parallax;
+        if (par) {
+          // A map's sky: night gradient, then far mountains, the mid outpost
+          // and the near framing at rising rates (they show above the tundra
+          // painting's horizon; the interior paintings cover them).
+          const sky = ctx.createLinearGradient(0, 0, 0, height);
+          sky.addColorStop(0, '#0a1424'); sky.addColorStop(0.6, '#1b2c48'); sky.addColorStop(1, '#2a3a58');
+          ctx.fillStyle = sky; ctx.fillRect(0, 0, width, height);
+          for (const [key, rate, drop] of [['far', 0.08, 0.34], ['mid', 0.2, 0.42], ['near', 0.4, 0.5]]) {
+            const image = par[key];
+            if (!image) continue;
+            const scale = 1 + (CAMERA.zoom - 1) * rate;
+            const tileHeight = image.height * width * scale / image.width;
+            const lift = Math.min(rise * rate, height * 0.2);
+            drawLayer(image, screenX * rate, scale, height * drop - tileHeight * 0.55 + lift);
+          }
+        } else if (bg) {
           const scale = 1 + (CAMERA.zoom - 1) * 0.15;
           const tileHeight = bg.height * width * scale / bg.width;
           const lift = Math.min(rise * 0.15, Math.max(0, tileHeight - height));
@@ -8135,7 +8231,10 @@
       const floor = { x: 0, y: groundY, width: worldWidth, height: deckDepth };
       ctx.fillStyle = art.tint;
       ctx.fillRect(view.x - WORLD_OVERSCAN, groundY, viewWidth + WORLD_OVERSCAN * 2, deckDepth + WORLD_OVERSCAN);
-      drawEnvBand(env, art.deck, floor, view);
+      // A map with interior rooms skins their floor differently (grating inside, snowy deck outside).
+      if (art.floorSkins && layout.rooms?.some(r => r.painting)) {
+        for (const room of layout.rooms) drawEnvBand(env, room.exterior ? art.deck : art.floorSkins.interior, { x: room.x0, y: groundY, width: room.x1 - room.x0, height: deckDepth }, view);
+      } else drawEnvBand(env, art.deck, floor, view);
       // Walls and blocks (stone ledges, cabinet stacks) tile the wall art.
       for (const ob of layout.solids) {
         if ((ob.role !== 'wall' && ob.role !== 'block') || !onScreen(view, ob.x, ob.y, ob.width, ob.height)) continue;
@@ -8178,6 +8277,15 @@
           drawEnvImage(src, ob.x, ob.y - def.surface * scaleY, ob.width, src.sh * scaleY, false);
         } else {
           drawEnvBand(env, ob.type === 'slab' || ob.role === 'ceiling' ? art.deck : art.catwalk, ob, view);
+        }
+      }
+      // Combat surfaces carry a lit lip, so they read apart from painted scenery.
+      if (art.lip) {
+        ctx.fillStyle = art.lip;
+        const t = 1.4 / CAMERA.zoom;
+        for (const ob of layout.solids) {
+          if (ob.role === 'wall' || !onScreen(view, ob.x, ob.y, ob.width, 4)) continue;
+          ctx.fillRect(ob.x, ob.y - t * 0.5, ob.width, t);
         }
       }
       // Floor props are dimmed so they read as scenery, not cover.
@@ -8226,10 +8334,44 @@
     };
     // Foreground struts take the room's material: sandstone in the temple.
     const ROOM_FG = { temple: '#3a2914', gallery: '#3d2b15', archive: '#33240f', crypt: '#2a1d0e', dig: '#2a1d0e' };
+    // A room painting (a FIREFIGHT map's), scaled so its painted floor meets
+    // the deck and cropped to the room's span. An exterior painting fades out
+    // above its horizon so the parallax sky shows; interiors are opaque. A
+    // veil keeps the paintings behind the combat surfaces.
+    const PAINT = { height: 760, floor: 0.7, fadeFrom: 0.26, fadeTo: 0.46, veil: 'rgba(5,10,18,0.24)' };
+    const fadedPaintings = new Map();
+    function paintingFor(room) {
+      const env = stageEnv();
+      const img = room.painting && envArt[env]?.rooms?.[room.painting];
+      if (!img || !room.exterior) return img || null;
+      if (fadedPaintings.has(img)) return fadedPaintings.get(img);
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const x = c.getContext('2d');
+      x.drawImage(img, 0, 0);
+      x.globalCompositeOperation = 'destination-in';
+      const g = x.createLinearGradient(0, 0, 0, img.height);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(PAINT.fadeFrom, 'rgba(0,0,0,0)'); g.addColorStop(PAINT.fadeTo, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,1)');
+      x.fillStyle = g; x.fillRect(0, 0, img.width, img.height);
+      fadedPaintings.set(img, c);
+      return c;
+    }
+    function drawPainting(room, img) {
+      const w = room.x1 - room.x0;
+      const top = room.floor - PAINT.height * PAINT.floor;
+      const worldW = PAINT.height * img.width / img.height;
+      const sw = img.width * Math.min(1, w / worldW), sx = (img.width - sw) / 2;
+      ctx.drawImage(img, sx, 0, sw, img.height, room.x0, top, w + 0.5, PAINT.height);
+      ctx.fillStyle = PAINT.veil;
+      ctx.fillRect(room.x0, top, w + 0.5, PAINT.height);
+    }
     function drawInteriors(view) {
       for (const room of layout.rooms) {
         const w = room.x1 - room.x0, h = room.y1 - room.y0;
         if (!onScreen(view, room.x0, room.y0, w, h)) continue;
+        // A painted room (when its painting has loaded); without it, the walls below as for any arena.
+        const painting = paintingFor(room);
+        if (painting) { drawPainting(room, painting); continue; }
         if (room.style === 'open') {
           for (const [sx, sy, sw, sh, a] of room.shade || []) { ctx.fillStyle = `rgba(3,6,11,${a})`; ctx.fillRect(sx, sy, sw, sh); }
           continue;
@@ -8308,7 +8450,7 @@
     function decorSource(name) {
       const [setKey, sprite] = name.split(':');
       if (setKey === 'kit') {
-        const env = STAGES[stageIndex].env;
+        const env = stageEnv();
         const art = env && envArt[env];
         const rect = art?.objects && art.rects[sprite];
         return rect ? { image: art.objects, rect, cache: (art.tones ||= {}) } : null;
@@ -8491,10 +8633,32 @@
 
     // Back-wall pieces, landmarks, power runs, sheen and lights: after the
     // back walls, before the floors, ledges and actors.
+    // Snow wisps over an exterior room (a FIREFIGHT map's): drifting slowly
+    // in the band above the combat lane (never down where shots and bodies
+    // are), held still with reduced effects.
+    const WISP_BAND = [130, 330];
+    function drawWisps(view, room, now, still) {
+      const W = envArt[stageEnv()]?.wisps;
+      if (!W || !room.exterior) return;
+      const names = Object.keys(W.sprites), w = room.x1 - room.x0;
+      for (let i = 0; i < 6; i++) {
+        const [sx, sy, sw, sh] = W.sprites[names[i % names.length]];
+        const h = 46 + (i % 3) * 14, dw = h * sw / sh;
+        const y = WISP_BAND[0] + ((i * 61) % (WISP_BAND[1] - WISP_BAND[0] - h));
+        const speed = 0.012 + (i % 3) * 0.006;
+        const span = w + dw;
+        const x = room.x0 - dw + (((still ? 0 : now * speed) + i * span / 6) % span);
+        if (!onScreen(view, x, y, dw, h)) continue;
+        ctx.globalAlpha = 0.38 + (i % 2) * 0.12;
+        ctx.drawImage(W.image, sx, sy, sw, sh, x, y, dw, h);
+      }
+      ctx.globalAlpha = 1;
+    }
     function drawDecorWall(view) {
       const now = performance.now();
       const still = effectsReduced();
       for (const room of layout.rooms) {
+        if (room.exterior) drawWisps(view, room, now, still);
         if (!room.decor) continue;
         for (const d of room.decor) {
           const layer = d[0];
@@ -8577,7 +8741,7 @@
           const covers = occluderCovers({ x: fx, y: fy, width: fw, height: fh });
           // A named sprite from the stage's objects atlas (hanging vines,
           // cables); without it, a plain strut.
-          const env = STAGES[stageIndex].env;
+          const env = stageEnv();
           const src = sprite && env && envArt[env]?.objects ? envSource(env, { sprite, box: [0, 0, envArt[env].rects[sprite]?.[2] || 1, envArt[env].rects[sprite]?.[3] || 1] }) : null;
           if (src) {
             ctx.globalAlpha = occluderAlpha(entry, covers, 0.95);
@@ -8679,7 +8843,7 @@
 
     // Drawn in world units under the camera transform.
     function drawTerrain(view) {
-      const env = STAGES[stageIndex].env;
+      const env = stageEnv();
       if (env && envArt[env]?.objects) {
         drawEnvTerrain(view, env);
         drawExitGate(view);
@@ -8871,12 +9035,32 @@
         ctx.fillText('DROPPED', f.x, f.y - h - 6);
       }
     }
+    // A map's own objective art (its prop set): flag pedestals and terminals,
+    // anchored on their base centre so their states swap in place.
+    function drawPropAt(name, cx, baseY, h, alpha = 1) {
+      const setId = ffMapDef(ff?.stage).art?.props;
+      const set = setId && artSets[setId];
+      const r = set?.rects[name];
+      if (!r) return false;
+      const w = h * r[2] / r[3];
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(set.image, r[0], r[1], r[2], r[3], cx - w / 2, baseY - h, w, h);
+      ctx.globalAlpha = 1;
+      return true;
+    }
     function drawObjectives(view) {
       const now = performance.now(), still = effectsReduced();
       if (ff.ctf) {
         const c = ff.ctf, half = FF_RULES.ctf.BASE_HALF;
         drawBaseStrip(c.playerBase, half, '#5fd4d8', 'YOUR BASE');
         drawBaseStrip(c.enemyBase, half, '#ff6f5e', 'THEIR BASE');
+        // Pedestals: lit while the flag is home, dimmed while it is away.
+        const ownArt = drawPropAt('flag-cyan', c.playerBase.x, c.playerBase.y, 64, c.flags.player.state === 'home' ? 1 : 0.35);
+        drawPropAt('flag-amber', c.enemyBase.x, c.enemyBase.y, 64, c.flags.enemy.state === 'home' ? 1 : 0.35);
+        if (ownArt) {
+          for (const [flag, color] of [[c.flags.player, '#5fd4d8'], [c.flags.enemy, '#ff6f5e']]) if (flag.state !== 'home') drawFlag(flag, color, now, still);
+          return;
+        }
         drawFlag(c.flags.player, '#5fd4d8', now, still);
         drawFlag(c.flags.enemy, '#ff6f5e', now, still);
         return;
@@ -8886,12 +9070,18 @@
         if (!onScreen(view, t.x - 20, t.y - 50, 40, 50, 30)) return;
         const next = i === inf.index && !inf.alarm;
         const x = t.x - 14, top = t.y - 38;
-        ctx.fillStyle = t.done ? '#1a1d22' : '#232c36';
-        ctx.fillRect(x, top, 28, 38);
-        ctx.fillStyle = t.done ? '#3a2422' : next ? (still || Math.sin(now * 0.006) > -0.4 ? '#ffcf7a' : '#c99a4a') : '#5a6673';
-        ctx.fillRect(x + 4, top + 5, 20, 12);
-        ctx.fillStyle = '#0c1014';
-        ctx.fillRect(x + 6, top + 22, 16, 3); ctx.fillRect(x + 6, top + 28, 16, 3);
+        if (!drawPropAt(t.done ? 'terminal-off' : 'terminal-on', t.x, t.y, 40, t.done || next ? 1 : 0.6)) {
+          ctx.fillStyle = t.done ? '#1a1d22' : '#232c36';
+          ctx.fillRect(x, top, 28, 38);
+          ctx.fillStyle = t.done ? '#3a2422' : next ? (still || Math.sin(now * 0.006) > -0.4 ? '#ffcf7a' : '#c99a4a') : '#5a6673';
+          ctx.fillRect(x + 4, top + 5, 20, 12);
+          ctx.fillStyle = '#0c1014';
+          ctx.fillRect(x + 6, top + 22, 16, 3); ctx.fillRect(x + 6, top + 28, 16, 3);
+        } else if (next) {
+          // The next terminal glows amber under its sprite.
+          ctx.fillStyle = `rgba(255,207,122,${still ? 0.25 : 0.15 + Math.max(0, Math.sin(now * 0.006)) * 0.2})`;
+          ctx.fillRect(t.x - 22, t.y - 3, 44, 3);
+        }
         ctx.font = font(700, 9); ctx.textAlign = 'center';
         ctx.fillStyle = t.done ? '#a86b62' : next ? '#ffcf7a' : '#8c97a3';
         ctx.fillText(t.done ? 'OFFLINE' : `TARGET ${i + 1}`, t.x, top - 6);
@@ -9718,7 +9908,7 @@
       }
       if (gameState === 'ffsetup') {
         ffSetup.row = index;
-        if (index < STAGES.length) ffSetup.dest = STAGES[index].id;
+        if (index < FF_MAP_IDS.length) ffSetup.dest = FF_MAP_IDS[index];
       }
       if (gameState === 'gameover') endSelection = index;
     }
@@ -9911,7 +10101,7 @@
       const dests = element('div', 'menu-options ff-dests');
       dests.setAttribute('role', 'group');
       dests.setAttribute('aria-label', 'Destination');
-      STAGES.forEach((stage, i) => addMenuRow(dests, stage.name, i, true).classList.add('ff-dest'));
+      FF_MAP_IDS.forEach((id, i) => { const row = addMenuRow(dests, ffMapDef(id).name, i, true); row.classList.add('ff-dest'); row.dataset.map = id; });
       where.append(destHead, preview, dests);
       const how = element('section', 'ff-col ff-how');
       const typeHead = element('h3', 'ff-head', 'Game type');
@@ -9955,7 +10145,7 @@
       const P = ffParts;
       if (P.shown === stage.id) return;
       P.shown = stage.id;
-      const srcs = FF_PREVIEW[stage.id] || [];
+      const srcs = ffPreviewFor(stage.id);
       const fail = () => { P.frame.classList.add('no-art'); P.frame.classList.remove('has-art'); };
       P.frame.classList.remove('has-art', 'no-art');
       P.layers.replaceChildren();
@@ -9977,11 +10167,11 @@
 
     function syncFirefightSetup() {
       const P = ffParts;
-      const stage = stageById(ffSetup.dest);
+      const stage = ffMapDef(ffSetup.dest);
       const type = ffTypeById(ffSetup.type);
       const open = firefightOpen(stage.id);
-      if (open) warmStageArt(stage.id);
-      STAGES.forEach((s, i) => {
+      if (open) warmMapArt(stage.id);
+      FF_MAP_IDS.map(ffMapDef).forEach((s, i) => {
         const { row, value } = menuRows[i];
         const isOpen = firefightOpen(s.id);
         const best = ffRecord(ffSetup.type, s.id);
@@ -10003,7 +10193,7 @@
       P.frame.setAttribute('aria-label', `Representative view of the ${stage.name} arena${open ? '' : ', locked'}`);
       // Long and short wordings: the short ones fit a phone on its side.
       const both = (el, long, short) => el.replaceChildren(...(long ? [element('span', 'ff-long', long), element('span', 'ff-short', short)] : []));
-      both(P.lock, open ? '' : `🔒 Locked · ${firefightLockText(stage)}`, `🔒 Locked · clear ${stage.name} first`);
+      both(P.lock, open ? '' : `🔒 Locked · ${firefightLockText(stage)}`, `🔒 Locked · clear ${stageById(stage.campaign)?.name || stage.name} first`);
       P.missing.textContent = `${stage.name} · preview unavailable`;
       both(P.caption, `Representative of the ${stage.name} arena · the layout is seeded fresh each run`, 'Representative arena view');
       P.typeText.textContent = type.text() + (type.ready ? '' : ' Coming in the next pass.');
@@ -10229,6 +10419,15 @@
     }
     const isShown = el => Boolean(el && el.getClientRects().length && !el.closest('[hidden]'));
     function focusFirstVisible() {
+      // On the FIREFIGHT setup a tab brings its current choice forward (the
+      // destination or the game type picked), never another row: focusing a
+      // destination selects it, so the first row would silently change the pick.
+      if (gameState === 'ffsetup' && menuView) {
+        const tab = menuView.tabs[menuView.active];
+        const pickedRow = [FF_MAP_IDS.indexOf(ffSetup.dest), FF_ROW.types + FF_TYPES.findIndex(t => t.id === ffSetup.type)]
+          .find(i => menuRows[i] && tab.items.some(el => el === menuRows[i].row || el.contains(menuRows[i].row)));
+        if (pickedRow !== undefined) { selectRow(pickedRow); revealRow(pickedRow, false); syncMenu(); menuRows[pickedRow].row.focus({ preventScroll: true }); return; }
+      }
       const first = menuRows.findIndex(r => r && isShown(r.row) && !r.row.disabled);
       if (first >= 0) { selectRow(first); syncMenu(); menuRows[first].row.focus({ preventScroll: true }); }
       else menuView?.tabs[menuView.active].button?.focus({ preventScroll: true });
@@ -10405,12 +10604,12 @@
       if (mode === 'gameover' && endKind === 'firefight' && ff && ff.type !== 'survival') {
         for (const [cls, text] of ffReport()) panel.append(element('p', cls, text));
       } else if (mode === 'gameover' && endKind === 'firefight' && ff) {
-        const stage = STAGES[stageIndex];
+        const stage = { name: ffArenaName() };
         const best = ffRecord('survival', ff.stage);
         const lastWave = ff.waves[Math.min(ff.wave, FF.WAVE_COUNT - 1)];
         panel.append(element('p', 'gameover-story', ff.result === 'won'
           ? `Five waves broke on ${stage.name}. Nothing else is coming through.`
-          : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}. The arena falls quiet without you.`));
+          : `Overrun on wave ${ff.wave + 1}, ${lastWave.label}, at ${stage.name}. The arena falls quiet without you.`));
         if (ff.result !== 'won' && fatalHit) panel.append(element('p', 'gameover-summary', `Downed by ${article(fatalHit.label)}.`));
         panel.append(element('p', 'gameover-summary', `Waves cleared ${ff.cleared}/${FF.WAVE_COUNT} · Time ${clockText(ff.time)} · ${SETTINGS.difficulty[0].toUpperCase()}${SETTINGS.difficulty.slice(1)}`));
         panel.append(element('p', 'gameover-summary', `Seed ${ff.seed} · Map v${ff.version}${ff.fallback ? ' · standby arena' : ''}`));
@@ -10547,6 +10746,7 @@
       if ((document.body.dataset.boot === 'ready' && gameState !== menuMode) ||
           (menuMode === 'start' && menuRows[0].row.disabled !== !artReady)) syncMenu();
       updateMusic(now);
+      syncAmbience();
       drawGame();
       requestAnimationFrame(loop);
     }

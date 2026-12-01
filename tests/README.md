@@ -257,6 +257,62 @@ All three types share FIREFIGHT's foundation: the seeded arena (the same arena S
 - **Records:** records by type, with the campaign save byte-identical.
 - **Phones:** all three types on 390×844 and 844×390 by touch, from setup through the HUD in view, the Use button at a terminal, the results and Retry same map.
 
+## FIREFIGHT maps and Arctic Base
+
+**The map registry** (`firefight.js` `MAPS`, `MAP_IDS`):
+
+- **Campaign destinations:** Space Station, Jungle Planet, CyberCity and Ancient Planet Ruins keep their stage ids as map ids, so their arenas, unlocks (a campaign clear), records and saves are unchanged.
+- **Standalone maps** open from the start for playtesting. Each declares its name, preview, rooms, seed variation, art (environment level, prop set, paintings, parallax, wisps), audio (music, exterior and interior beds, an objective cue), kit, enemy pool (existing ids) and waves.
+- **Host stage:** a standalone map plays on a host stage, whose roster, sprite sheets and level music it borrows. Arctic Base is hosted by the Space Station (Sentries, Breach Infantry, the Station level music).
+- **Wiring:** the map id is threaded through the setup screen, the preload gate, the arena build (`FF.build(mapId, seed, …, type)`), the HUD, the results, Retry Same Map (same map, type and seed), New Map (same map and type, new seed) and the records (`space-commando.firefight`, keyed by map id beside the destinations).
+- **Setup screen:** lists the maps in registry order, with the existing viewport-only tabs and pages. Switching tabs keeps the picked destination and type; before, tapping the Destination tab on a phone re-picked its first row.
+
+**Arctic Base** (`ARCTIC`, `arcticMission`) is an authored outpost, 4000 wide, read left to right:
+
+| Room | Combat space | Art |
+| --- | --- | --- |
+| Tundra approach | An exposed snowfield with seeded fence cover; a short exterior ledge by the outpost wall starts the upper route | The tundra painting, fading above its horizon into the far-mountain, mid-outpost and near-framing parallax; animated snow wisps |
+| Cargo intake | The cargo door: the floor passes under its lintel (88 of headroom), a choke point. The blast-door leaf stays open, so nothing moves. The upper loading gallery runs over the door. The resupply station is Survival's start and recovery point | Cargo-intake painting; door frame and leaf; resupply station, lockers, sled |
+| Generator hall | The floor route past the generators, the service catwalk around them and a high maintenance deck | Generator-hall painting; battery cabinets, heater, pipes, radiator steam, ceiling strip |
+| Radar control and extraction | The raised control deck and the radar platform above it; the extraction airlock at the far end | Radar painting; radar dish, sample rack, floodlight, airlock panel |
+
+- **Routes:** the upper and lower routes meet at six ladders and at the drops off the ledge and deck ends.
+- **Seed variation:** fence and cover sockets, the live lanes (exterior, gallery, interior) and a cargo ladder vary by seed, as do the objective sockets. The rooms, their order and their routes never change.
+- **Fallback:** `MAPS['arctic-base'].safe(type)` is a validated authored layout, used if every seed attempt fails.
+- **Modes:**
+  - **Survival:** starts by the cargo intake's resupply station (the restock medkit lands there). It uses exterior lanes on the snowfield and gallery lanes on the upper routes.
+  - **Capture the Flag:** your base is on the tundra (one of two sockets) and theirs at the radar end (two sockets), about 3700 apart.
+  - **Infiltrate and Destroy:** guarded terminals in the cargo intake, the generator hall and radar control (a socket of each, by seed), then extraction at the airlock.
+  - All three run under the existing director and validators: waves, spawn clearance, pickups and objective checks.
+- **Art and audio:**
+  - **Combat surfaces** (snowy exterior deck, interior grating, catwalks, cover) come from the packed terrain atlas with a lit lip. The scenery (paintings, parallax, props) sits behind a veil.
+  - **Wisps** drift in a band above the combat lane (130–330) and stop under reduced effects.
+  - **Music:** the Station level music, through the existing mixer.
+  - **Ambience** (`combat-audio.js` `setAmbience`): synthesized wind outdoors and generator hum with fan whir indoors. It is quiet, goes through the effects level, and is off with Sound effects Off, paused, on results, on retry until play resumes, outside FIREFIGHT and in a hidden tab.
+  - **Radar cue:** `radar-ping`, a synthesized story cue, sounds on a terminal down, a capture and a held wave.
+- **Runtime assets** (`python3 tools/pack-art.py --only=arctic`): 11 compact WebP files, about 0.8 MB, against about 19 MB of source PNGs.
+  - The four rooms at 1280×720, the three parallax layers at 1280×427 and the 960×540 preview.
+  - A wisp strip, and the terrain and prop atlases cut from the source sheets' alpha components.
+  - They are listed in `assets/environments/manifest.json` (level `arctic-base`, set `arctic-props`). They form their own `arctic-base` preload group in the runtime inventory, so the service worker caches them for offline play, and they resolve under the base path like every other asset.
+
+**Node checks:**
+- The registry: the destinations under their ids; Arctic Base's declared fields; its pool and waves inside its host's roster.
+- All three types × 28 seeds validate with fixed room identity and varying layouts, and each type's authored fallback validates.
+- The cargo door choke and that no moving door exists; the upper route and its ladders; Survival's start, resupply and lanes; the CTF bases at opposite ends; one Infiltrate terminal per room, then extraction.
+- A legacy arena is unchanged, and the inventory group is compact.
+
+**Browser suite (`--only=arctic`):**
+- Setup: open without a campaign clear, with its own preview.
+- Survival from the title by keyboard: map, host, environment, four painted rooms, start by the resupply station, a wave of Sentries and Breach Infantry, the restock at the resupply station.
+- Ambience by room, paused and with Sound effects off.
+- Results, Retry Same Map and New Map, and records under `arctic-base`.
+- Capture the Flag and Infiltrate by click, with their sockets.
+- A legacy arena (the Space Station) from the same screen.
+- Touch on a 390×844 phone.
+- A blocked preview and a blocked room painting: the stand-in caption, a plain room and no errors.
+
+**Bot:** `playthrough.mjs --stage=arctic-base --mode=firefight --type=survival|ctf|infiltrate`. Seeds 1 and 2, each retried, won all 12 runs with no errors or duplicate drops.
+
 ## FIREFIGHT end-to-end QA (the bot through the setup screen)
 
 `playthrough.mjs --mode=firefight --type=survival|ctf|infiltrate` starts a run from the title's FIREFIGHT setup screen (destination, game type, Start). The bot then plays the objective:

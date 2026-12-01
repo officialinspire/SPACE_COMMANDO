@@ -43,7 +43,9 @@
     station: { health: 100, gold: 40, weapon: 'rifle', owned: ['pistol', 'rifle'], clip: { pistol: 12, rifle: 50 }, reserve: { pistol: 36, rifle: 100 }, grenades: 3 },
     jungle: { health: 100, gold: 60, weapon: 'rifle', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 15 }, grenades: 3 },
     cyber: { health: 100, gold: 60, weapon: 'shotgun', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 100, shotgun: 20 }, grenades: 3 },
-    desert: { health: 100, gold: 80, weapon: 'laser', owned: ['pistol', 'rifle', 'laser'], clip: { pistol: 12, rifle: 50, laser: 30 }, reserve: { pistol: 36, rifle: 100, laser: 60 }, grenades: 3 }
+    desert: { health: 100, gold: 80, weapon: 'laser', owned: ['pistol', 'rifle', 'laser'], clip: { pistol: 12, rifle: 50, laser: 30 }, reserve: { pistol: 36, rifle: 100, laser: 60 }, grenades: 3 },
+    // Arctic Base: armoured Sentries in the galleries, Breach Infantry on the floor: the rifle and the shotgun.
+    'arctic-base': { health: 100, gold: 60, weapon: 'rifle', owned: ['pistol', 'rifle', 'shotgun'], clip: { pistol: 12, rifle: 50, shotgun: 5 }, reserve: { pistol: 36, rifle: 120, shotgun: 20 }, grenades: 3 }
   };
 
   // Five waves per destination, drawn only from that stage's registry entry
@@ -77,6 +79,15 @@
       { label: 'Ambush', mix: { 'jungle-dark-elf': 6, robot: 2 }, every: 1400 },
       { label: 'Sentinels', mix: { 'jungle-dark-elf': 7, robot: 3 }, every: 1300 },
       { label: 'Guardians wake', mix: { 'jungle-dark-elf': 8, robot: 4 }, every: 1200, final: true }
+    ],
+    // Arctic Base: Breach Infantry come over the snowfield and through the
+    // cargo door; Sentries take the galleries and press in.
+    'arctic-base': [
+      { label: 'Whiteout', mix: { zombie: 6 }, every: 1500 },
+      { label: 'Intake breach', mix: { zombie: 5, robot: 2 }, every: 1450 },
+      { label: 'Sentry line', mix: { robot: 4, zombie: 4 }, every: 1400 },
+      { label: 'Generator push', mix: { zombie: 7, robot: 3 }, every: 1250 },
+      { label: 'Radar lockdown', mix: { zombie: 7, robot: 5 }, every: 1150, final: true }
     ]
   };
   const SCALE = { easy: 0.75, normal: 1, hard: 1.3 };
@@ -224,6 +235,156 @@
     return mission(stage, 0, rooms, lanes, 2 * BAY + 284, 2, 3000, true);
   }
 
+  // ---------------------------------------------------------------------
+  // ARCTIC BASE: an authored outpost, read left to right. Four rooms of 1000:
+  //   tundra-approach  an exposed snowfield behind fence cover; a short
+  //                    exterior ledge by the outpost wall starts the upper route
+  //   cargo-intake     the cargo door (a choke point: the floor passes under its
+  //                    lintel; the blast-door leaf stays open, so there is no
+  //                    moving door to bypass) and the upper loading gallery over
+  //                    it; the resupply station (the start bay for Survival)
+  //   generator-hall   the floor route past the generators and the interior
+  //                    service catwalk around them, with a high maintenance deck
+  //   radar-control    the raised control deck and the radar platform above it,
+  //                    and the extraction airlock at the far end
+  // The upper and lower routes meet at six ladders and at the drops off the
+  // ledge and deck ends. A seed varies the fence and cover sockets, which
+  // lanes are live and which objective sockets are used; the rooms, their
+  // order and their routes never change. Starts by type: Survival at the
+  // resupply station; Capture the Flag and Infiltrate at the tundra end.
+  const ARCTIC = {
+    W: 4000,
+    rooms: [
+      { id: 'tundra-approach', label: 'Tundra approach', x: 0, style: 'open', painting: 'tundra-approach', exterior: true },
+      { id: 'cargo-intake', label: 'Cargo intake', x: 1000, style: 'deck', painting: 'cargo-intake' },
+      { id: 'generator-hall', label: 'Generator hall', x: 2000, style: 'deck', painting: 'generator-hall' },
+      { id: 'radar-control', label: 'Radar control and extraction', x: 3000, style: 'deck', painting: 'radar-control-and-extraction' }
+    ],
+    // Fence and cover sockets per room: [kind, x, w, h]; a seed keeps `keep` of each room's.
+    cover: {
+      'tundra-approach': { keep: [2, 3], sockets: [['barricade', 190, 66, 28], ['barricade', 360, 66, 28], ['barricade', 540, 66, 28], ['shield', 660, 44, 30]] },
+      'cargo-intake': { keep: [1, 2], sockets: [['crate', 1320, 46, 22], ['shield', 1800, 40, 30], ['crate', 1580, 46, 22]] },
+      'generator-hall': { keep: [2, 2], sockets: [['crate', 2230, 46, 22], ['shield', 2560, 40, 30], ['crate', 2760, 46, 22]] },
+      'radar-control': { keep: [1, 2], sockets: [['shield', 3380, 40, 30], ['crate', 3700, 46, 22], ['crate', 3200, 46, 22]] }
+    },
+    // Lane sockets: exterior (the snowfield), gallery (the upper routes) and interior floor; a seed keeps some of each.
+    lanes: {
+      exterior: { keep: [2, 3], sockets: [[40, L0, 'tundra-approach'], [270, L0, 'tundra-approach'], [470, L0, 'tundra-approach']] },
+      gallery: { keep: [3, 4], sockets: [[1880, L1, 'cargo-intake'], [2290, L1, 'generator-hall'], [2560, L2, 'generator-hall'], [3120, L1, 'radar-control'], [3330, L2, 'radar-control']] },
+      interior: { keep: [1, 2], sockets: [[2700, L0, 'generator-hall'], [3830, L0, 'radar-control']] }
+    },
+    // Objective sockets; a seed picks one of each list.
+    sockets: {
+      ctf: { playerBase: [[110, L0], [140, L0]], enemyBase: [[3860, L0], [3780, L0]] },
+      infiltrate: { targets: [[[1400, L1], [1860, L0]], [[2520, L2], [2240, L0], [2820, L1]], [[3320, L2], [3160, L1], [3650, L0]]], extract: [[3900, L0]] }
+    },
+    // Set dressing per room (index.js room decor: [layer, set:piece, x, base y, height, opts]).
+    // Back pieces are toned down; 'lit' pieces are landmarks (the cargo door,
+    // the resupply station, the extraction airlock); none is solid.
+    decor: {
+      'tundra-approach': [
+        ['back', 'arctic:floodlight', 110, L0, 120], ['back', 'arctic:floodlight', 610, L0, 120],
+        ['back', 'arctic:utility-sled', 430, L0, 36], ['back', 'arctic:frost-patch', 250, L0 + 3, 18], ['back', 'arctic:frost-patch', 720, L0 + 3, 16, { flip: true }],
+        ['back', 'kit:snowbank', 0, L0 + 2, 46], ['back', 'arctic:ice-cables', 820, L1 - 64, 26, { hang: true }],
+        ['back', 'kit:exterior-wall', 860, L1, 100]
+      ],
+      'cargo-intake': [
+        ['lit', 'kit:door-frame', 976, L0, 132], ['back', 'kit:door-leaf', 984, L1 - 96, 90],
+        ['back', 'arctic:supply-locker', 1090, L0, 62], ['lit', 'arctic:resupply-station', 1470, L0, 46],
+        ['back', 'arctic:utility-sled', 1640, L0, 32], ['back', 'arctic:ice-cables', 1380, L1 + 12, 24, { hang: true }],
+        ['back', 'kit:service-hatch', 1880, L1, 70]
+      ],
+      'generator-hall': [
+        ['back', 'arctic:battery-cabinet', 2130, L0, 64], ['back', 'arctic:heater', 2330, L0, 54],
+        ['back', 'arctic:radiator-steam', 2470, L0, 76, { alpha: 0.75 }], ['back', 'arctic:pipe-elbows', 2640, L0, 58],
+        ['back', 'arctic:battery-cabinet', 2940, L0, 64], ['back', 'kit:ceiling-strip', 2000, L2 - 80, 22, { w: 1000, tile: true, hang: true }]
+      ],
+      'radar-control': [
+        ['back', 'arctic:radar-dish', 3220, L2, 96], ['back', 'arctic:sample-rack', 3080, L0, 56],
+        ['back', 'arctic:floodlight', 3640, L1, 84], ['back', 'arctic:heater', 3300, L0, 50],
+        ['lit', 'arctic:airlock-panel', 3858, L0, 96]
+      ]
+    },
+    resupply: [1520, L0],
+    // Survival's start bay, by the resupply station; the others start at the tundra end.
+    starts: { survival: 1484, ctf: 124, infiltrate: 124 }
+  };
+  function arcticMission(seed, type = 'survival', safe = false) {
+    const rng = mulberry32((seed ^ hash(`ff:arctic-base:${VERSION}`)) >>> 0);
+    const r = () => (safe ? 0 : rng());
+    const choose = (list, [lo, hi]) => {
+      // Keep lo..hi of the list, picked by seed (the safe layout keeps the first lo).
+      const n = safe ? lo : lo + Math.floor(r() * (hi - lo + 1));
+      const order = list.map((v, i) => [safe ? i : r(), v]).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+      return order.slice(0, n);
+    };
+    const pickOne = list => list[safe ? 0 : Math.floor(r() * list.length)];
+    const solids = {
+      'tundra-approach': [['slab', 760, L1, 240]],
+      'cargo-intake': [['catwalk', 1000, L1, 940], ['wall', 1000, L1 + 10, 440]],
+      'generator-hall': [['catwalk', 2000, L1, 940], ['catwalk', 2380, L2, 300]],
+      'radar-control': [['slab', 3000, L1, 600], ['catwalk', 3200, L2, 260]]
+    };
+    const ladders = {
+      'tundra-approach': [[800, L1, L0]],
+      'cargo-intake': [[1250, L1, L0], [safe ? 1700 : pickOne([1660, 1700, 1740]), L1, L0]],
+      'generator-hall': [[2080, L1, L0], [2860, L1, L0], [2420, L2, L1]],
+      'radar-control': [[3520, L1, L0], [3240, L2, L1]]
+    };
+    const rooms = ARCTIC.rooms.map(def => {
+      const cov = ARCTIC.cover[def.id];
+      const kept = choose(cov.sockets, cov.keep).map(([kind, x, w, h]) => [kind, x, L0, w, h]);
+      return {
+        id: def.id, label: def.label, style: def.style, painting: def.painting, exterior: Boolean(def.exterior),
+        bounds: [def.x, 0, def.x + 1000, L0], floor: L0, ceiling: null,
+        solids: [...solids[def.id], ...kept], ladders: ladders[def.id], kind: def.id, recovery: def.id === 'cargo-intake',
+        decor: ARCTIC.decor[def.id]
+      };
+    });
+    const sx = ARCTIC.starts[type] ?? ARCTIC.starts.survival;
+    const lanes = [];
+    for (const group of Object.values(ARCTIC.lanes)) for (const [x, y, room] of choose(group.sockets, group.keep)) lanes.push({ x, y, room });
+    const fair = lanes.filter(l => Math.abs(l.x - (sx + 16)) >= 420);
+    const m = mission('arctic-base', seed, rooms, fair, sx, 1, ARCTIC.W, safe);
+    m.id = 'firefight-arctic-base';
+    m.map = 'arctic-base';
+    m.exit = { x0: 3860, x1: 3960, y: L0, label: 'EXTRACT' };
+    m.recovery = [ARCTIC.resupply, [1450, L1]];
+    m.upperSpan = [800, 3400];
+    m.edgeStart = sx < 600;
+    m.sockets = {
+      ctf: { enemyBase: pickOne(ARCTIC.sockets.ctf.enemyBase) },
+      infiltrate: { targets: ARCTIC.sockets.infiltrate.targets.map(pickOne), extract: ARCTIC.sockets.infiltrate.extract[0] }
+    };
+    // Capture the Flag: your base is a tundra socket (the start).
+    if (type === 'ctf') { const [bx] = pickOne(ARCTIC.sockets.ctf.playerBase); m.start = { x: bx - 16, y: L0 }; }
+    return m;
+  }
+
+  // The FIREFIGHT maps. The four campaign destinations keep their ids (so
+  // their arenas, unlocks, bests and saves are unchanged) and open on a
+  // campaign clear; standalone maps are open from the start. Each declares
+  // its name, preview, rooms, seed variation, art and audio, kit and enemy
+  // pool (existing enemy ids); `host` is the campaign stage whose roster and
+  // sprite sheets it borrows at run time.
+  const MAPS = {
+    station: { id: 'station', name: 'Space Station', campaign: 'station' },
+    jungle: { id: 'jungle', name: 'Jungle Planet', campaign: 'jungle' },
+    cyber: { id: 'cyber', name: 'CyberCity', campaign: 'cyber' },
+    desert: { id: 'desert', name: 'Ancient Planet Ruins', campaign: 'desert' },
+    'arctic-base': {
+      id: 'arctic-base', name: 'Arctic Base', standalone: true, host: 'station', group: 'arctic-base',
+      preview: 'assets/environments/arctic-base/preview.webp',
+      rooms: ARCTIC.rooms.map(r => ({ id: r.id, label: r.label, painting: r.painting, exterior: Boolean(r.exterior) })),
+      seedVariation: 'fence and cover sockets, live lanes (exterior, gallery, interior), a cargo ladder and the objective sockets; the rooms and routes are fixed',
+      art: { env: 'arctic-base', props: 'arctic-props', paintings: true, parallax: ['far', 'mid', 'near'], wisps: true },
+      audio: { music: 'play', exterior: 'wind', interior: 'machinery', cue: 'radar-ping' },
+      kit: KITS['arctic-base'], enemies: ['zombie', 'robot'],
+      generate: arcticMission, safe: type => arcticMission(0, type, true)
+    }
+  };
+  const MAP_IDS = Object.keys(MAPS);
+
   // Arena checks beyond the mission validator, on its built layout and graph:
   // two connected routes (the floor, and the upper platforms end to end
   // without touching it), a loop (the upper route meets the floor at ladders
@@ -244,7 +405,8 @@
       const seen = new Set([left.id]), queue = [left.id];
       while (queue.length) for (const e of edges[queue.shift()]) if (e.safe && upperIds.has(e.to) && !seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
       if (!seen.has(right.id)) reasons.push(`upper route breaks between ${Math.round(left.x0)} and ${Math.round(right.x1)}`);
-      if (left.x0 > BAY || right.x1 < m.world.width - BAY) reasons.push('upper route does not span the arena');
+      const span = m.upperSpan || [BAY, m.world.width - BAY];
+      if (left.x0 > span[0] || right.x1 < span[1]) reasons.push('upper route does not span the arena');
     }
     const joins = layout.ladders.filter(l => Math.abs(l.bottom - L0) < 1).map(l => l.x).sort((a, b) => a - b);
     if (joins.length < 2 || joins.at(-1) - joins[0] < BAY) reasons.push('no loop: fewer than two floor ladders a bay apart');
@@ -252,7 +414,8 @@
     if (m.lanes.some(l => Math.abs(l.x - start) < 420)) reasons.push('a lane within 420 of the start');
     const mapped = (layout.encounters || []);
     if (mapped.length !== m.lanes.length) reasons.push(`lanes off the navigation regions (${mapped.length}/${m.lanes.length})`);
-    if (m.lanes.length < 3 || !m.lanes.some(l => l.x < start) || !m.lanes.some(l => l.x > start)) reasons.push('too few lanes, or all on one side');
+    // (A map may start a type at one end of the arena: then its lanes are all on one side.)
+    if (m.lanes.length < 3 || (!m.edgeStart && (!m.lanes.some(l => l.x < start) || !m.lanes.some(l => l.x > start)))) reasons.push('too few lanes, or all on one side');
     const startS = SS.surfaceUnder(surfaces, start - 16, 32, m.start.y);
     const fromStart = startS ? SS.reach(edges, startS.id, false, true) : new Set();
     for (const [x, y] of m.recovery) {
@@ -380,6 +543,8 @@
       }
       return out;
     };
+    // An authored socket [x, y] as a point on its surface.
+    const socket = ([x, y]) => { const su = SS.surfaceUnder(layout.graph.surfaces, x - 16, 32, y); return { x, y, region: su ? su.id : null }; };
     // Defender posts on the routes into their base: ladder heads and feet
     // nearby (where the player climbs in), the floor on the approach from the
     // player's side, then the base itself. Each is tagged with its route.
@@ -405,16 +570,19 @@
       // walk: they climb ladders and drop, but don't jump between platforms),
       // as far from yours as the arena allows.
       const far = list.filter(p => p.y === m.start.y && farther(p) >= PLACE.minBaseDistance).sort((a, b) => farther(b) - farther(a));
-      const enemyBase = far[0] || null;
+      // An authored map names its base sockets (the seed picked one).
+      const enemyBase = m.sockets?.ctf ? socket(m.sockets.ctf.enemyBase) : far[0] || null;
       const posts = enemyBase ? routePosts(enemyBase, 4) : [];
       objectives = { side, playerBase, enemyBase, posts, raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]) };
     } else {
       // Terminals on the far side, nearest first and spaced apart; then
       // extraction near the other end, so the run crosses the arena twice.
       const pool = list.filter(p => farther(p) >= PLACE.minTargetFromStart).sort((a, b) => farther(a) - farther(b));
+      const authored = m.sockets?.infiltrate;
       const span = pool.length ? farther(pool.at(-1)) - farther(pool[0]) : 0;
       const targets = [];
-      for (let k = 0; k < RULES.infiltrate.TARGETS; k++) {
+      if (authored) targets.push(...authored.targets.map(socket));
+      for (let k = targets.length; k < RULES.infiltrate.TARGETS; k++) {
         // Aim at evenly spread distances; take the nearest spot to the aim that keeps the spacing, preferring a change of height.
         const aim = (pool.length ? farther(pool[0]) : 0) + span * (k / Math.max(1, RULES.infiltrate.TARGETS - 1));
         const cands = pool.filter(p => targets.every(t => Math.abs(t.x - p.x) >= PLACE.minTargetSpacing))
@@ -424,7 +592,7 @@
       targets.sort((a, b) => farther(a) - farther(b));
       for (const t of targets) t.posts = postsNear(t, RULES.infiltrate.guards.hard, 300, [t]);
       const ex = side > 0 ? PLACE.extractInset : W - PLACE.extractInset;
-      const extract = list.filter(p => p.y === m.start.y && (p.x - sx) * side < 0).sort((a, b) => Math.abs(a.x - ex) - Math.abs(b.x - ex))[0] || null;
+      const extract = authored?.extract ? socket(authored.extract) : list.filter(p => p.y === m.start.y && (p.x - sx) * side < 0).sort((a, b) => Math.abs(a.x - ex) - Math.abs(b.x - ex))[0] || null;
       // Where guards hold once the alarm sounds: the approaches to extraction.
       const extractPosts = extract ? list.filter(p => Math.abs(p.x - extract.x) <= 340 && Math.abs(p.x - extract.x) >= 80 && Math.abs(p.x - sx) >= 300)
         .sort((a, b) => Math.abs(a.x - extract.x) - Math.abs(b.x - extract.x)).filter((p, i, arr) => arr.slice(0, i).every(q => Math.abs(q.x - p.x) >= 70 || q.y !== p.y)).slice(0, 3) : [];
@@ -464,11 +632,14 @@
   // Always returns a layout.
   const ATTEMPTS = 6;
   function build(stage, seed, SS, config, type = 'survival') {
+    // `stage` is a map id (the campaign destinations' ids are their map ids).
+    const map = MAPS[stage] || MAPS.station;
+    const gen = s => (map.generate ? map.generate(s, type) : generate(map.id, s));
     const tried = [];
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       const s = attempt ? (seed + Math.imul(attempt, 0x9E3779B9)) >>> 0 : seed >>> 0;
       try {
-        const m = generate(stage, s);
+        const m = gen(s);
         const layout = SS.buildAuthored(m, config, { validate: true });
         const reasons = checkArena(layout, m, SS);
         if (!reasons.length) {
@@ -480,7 +651,7 @@
         tried.push({ seed: s, reasons: reasons.slice(0, 3) });
       } catch (error) { tried.push({ seed: s, reasons: [error.message] }); }
     }
-    const m = safeArena(stage);
+    const m = map.safe ? map.safe(type) : safeArena(map.id);
     const layout = SS.buildAuthored(m, config, { validate: true });
     const placed = placeObjectives(type, m, layout, SS);
     return { layout, mission: m, seed, type, objectives: placed.ok ? placed.objectives : floorObjectives(type, m, layout), placementFallback: !placed.ok, attempt: ATTEMPTS, fallback: true, tried };
@@ -514,6 +685,6 @@
     });
   }
 
-  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, TYPES, RULES, PLACE, generate, safeArena, checkArena, build, schedule, roster, spots, placeObjectives, checkObjectives, floorObjectives, mulberry32 };
+  root.SpaceFirefight = { VERSION, WAVE_COUNT, KITS, WAVES, MAPS, MAP_IDS, ARCTIC, arcticMission, SCALE, ALIVE_CAP, INTERMISSION_MS, INTRO_MS, STAGE, TYPES, RULES, PLACE, generate, safeArena, checkArena, build, schedule, roster, spots, placeObjectives, checkObjectives, floorObjectives, mulberry32 };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.SpaceFirefight;
 })(typeof window !== 'undefined' ? window : globalThis);

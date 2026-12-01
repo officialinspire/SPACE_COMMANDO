@@ -3,6 +3,7 @@
 
     python3 tools/pack-art.py            write the atlases and update the manifests
     python3 tools/pack-art.py --check    print the packed pieces, write nothing
+    python3 tools/pack-art.py --only=arctic   only the Arctic Base FIREFIGHT set
 
 Needs Pillow, NumPy and SciPy. The source PNGs are never modified.
 
@@ -94,6 +95,99 @@ LEADER = {
         'rise': [[15, 400]],
     },
 }
+
+
+# ---------------------------------------------------------------- Arctic Base (FIREFIGHT map)
+# assets/environments/arctic-base/source (see its Asset-guide.txt). Rectangles
+# are the alpha components found on each sheet, padded to keep the snow and
+# frost fringes; each piece keeps only its own component.
+ARCTIC_SRC = 'assets/environments/arctic-base/source'
+ARCTIC_TERRAIN = {
+    'src': ARCTIC_SRC + '/C-terrain/terrain-and-structures.png',
+    'out': 'assets/environments/arctic-base/terrain.webp',
+    'scale': 0.5,
+    'pieces': {
+        'deck-straight': [0, 60, 345, 185], 'deck-left-cap': [345, 60, 295, 185], 'deck-right-cap': [640, 60, 295, 185],
+        'grated-floor': [935, 120, 330, 120], 'ceiling-strip': [1275, 115, 344, 115],
+        'exterior-wall': [0, 300, 350, 315], 'ladder': [430, 335, 130, 290], 'service-hatch': [636, 362, 275, 250],
+        'catwalk': [916, 420, 355, 160], 'ramp': [1270, 393, 349, 200],
+        'snowbank': [0, 760, 335, 170], 'door-frame': [330, 680, 325, 255], 'door-leaf': [657, 717, 264, 223],
+        'low-cover': [935, 770, 329, 160], 'tall-barrier': [1287, 701, 329, 230],
+    },
+}
+ARCTIC_PROPS = {
+    'src': ARCTIC_SRC + '/D-props/props-objectives-and-effects.png',
+    'out': 'assets/environments/arctic-base/props.webp',
+    'scale': 0.5,
+    'pieces': {
+        'radar-dish': [4, 8, 318, 298], 'pipe-elbows': [317, 40, 253, 266], 'floodlight': [600, 22, 192, 290],
+        'airlock-panel': [817, 60, 301, 245], 'heater': [1144, 75, 256, 232],
+        'battery-cabinet': [16, 320, 244, 254], 'sample-rack': [285, 345, 264, 229], 'utility-sled': [548, 410, 307, 163],
+        'supply-locker': [863, 330, 238, 243], 'ice-cables': [1107, 385, 293, 172],
+        'frost-patch': [9, 690, 266, 145], 'low-wisp': [280, 670, 270, 151], 'radiator-steam': [585, 590, 202, 254],
+        'resupply-station': [829, 625, 314, 219], 'flag-neutral': [1147, 580, 233, 266],
+        'flag-cyan': [19, 849, 233, 262], 'flag-amber': [279, 849, 233, 262],
+        'terminal-on': [527, 896, 303, 212], 'terminal-off': [840, 896, 304, 212], 'ice-particles': [1150, 860, 250, 250],
+    },
+}
+# Opaque paintings and the parallax layers: resized whole (no atlas).
+ARCTIC_IMAGES = {
+    'rooms/tundra-approach.webp': ('A-rooms/tundra-approach.png', (1280, 720), 78),
+    'rooms/cargo-intake.webp': ('A-rooms/cargo-intake.png', (1280, 720), 78),
+    'rooms/generator-hall.webp': ('A-rooms/generator-hall.png', (1280, 720), 78),
+    'rooms/radar-control-and-extraction.webp': ('A-rooms/radar-control-and-extraction.png', (1280, 720), 78),
+    'far.webp': ('B-parallax/far-mountains.png', (1280, 427), 80),
+    'mid.webp': ('B-parallax/mid-outpost.png', (1280, 427), 82),
+    'near.webp': ('B-parallax/near-framing.png', (1280, 427), 82),
+    'preview.webp': ('E-preview/map-select-preview.png', (960, 540), 80),
+}
+ARCTIC_WISPS = ['wisp-01.png', 'wisp-02.png', 'wisp-03.png', 'wisp-04.png']
+
+
+def pack_arctic(report):
+    """The Arctic Base runtime set: rooms, parallax, preview, wisps, and the
+    terrain and prop atlases. Returns the manifest level entry."""
+    base = ROOT / 'assets/environments/arctic-base'
+    level = {'kind': 'firefight-map', 'rooms': {}, 'parallax': {}}
+    for rel, (src, size, q) in ARCTIC_IMAGES.items():
+        im = Image.open(ROOT / ARCTIC_SRC / src)
+        im = im.convert('RGBA' if im.mode == 'RGBA' else 'RGB').resize(size, Image.LANCZOS)
+        if not CHECK:
+            path = base / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            im.save(path, 'WEBP', quality=q, alpha_quality=88, method=6)
+            report.append(f'arctic-base/{rel}: {size[0]}x{size[1]}, {path.stat().st_size // 1024} KB')
+        key = Path(rel).stem
+        if rel.startswith('rooms/'): level['rooms'][key] = 'arctic-base/' + rel
+        elif key == 'preview': level['preview'] = 'arctic-base/' + rel
+        else: level['parallax'][key] = 'arctic-base/' + rel
+    # Wisps: each trimmed to its alpha and halved, packed in one strip.
+    wisps = {}
+    for f in ARCTIC_WISPS:
+        im = Image.open(ROOT / ARCTIC_SRC / 'B-parallax/wisp-sprites' / f).convert('RGBA')
+        a = np.array(im); a[a[..., 3] < 6] = 0
+        ys, xs = np.nonzero(a[..., 3]); im = Image.fromarray(a[ys.min():ys.max() + 1, xs.min():xs.max() + 1])
+        wisps[Path(f).stem] = im.resize((round(im.width * 0.4), round(im.height * 0.4)), Image.LANCZOS)
+    pos, size = shelf_pack(wisps, 1200)
+    sheet = Image.new('RGBA', size, (0, 0, 0, 0))
+    for k, im in wisps.items(): sheet.paste(im, pos[k])
+    if not CHECK:
+        n = save_webp(sheet, 'assets/environments/arctic-base/wisps.webp', quality=80)
+        report.append(f'arctic-base/wisps.webp: {size[0]}x{size[1]}, {n // 1024} KB')
+    level['wisps'] = {'image': 'arctic-base/wisps.webp', 'sprites': {k: [pos[k][0], pos[k][1], wisps[k].width, wisps[k].height] for k in wisps}}
+    for key, spec in (('objects', ARCTIC_TERRAIN), ('props', ARCTIC_PROPS)):
+        sheet, size, rects = pack_set(spec, max_w=1400)
+        if not CHECK:
+            n = save_webp(sheet, spec['out'], quality=84)
+            report.append(f"{spec['out']}: {size[0]}x{size[1]}, {n // 1024} KB, {len(rects)} pieces")
+        else:
+            report.append(f"{spec['out']}: " + ', '.join(f'{k} {v[2]}x{v[3]}' for k, v in rects.items()))
+        level[key] = str(Path(spec['out']).relative_to('assets/environments'))
+        level[key + 'Size'] = list(size)
+        level['sprites' if key == 'objects' else 'propSprites'] = rects
+    level['background'] = level['parallax']['far']
+    level['backgroundSize'] = [1280, 427]
+    return level
 
 
 def components(alpha):
@@ -209,6 +303,16 @@ def main():
     report = []
     env_manifest_path = ROOT / 'assets/environments/manifest.json'
     manifest = json.loads(env_manifest_path.read_text())
+    # --only=arctic: just the Arctic Base set (the others are left as they are).
+    if '--only=arctic' in sys.argv:
+        level = pack_arctic(report)
+        # The prop atlas is a decor set (room decor names `arctic:<piece>`).
+        manifest['sets']['arctic-props'] = {'image': level.pop('props'), 'size': level.pop('propsSize'), 'sourceScale': ARCTIC_PROPS['scale'], 'sprites': level.pop('propSprites')}
+        manifest['levels']['arctic-base'] = level
+        if not CHECK:
+            env_manifest_path.write_text(json.dumps(manifest, indent=1) + '\n')
+        print('\n'.join(report))
+        return
     sets = {}
     for set_id, spec in (('industrial-props', PROPS), ('cyberpunk-city-strips', CYBER), ('desert-temple-ruins-strips', DESERT)):
         sheet, size, rects = pack_set(spec)
@@ -219,6 +323,7 @@ def main():
         else:
             report.append(f'{rel}: {size[0]}x{size[1]}: ' + ', '.join(f'{k} {v[2]}x{v[3]}' for k, v in rects.items()))
         sets[set_id] = {'image': str(Path(rel).relative_to('assets/environments')), 'size': list(size), 'sourceScale': spec['scale'], 'sprites': rects}
+    if 'arctic-props' in manifest.get('sets', {}): sets['arctic-props'] = manifest['sets']['arctic-props']
     manifest['sets'] = sets
     sheet, size, clips = pack_leader(LEADER)
     if not CHECK:

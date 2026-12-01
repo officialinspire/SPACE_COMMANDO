@@ -395,7 +395,7 @@ window.__bot = (opts) => {
       // The title's FIREFIGHT setup screen: destination, game type, Start (through the DOM on a phone, as a tap would).
       await ev(`handleMenuInput({ key: 'Escape' }); syncMenu(); 1`); await page.waitForTimeout(200);
       await page.locator('.menu-layer .menu-row', { hasText: 'FIREFIGHT' }).first().click(); await page.waitForTimeout(250); await fits('firefight setup');
-      const names = { station: 'Space Station', jungle: 'Jungle Planet', cyber: 'CyberCity', desert: 'Ancient Planet Ruins' };
+      const names = { station: 'Space Station', jungle: 'Jungle Planet', cyber: 'CyberCity', desert: 'Ancient Planet Ruins', 'arctic-base': 'Arctic Base' };
       const typeName = { survival: 'Survival Waves', ctf: 'Capture the Flag', infiltrate: 'Infiltrate and Destroy' }[ffType];
       await page.evaluate(([d, t]) => { [...document.querySelectorAll('.ff-dest')].find(b => b.textContent.startsWith(d)).click(); [...document.querySelectorAll('.ff-type')].find(b => b.textContent.startsWith(t)).click(); document.querySelector('.ff-start').click(); }, [names[stage], typeName]);
     } else if (mode === 'firefight') {
@@ -460,7 +460,8 @@ window.__bot = (opts) => {
   if (globalThis.__overflow?.length) { console.log('OVERFLOW: ' + globalThis.__overflow.join(' · ')); process.exitCode = 1; }
   console.log('\n' + JSON.stringify(results.map(r => ({ stage, profile, branch: r.branch, deaths: r.deaths, segments: r.segments, rooms: r.rooms, total: r.total, escapeLeft: r.escapeLeft, kills: r.kills, types: r.types, end: r.end, stuck: r.stuck }))));
   // Cleared, without errors, and only the stage's own enemies.
-  const allowed = sb.SpaceStory.ENEMIES[stage];
+  // (A standalone FIREFIGHT map fields its host stage's roster: Arctic Base, the Station's.)
+  const allowed = sb.SpaceStory.ENEMIES[stage] || (stage === 'arctic-base' ? sb.SpaceStory.ENEMIES.station : undefined);
   const foreign = results.flatMap(r => Object.keys(r.types).filter(t => allowed && !allowed.includes(t)));
   if (foreign.length) console.log('FOREIGN ENEMIES: ' + foreign.join(', '));
   // Campaign pressure comes only from authored room budgets: no spawn without an encounter.
