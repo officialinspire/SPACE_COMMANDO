@@ -1,0 +1,38 @@
+NEO HONG KONG / SPACE COMMANDO FIREFIGHT
+
+A-rooms
+Four opaque 2560 × 1440 background paintings for the street market, service
+alley, bridge and transit underpass, and rooftop relay and extraction yard.
+
+B-parallax
+Three standalone transparent layers. Composite the towers, residential
+blocks and transit, and awning framing in far-to-near order behind the
+playable terrain. Rain, steam, glint, sparks and light cones are movable
+effects. Use the individual PNGs or repack from the source effects sheet.
+
+C-terrain
+Transparent surface and structure atlas. Keep collision geometry separate
+from the art. Align the deck and caps along their asphalt lip. Align the
+movable shutter to the opening in its frame.
+
+D-props
+Transparent decor, objective-state, and effect atlas. Set a shared ground
+anchor for all three flag states and a shared base anchor for both relay
+states. Crop sprites using their actual artwork bounds.
+
+E-preview
+Opaque 960 × 540 map-selector thumbnail.
+
+C-terrain atlas, visual order from left to right
+1. Left street cap · straight street deck · right street cap · building base · tenant wall
+2. Storefront opening · roller shutter frame · movable shutter leaf · stairs · roof slab
+3. Maintenance ladder · fire-escape landing · enclosed bridge · drainage edge · utility cover
+
+B-parallax effects sheet
+1. Rain · steam · puddle glint
+2. Amber sparks · cool light cone · jade light cone
+
+D-props atlas, visual order from left to right
+1. Delivery crates · vending kiosk · AC units · awning · meters · rain gutter · dish
+2. Water tank · junction box · blank neon panels · luggage cart · puddle glint · vent steam · sparks
+3. Light cone · resupply kiosk · neutral flag · jade flag · magenta flag · relay intact · relay disabled
