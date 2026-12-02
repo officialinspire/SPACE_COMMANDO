@@ -445,13 +445,15 @@ body[data-effects="reduced"] .title-light { display: none; }
 .waypoint[aria-pressed="true"] .wp-label { border-color: var(--cyan); background: #142228f0; }
 .waypoint:focus-visible { outline: none; }
 .waypoint:focus-visible .wp-marker { outline: 2px solid var(--cyan); outline-offset: 3px; }
-.star-map.no-art { aspect-ratio: auto; border: 0; background: transparent; overflow: visible; }
-.star-map.no-art .map-plane { position: static; width: auto; transform: none; }
-.star-map.no-art .star-map-art, .star-map.no-art .map-route { display: none; }
-.star-map.no-art .waypoints { display: grid; gap: 5px; }
-.star-map.no-art .waypoint { position: static; transform: none; max-width: none; width: 100%; }
-.star-map.no-art .wp-marker { width: 28px; height: 28px; }
-.star-map.no-art .wp-label { flex: 1; display: flex; justify-content: space-between; align-items: center; }
+.star-map:is(.no-art, .as-list) { aspect-ratio: auto; border: 0; background: transparent; overflow: visible; }
+.star-map:is(.no-art, .as-list) .map-plane { position: static; width: auto; transform: none; }
+.star-map.no-art .star-map-art, .star-map:is(.no-art, .as-list) .map-route { display: none; }
+.star-map.as-list:not(.no-art) { border: 1px solid var(--line); padding: 4px; overflow: hidden; background: #04060a; }
+.star-map.as-list:not(.no-art) .star-map-art { object-fit: cover; opacity: .48; }
+.star-map:is(.no-art, .as-list) .waypoints { display: grid; gap: 5px; }
+.star-map:is(.no-art, .as-list) .waypoint { position: static; transform: none; max-width: none; width: 100%; }
+.star-map:is(.no-art, .as-list) .wp-marker { width: 28px; height: 28px; }
+.star-map:is(.no-art, .as-list) .wp-label { flex: 1; display: flex; justify-content: space-between; align-items: center; }
 /* Missing map art: the existing title art behind a legible list. */
 .menu-layer.map-fallback { background: #0b1118 url("assets/ui/orbital-breach.webp") right center / cover no-repeat; }
 .menu-layer.map-fallback::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, #07090df2, #07090db8 70%, #07090d66); }
@@ -469,22 +471,11 @@ body[data-effects="reduced"] .title-light { display: none; }
 .map-text { color: var(--muted); }
 /* Campaign Continue (amber, primary) and Quickplay (cyan outline, separate run) read differently. */
 .map-actions .menu-row { min-height: 52px; flex-wrap: wrap; row-gap: 0; }
-.map-actions .menu-row::before {
-  width: 100%;
-  font-family: var(--display);
-  font-weight: 700;
-  font-size: 12px;
-  letter-spacing: .14em;
-  text-transform: uppercase;
-}
-.map-actions .action-campaign::before { content: "Campaign"; color: #5a3d0f; }
-.map-actions .action-quickplay::before { content: "Quickplay · separate run"; color: var(--cyan); }
-.map-actions .action-campaign { background: var(--amber); border-color: var(--amber-strong); color: var(--amber-ink); font-weight: 700; }
-.map-actions .action-campaign .menu-detail { color: #4a3413; }
-.map-actions .action-campaign:hover { background: var(--amber-strong); }
+.map-panel .action-campaign { background: var(--amber); border-color: var(--amber-strong); color: var(--amber-ink); font-weight: 700; }
+.map-panel .action-campaign .menu-detail { color: #4a3413; }
+.map-panel .action-campaign:hover { background: var(--amber-strong); }
 .map-actions .action-quickplay { background: #10191c; border: 1px solid #4f8e91; color: #dff8f9; }
 .map-actions .action-quickplay .menu-detail { color: #a9d9db; }
-.map-actions .action-firefight::before { content: "FIREFIGHT · wave survival"; color: #ff9f86; }
 .map-actions .action-firefight { background: #1c1112; border: 1px solid #a2554b; color: #ffe3dc; }
 .map-actions .action-firefight .menu-detail { color: #f0b3a8; }
 .map-actions .action-back { min-height: 44px; }
@@ -496,13 +487,13 @@ body[data-effects="reduced"] .title-light { display: none; }
    so Campaign Continue stays on screen. */
 @media (orientation: portrait) {
   .map-body { grid-template-columns: 1fr; }
-  .star-map:not(.no-art) { width: 100%; aspect-ratio: 5 / 6; max-height: 54vh; }
-  .star-map:not(.no-art) .map-plane { inset: 0 auto 0 50%; aspect-ratio: 16 / 9; transform: translateX(-50%); }
+  .star-map:not(.no-art, .as-list) { width: 100%; aspect-ratio: 5 / 6; max-height: 54vh; }
+  .star-map:not(.no-art, .as-list) .map-plane { inset: 0 auto 0 50%; aspect-ratio: 16 / 9; transform: translateX(-50%); }
 }
 /* Short portrait phones: a shorter crop and no flavour paragraph, so
    Campaign Continue and Quickplay stay on screen without scrolling. */
 @media (orientation: portrait) and (max-height: 760px) {
-  .star-map:not(.no-art) { max-height: 38vh; }
+  .star-map:not(.no-art, .as-list) { max-height: 38vh; }
 }
 @media (orientation: landscape) and (max-width: 760px) {
   .map-body { grid-template-columns: minmax(0, 1.25fr) minmax(200px, 1fr); gap: 8px; }
@@ -1027,8 +1018,8 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .star-map .waypoint[data-side="left"] .wp-label { text-align: right; }
 .star-map .wp-label { background: #0b0e12e6; border-color: #3a434d; }
 .star-map .wp-label .menu-detail { font-family: var(--display); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.star-map.no-art .waypoint, .star-map.no-art .waypoint[data-side="left"] { transform: none; flex-direction: row; max-width: none; }
-.star-map.no-art .waypoint .wp-marker { width: 28px; height: 28px; }
+.star-map:is(.no-art, .as-list) .waypoint, .star-map:is(.no-art, .as-list) .waypoint[data-side="left"] { transform: none; flex-direction: row; max-width: none; }
+.star-map:is(.no-art, .as-list) .waypoint .wp-marker { width: 28px; height: 28px; }
 /* Selected briefing reads as the active dossier. */
 .map-brief { position: relative; border-top: 2px solid var(--cyan); }
 .map-brief::before {
@@ -1120,10 +1111,10 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .star-map .wp-extra { display: none; }
 }
 @media (orientation: portrait) {
-  .star-map:not(.no-art) .wp-label { max-width: 86px; }
+  .star-map:not(.no-art, .as-list) .wp-label { max-width: 86px; }
 }
 @container star-map (max-width: 290px) {
-  .star-map:not(.no-art) .wp-label { max-width: 64px; }
+  .star-map:not(.no-art, .as-list) .wp-label { max-width: 64px; }
 }
 /* Short landscape: the briefing keeps the objective and drops the flavour
    paragraph, so Campaign Continue and Quickplay stay on screen. */
@@ -1294,8 +1285,8 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .views-tabbed .shop-grid { grid-template-columns: 1fr; }
 .views-tabbed .shop-group h3 { display: none; }
 .views-tabbed.map-panel .map-body { grid-template-columns: 1fr; }
-.views-tabbed .star-map:not(.no-art) { --map-aspect: 1.7778; width: min(100%, calc(var(--view-room, 54vh) * var(--map-aspect))); max-height: none; margin-inline: auto; }
-@media (orientation: portrait) { .views-tabbed .star-map:not(.no-art) { --map-aspect: .8333; } }
+.views-tabbed .star-map:not(.no-art, .as-list) { --map-aspect: 1.7778; width: min(100%, calc(var(--view-room, 54vh) * var(--map-aspect))); max-height: none; margin-inline: auto; }
+@media (orientation: portrait) { .views-tabbed .star-map:not(.no-art, .as-list) { --map-aspect: .8333; } }
 .map-footer { margin-top: 6px; }
 .credits-roll section[hidden] + section { margin-top: 0; }
 /* Compact tier, for very short screens: tighter spacing, the kicker line
@@ -1309,15 +1300,56 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 /* Long action details (a locked FIREFIGHT's reason) wrap rather than run off a narrow screen. */
 .map-actions .menu-detail, .map-footer .menu-detail { white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .map-footer .menu-row { flex-wrap: wrap; row-gap: 0; }
+/* Landscape leaves a full chart and briefing side by side. The footer carries
+   the primary action even when the two panes need tabs. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .map-panel, .ff-panel { padding: 8px 12px; }
+  .map-panel > .kicker, .ff-panel > .kicker { display: none; }
+  .map-panel h2, .ff-panel h2 { font-size: 20px; margin-bottom: 4px; padding-bottom: 3px; }
+  .map-panel .map-body { gap: 8px; }
+  .map-panel.views-merged .map-body { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .map-panel.views-merged .star-map:not(.no-art, .as-list) {
+    aspect-ratio: auto;
+    min-height: clamp(184px, 56dvh, 280px);
+    align-self: stretch;
+  }
+  .map-panel.views-merged .star-map:not(.no-art, .as-list) .map-plane {
+    inset: 0 auto 0 50%;
+    min-width: 100%;
+    height: 100%;
+    aspect-ratio: 16 / 9;
+    transform: translateX(-50%);
+  }
+  .map-panel.views-merged .star-map:not(.no-art, .as-list) .waypoint { --ring: clamp(44px, calc(var(--r) * 2 * 100cqw + 2px), 52px); }
+  .map-side { gap: 5px; }
+  .map-brief { padding: 5px 8px; }
+  .map-brief::before { display: none; }
+  .map-brief p { margin: 2px 0; font-size: 12.5px; line-height: 1.22; }
+  .map-brief .map-status { font-size: 13px !important; letter-spacing: .06em; }
+  .map-actions .menu-row { display: grid; gap: 2px; align-content: center; min-height: 44px; padding: 4px 8px; font-size: 14px; line-height: 1.15; }
+  .map-actions .menu-detail { text-align: left; }
+  .map-footer:has(.action-campaign) { margin-top: 4px; grid-template-columns: minmax(0, 3fr) minmax(85px, 1fr); }
+  .map-footer .action-campaign { min-height: 44px; }
+}
 .shop-footer { flex-wrap: wrap; }
 .shop-footer .menu-pager { flex: 1 1 260px; margin: 0; }
 
 /* --------------------------------------------------- FIREFIGHT setup */
 .ff-panel { width: min(100%, 980px); }
-.ff-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr); gap: 14px; align-items: start; }
+.ff-body {
+  display: grid;
+  grid-template-areas: "preview how" "where how";
+  grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr);
+  grid-template-rows: auto 1fr;
+  gap: 6px 14px;
+  align-items: start;
+}
+.ff-controls { display: contents; }
+.ff-where { grid-area: where; }
+.ff-how { grid-area: how; }
 .ff-col { display: grid; gap: 6px; min-width: 0; align-content: start; }
 .ff-head { margin: 0; font-family: var(--display); font-size: 13px; letter-spacing: .1em; text-transform: uppercase; color: var(--cyan); }
-.ff-preview { margin: 0; display: grid; gap: 4px; }
+.ff-preview { grid-area: preview; margin: 0; display: grid; gap: 4px; min-width: 0; }
 /* The preview keeps 16:9 and never takes more than about a third of the screen's height. */
 .ff-frame {
   position: relative; overflow: hidden; aspect-ratio: 16 / 9;
@@ -1329,7 +1361,8 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .ff-layer { object-fit: cover; user-select: none; -webkit-user-drag: none; }
 .ff-frame:not(.has-art) .ff-layers { opacity: 0; }
 .ff-frame.has-art .ff-layers { opacity: 1; transition: opacity .2s ease; }
-.ff-frame[data-locked="true"] .ff-layers { filter: grayscale(.85) brightness(.45); }
+@media (prefers-reduced-motion: reduce) { .ff-frame.has-art .ff-layers { transition: none; } }
+.ff-frame[data-locked="true"] .ff-layers { filter: grayscale(.55) brightness(.65); }
 /* Missing art: a labelled stand-in, the destination still named. */
 .ff-missing { display: none; position: absolute; inset: 0; margin: 0; place-content: center; text-align: center; padding: 8px; color: var(--muted);
   font-family: var(--display); letter-spacing: .06em; text-transform: uppercase; font-size: 13px;
@@ -1353,7 +1386,16 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .ff-footer .menu-detail { white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .ff-start[aria-disabled="true"] { background: #2a2620; border-color: #5b4d36; color: #b8ab95; cursor: not-allowed; }
 .ff-start[aria-disabled="true"] .menu-detail { color: #d9b77a; }
-.views-tabbed.ff-panel .ff-body { grid-template-columns: 1fr; }
+.views-tabbed.ff-panel .ff-body {
+  grid-template-areas: "preview" "content";
+  grid-template-columns: 1fr;
+  grid-template-rows: auto;
+}
+.views-tabbed.ff-panel .ff-controls { grid-area: content; display: flex; flex-direction: column; min-width: 0; }
+@media (orientation: portrait) {
+  .views-tabbed.ff-panel .ff-body:has(.ff-where[hidden]) { grid-template-areas: "content"; }
+  .views-tabbed.ff-panel .ff-body:has(.ff-where[hidden]) .ff-preview { display: none; }
+}
 .views-tabbed.ff-panel .ff-head { display: none; }
 @media (orientation: landscape) and (max-height: 430px) {
   .ff-frame { width: min(100%, calc(30vh * 16 / 9)); }
@@ -1361,22 +1403,36 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
   .ff-type-text { font-size: 12px; }
 }
 .menu-compact .ff-footer .menu-row { min-height: 44px; }
-/* Short landscape (phones on their side), tabbed: the preview sits beside the destinations. */
-@media (orientation: landscape) and (max-height: 500px) {
-  .views-tabbed.ff-panel .ff-where { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); column-gap: 10px; align-items: start; }
-  .views-tabbed.ff-panel .ff-preview { grid-column: 1; grid-row: 1 / span 6; }
-  .views-tabbed.ff-panel .ff-dests { grid-column: 2; grid-row: 1; }
-  .views-tabbed.ff-panel .ff-frame { width: 100%; margin-inline: 0; }
-  /* The label rides on the image, so it costs no height. */
-  .views-tabbed.ff-panel .ff-preview { position: relative; justify-self: start; width: min(100%, calc(25vh * 16 / 9)); }
-  .views-tabbed.ff-panel .ff-caption { position: absolute; left: 1px; right: 1px; top: 1px; padding: 2px 6px; font-size: 10.5px; line-height: 1.25; text-align: left; color: #dfe6ec; background: #070a0ec4; border-radius: 3px 3px 0 0; }
-}
+/* Landscape keeps the selected arena alongside both tabs and their pages. */
 .ff-short { display: none; }
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) {
+  .views-tabbed.ff-panel .ff-body {
+    grid-template-areas: "preview content";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    column-gap: 10px;
+  }
+  .views-tabbed.ff-panel .ff-preview {
+    position: relative;
+    --preview-height: min(43dvh, calc(100dvh - max(8px, var(--safe-top)) - max(8px, var(--safe-bottom)) - 150px));
+    width: min(100%, calc(max(72px, var(--preview-height)) * 16 / 9));
+    justify-self: center;
+  }
+  .views-tabbed.ff-panel .ff-frame { width: 100%; }
+  .views-tabbed.ff-panel .menu-pager { gap: 4px; margin-bottom: 0; }
+  .views-tabbed.ff-panel .menu-pager button { padding-inline: 8px; font-size: 13px; }
+  .views-tabbed.ff-panel .ff-caption {
+    position: absolute;
+    inset: 1px 1px auto;
+    padding: 4px 8px;
+    font: 700 14px/1.15 var(--display);
+    text-align: left;
+    color: var(--text);
+    background: #070a0ec4;
+    border-radius: 3px 3px 0 0;
+  }
   .views-tabbed.ff-panel .ff-long { display: none; }
   .views-tabbed.ff-panel .ff-short { display: inline; }
-  .views-tabbed.ff-panel .ff-lock { font-size: 11px; padding: 3px 6px; }
-  .views-tabbed.ff-panel .ff-missing { font-size: 11px; }
+  .views-tabbed.ff-panel .ff-lock, .views-tabbed.ff-panel .ff-missing { font-size: 12px; }
 }
 /* Very short landscape (568×320): the title's four rows fit without the tagline. */
 @media (orientation: landscape) and (max-height: 360px) {
@@ -1386,7 +1442,12 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 }
 /* Narrow screens never put the two setup columns side by side (they would
    overlap); stacked, the fitter switches to Destination / Game type tabs. */
-@media (max-width: 700px) { .ff-body { grid-template-columns: 1fr; } }
+@media (max-width: 700px) {
+  .views-merged.ff-panel .ff-body {
+    grid-template-areas: "preview" "where" "how";
+    grid-template-columns: 1fr;
+  }
+}
 
 /* Local profile selector and its contained edit window. */
 .profiles-panel { width: min(100%, 550px); }
