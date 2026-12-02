@@ -238,6 +238,19 @@ const GROUPS = {
       const walk = pose('walk');
       player.vx = MOVEMENT.runSpeed;
       const run = pose('runExtended');
+      const allMovementMounted = ['walk', 'run', 'runExtended', 'crouchWalk', 'jump', 'land'].every(name =>
+        clips[name].every(frame => weaponMount(frame, false, 0)?.angle > 0));
+      const carried = WEAPON_KEYS.every(key => {
+        equipPlayerWeapon(key);
+        const frame = playerSprite().frame;
+        let drawn = false;
+        const drawImage = ctx.drawImage, fillRect = ctx.fillRect;
+        ctx.drawImage = () => { drawn = true; };
+        ctx.fillRect = () => { drawn = true; };
+        try { drawCarriedWeapon(frame, 0); } finally { ctx.drawImage = drawImage; ctx.fillRect = fillRect; }
+        return clips.runExtended.includes(frame) && drawn;
+      });
+      equipPlayerWeapon('rifle');
       player.vx = 0; player.onGround = false; player.vy = -5;
       groundJumpAt = elapsedTime; airJumpAt = -Infinity;
       const rise = pose('jumpRise');
@@ -265,11 +278,12 @@ const GROUPS = {
       menuSelection = SHOP_ITEMS.findIndex(item => item.key === 'rifle' && item.type === 'weapon');
       handleMenuInput({ key: 'Enter' });
       const lowers = !shieldRaised && player.weapon === 'rifle';
-      return { frames: extra.length, pistol, mirrored, rifle, walk, run, rise, apex, fall, boost, crouch, pistolOnly, brace, low, lowers };
+      return { frames: extra.length, pistol, mirrored, rifle, walk, run, allMovementMounted, carried, rise, apex, fall, boost, crouch, pistolOnly, brace, low, lowers };
     })()`);
     check('player atlas: 20 new frames packed below the original art', result.frames === 20, JSON.stringify(result));
     check('player animation: walking, running, jumping, double jumping, crouch and both ready poses play with mirrored glove anchors',
       ['walk','run','rise','apex','fall','boost','crouch','pistol','rifle','mirrored'].every(k => result[k]), JSON.stringify(result));
+    check('player animation: movement frames carry a weapon, and every weapon renders while running', result.allMovementMounted && result.carried, JSON.stringify(result));
     check('pistol shield: a simultaneous raise and shot spends a pistol round, braced and crouched stances show, and switching to a rifle lowers it',
       result.pistolOnly && result.brace && result.low && result.lowers, JSON.stringify(result));
     await p.keyboard.press('Escape');
@@ -2991,7 +3005,7 @@ const GROUPS = {
       return { pairs, differ: found ? found.p.edge !== found.q.edge : false }; })()`);
     check('enemy roles: CyberCity offers flank routes (pairs of decks with a second way of similar length), and a flanker’s first move differs from the primary route', flank.pairs > 0 && flank.differ, JSON.stringify(flank));
     const stats = await g.ev(`JSON.stringify([RANGED, CLOSE_ATTACK, Object.fromEntries(Object.entries(EXPANSION).map(([k, v]) => [k, [v.health, v.damage]]))])`);
-    check('enemy roles: the HP and per-hit damage tables are the documented ones (the Sentry\'s plating, vent and pressure, the dinosaur\'s and dark elf\'s health from the tactics pass; nothing else escalated)', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70, armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [4, 7], 'cybercity-thug': [4, 7], 'jungle-dinosaur': [9, 9], 'jungle-dark-elf': [6, 8] }]), stats);
+    check('enemy roles: the updated health values preserve damage, Sentry plating, vent, and pressure', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70, armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [7, 7], 'cybercity-thug': [6, 7], 'jungle-dinosaur': [26, 9], 'jungle-dark-elf': [10, 8] }]), stats);
     check('airjump: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
     // ---- Multitouch: move held, Fire held, Jump tapped twice (the second airborne), Grenade tapped in the air.
@@ -3272,6 +3286,19 @@ const GROUPS = {
       1`;
     const g = await page({ films: false });
     await g.ev(HELPERS); await g.ev(SH);
+    await g.ev("warmStageArt('station')");
+    const remainsArt = await g.ev(`(() => {
+      toAnalyst();
+      const anchor = storyPlan.anchors.analyst;
+      const sprite = storyProps[story.data.anchors.analyst.art];
+      let draw = null;
+      const drawImage = ctx.drawImage;
+      ctx.drawImage = (image, ...rect) => { if (image === sprite) draw = rect; };
+      try { drawStory({ x: anchor.x - 120, y: anchor.y - 120 }); }
+      finally { ctx.drawImage = drawImage; closeScene(true); }
+      return sprite?.complete && draw?.[0] === anchor.x && Math.abs(draw[1] + draw[3] - anchor.y) < 0.01;
+    })()`);
+    check('analyst recovery: the skeleton is drawn at the story anchor with its base on the deck', remainsArt);
     // ---- Normal completion: the Commando walks up, kneels, hears the recording; the camera frames actor and room; same objective outcome.
     const a = await g.ev(`(() => { const open = toAnalyst(); const enemiesBefore = JSON.stringify(enemies.map(e => [Math.round(e.x), Math.round(e.y)])); const t0 = elapsedTime;
       const st = scene.stage; const kneel = st.marks.kneel, remains = st.marks.remains; const log = { poses: new Set(), lines: [], marker: {}, inView: true, framed: false, mode: {} };
@@ -3832,7 +3859,7 @@ const GROUPS = {
       // The follow-up: a second shot right after the landing, during the cooldown, lands.
       out.cooldown = Math.round(e.dodgeCooldown); const hp1 = e.health; shot('rifle', 1, e.y + e.height - 22); for (let i = 0; i < 80 && e.health === hp1; i++) step(); out.followUp = hp1 - e.health;
       return out; })()`);
-    check('Dark Elf: tough and quick (6 HP, speed 1.4); a visible shot from range draws a ≥100 ms crouch tell, then a high leap (≥60 px) that evades it', r.hp === 6 && r.speed >= 1.3 && r.tellMs >= 100 && r.peak >= 60 && r.evaded, JSON.stringify(r));
+    check('Dark Elf: tough and quick (10 HP, speed 1.4); a visible shot from range draws a ≥100 ms crouch tell, then a high leap (≥60 px) that evades it', r.hp === 10 && r.speed >= 1.3 && r.tellMs >= 100 && r.peak >= 60 && r.evaded, JSON.stringify(r));
     check('Dark Elf: after the leap a ≥650 ms recovery with no attack, then a cooldown; a follow-up shot then lands (bait, then punish)', r.recoverMs >= 650 && !r.attacked && r.cooldown > 0 && r.followUp > 0, JSON.stringify(r));
     r = await g.ev(`(() => { const out = {};
       // Too close to clear: the shot lands, no dodge.
@@ -3874,8 +3901,28 @@ const GROUPS = {
       let braced = null, vented = null, range0 = e.preferredRange;
       for (let i = 0; i < 60 * 6; i++) { player.health = 100; step(); if (e.queuedShot && braced === null) { braced = hit('rifle', 1); } if (e.ventTimer > 0 && vented === null) { vented = { hit: hit('rifle', 1), ms: Math.round(e.ventTimer) }; } if (vented && braced) break; }
       out.braced = braced; out.vented = vented; out.range = [range0, e.preferredRange]; return out; })()`);
-    check('Sentry: 10 HP and heavy (no knockback); frontal plating turns half a hit (2 of 4), more while bracing (1.4), none from behind (4) or from a grenade (4)', r.hp === 10 && r.speed < 0.8 && r.front.d === 2 && !r.front.moved && r.back.d === 4 && r.grenade.d === 4 && r.braced?.d === 1.4, JSON.stringify(r));
+    check('Sentry: 22 HP and heavy (no knockback); frontal plating turns half a hit (2 of 4), more while bracing (1.4), none from behind (4) or from a grenade (4)', r.hp === 22 && r.speed < 0.8 && r.front.d === 2 && !r.front.moved && r.back.d === 4 && r.grenade.d === 4 && r.braced?.d === 1.4, JSON.stringify(r));
     check('Sentry: after its bolt it vents for ~1.1 s (hits land at 1.5×: 6 of 4) and then presses in (its range shortens by 40)', r.vented && r.vented.ms >= 1000 && r.vented.hit.d === 6 && r.range[1] === r.range[0] - 40, JSON.stringify(r));
+    const durability = await g.ev(`(() => {
+      const hp = (stage, type) => ['easy', 'normal', 'hard'].map(difficulty => {
+        SETTINGS.difficulty = difficulty; arena(stage, type, 260); return __e.maxHealth;
+      });
+      const robot = hp('station', 'robot'), dinosaur = hp('jungle', 'jungle-dinosaur');
+      const shots = (stage, type, vulnerable) => {
+        SETTINGS.difficulty = 'normal'; arena(stage, type, 260);
+        const enemy = __e; enemy.targetDir = -1;
+        if (vulnerable && type === 'robot') enemy.ventTimer = 1100;
+        if (vulnerable && type === 'jungle-dinosaur') enemy.special = { vulnerable: true };
+        let hits = 0;
+        while (enemies.includes(enemy) && hits < 20) { hits++; damageEnemy(enemy, WEAPONS.rifle.damage, 'rifle', 1); }
+        return hits;
+      };
+      return { robot, dinosaur, robotHits: [shots('station', 'robot', false), shots('station', 'robot', true)],
+        dinoHits: [shots('jungle', 'jungle-dinosaur', false), shots('jungle', 'jungle-dinosaur', true)] };
+    })()`);
+    check('heavy enemies: health scales with difficulty, and exploiting openings takes fewer rifle hits',
+      durability.robot.join() === '18,22,26' && durability.dinosaur.join() === '21,26,31' &&
+      durability.robotHits.join() === '11,4' && durability.dinoHits.join() === '7,5', JSON.stringify(durability));
     // ---- One credited reward per defeat, however many hits arrive at once.
     r = await g.ev(`(() => { arena('station', 'zombie', 120); const e = __e; e.health = 1; const n = pickups.length, credits = (window.__credited || 0);
       const golds = () => pickups.slice(n).filter(p => p.type === 'gold').length; for (let k = 0; k < 5; k++) damageEnemy(e, 8, 'shotgun', 1); return { gold: golds(), gone: !enemies.includes(e) }; })()`);
@@ -4005,6 +4052,14 @@ const GROUPS = {
       const rm = await g.ev(`(() => { SETTINGS.effects = 'reduced'; syncStoryHud(); captionBox.hidden = false; story.queue = []; say(['dock-orders']); story.caption = null; updateCaptions(0); showStatus('rm', 'Reduced motion check.', { critical: true }); return { status: statusBox.getAnimations().length, caption: captionBox.getAnimations().length, reduced: storyHud.classList.contains('reduce-motion') }; })()`);
       check('reduced motion: comms and status appear without animation', rm.reduced && rm.status === 0 && rm.caption === 0, JSON.stringify(rm));
       check('channel words: Fleet Commander Radio, unknown signal Signal, the Analyst\'s log and the recorder Playback, the Priestess Voice; the narrator has no frame or name and reads italic', r['dock-orders'] === 'radio:Radio' && r['packet-heard'] === 'signal:Signal' && r['analyst-log'] === 'log:Playback' && r['recorder-log'] === 'log:Playback' && r['elf-kneel'] === 'voice:Voice' && r.narration.kind === 'narration' && r.narration.frame === 'none' && r.narration.head === 'none' && r.narration.style === 'italic', JSON.stringify(r));
+      const portraits = await g.ev(`Promise.all(['commando', 'squad', 'signal', 'recorder', 'interference', 'archive'].map(async speaker => {
+        const panel = captionBox.cloneNode(true);
+        fillCaption(panel, { speaker, text: 'Test line.' });
+        const portrait = panel.querySelector('.caption-portrait');
+        await portrait.decode();
+        return !portrait.hidden && portrait.naturalWidth === 192;
+      }))`);
+      check('comms: each new speaker portrait decodes in its caption', portraits.every(Boolean));
       // Skip replays the scene's essential lines once each, through the comms panel with their speakers.
       const s = await g.ev(`(() => { campaign.entry = null; startStage('campaign', 'station', 2024, defaultLoadout()); if (window.commandoFilm.open()) finishFilm('t'); calm();
         const id = scene ? scene.id : null; const ess = STORY.SCENES[id].essential || []; closeScene(true); closeScene(true);

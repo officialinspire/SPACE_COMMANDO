@@ -26,10 +26,10 @@
     //              archive stutter), tape hiss over hum while it plays,
     //              playback-stop when it ends
     // `sfx` still plays on each of a speaker's lines when set.
-    commando: { label: 'Commando', faction: 'commando', channel: 'present' },
+    commando: { label: 'Commando', portrait: 'commando', faction: 'commando', channel: 'present' },
     'squad-leader': { label: 'Squad Leader', portrait: 'squad-leader', radio: true, channel: 'radio', faction: 'squad' },
-    squad: { label: 'Squad channel', radio: true, channel: 'radio', faction: 'squad' },
-    signal: { label: 'Unknown signal', faction: 'signal', channel: 'recording' },
+    squad: { label: 'Squad channel', portrait: 'squad', radio: true, channel: 'radio', faction: 'squad' },
+    signal: { label: 'Unknown signal', portrait: 'interference', faction: 'signal', channel: 'recording' },
     analyst: { label: 'Analyst · recovered log', portrait: 'analyst', faction: 'signal', channel: 'recording' },
     commander: { label: 'Fleet Commander', portrait: 'commander', radio: true, channel: 'radio', faction: 'fleet' },
     // Nobody on the human side names her people until the Fleet Commander
@@ -38,9 +38,9 @@
     priestess: { label: 'Priestess', namedLabel: 'Dark Elf Priestess', namedAfter: 'uplink-lying', portrait: 'elf-leader', faction: 'elf', channel: 'present' },
     'police-commander': { label: 'Police Commander', portrait: 'police-commander', radio: true, channel: 'radio', faction: 'police' },
     'thug-leader': { label: 'Thug Leader', portrait: 'thug-leader', faction: 'thug', channel: 'present' },
-    recorder: { label: 'Colonial recorder', faction: 'archive', channel: 'recording' },
-    interference: { label: 'Interference', radio: true, channel: 'radio', faction: 'signal' },
-    archive: { label: 'Archive', faction: 'archive', channel: 'recording' },
+    recorder: { label: 'Colonial recorder', portrait: 'recorder', faction: 'archive', channel: 'recording' },
+    interference: { label: 'Interference', portrait: 'interference', radio: true, channel: 'radio', faction: 'signal' },
+    archive: { label: 'Archive', portrait: 'archive', faction: 'archive', channel: 'recording' },
     narration: { label: '', channel: 'present' }
   };
 
@@ -535,7 +535,7 @@
       anchors: {
         // `after`: usable only once that line has played, so the live signal
         // comes before the body and the pocket slip before the alarm.
-        analyst: { kind: 'remains', chunks: [1], decks: [1, 0], f: [0.62, 0.78, 0.45, 0.3], prompt: 'Recover the field drive', after: 'packet-heard' },
+        analyst: { kind: 'remains', art: 'assets/story/analyst-remains.webp', chunks: [1], decks: [1, 0], f: [0.62, 0.78, 0.45, 0.3], prompt: 'Recover the field drive', after: 'packet-heard' },
         scuttle: { kind: 'console', chunks: [3], decks: [2], f: [0.55, 0.4, 0.7, 0.25], prompt: 'Arm the self-destruct', after: 'analyst-pocket', clearOf: 'scuttle-console', clearHint: 'The console is locked out. Clear the upper deck first.' }
       },
       // `chunk`/`f` place things on a generated level; `connector`/`zone`
