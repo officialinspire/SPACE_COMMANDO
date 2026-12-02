@@ -263,7 +263,8 @@
         // Boulders and the trunk are low cover the dinosaurs hop, so the basin
         // and ravine stay one broad run; stone blocks stand only where rangers perch.
         solids: [['barricade', 380, L0, 52, 26], ['shield', 960, L0, 84, 34], ['crate', 640, L0, 45, 22]],
-        supplies: [['ammo', 'pistol', 250, L0], ['health', 1100, L0, 15]],
+        // Spare rounds from the wreck cover the basin's first pack.
+        supplies: [['ammo', 'pistol', 250, L0, 36], ['ammo', 'rifle', 290, L0, 25], ['health', 1100, L0, 15]],
         zones: { mast: [260, 0, 620, L0] },
         foreground: [[520, 300, 60, 120, 'hanging-vines']],
         encounters: [
@@ -279,6 +280,7 @@
         solids: [['shield', 1700, L0, 84, 34], ['barricade', 2010, L0, 52, 26], ['shield', 2350, L0, 84, 34]],
         shade: [[1300, 402, 1700, 126, 0.16]],
         anchors: { 'ravine-mouth': [1420, L0] },
+        supplies: [['ammo', 'pistol', 1350, L0, 24], ['ammo', 'rifle', 1400, L0, 25]],
         zones: { ravine: [1310, 0, 1500, L0] },
         foreground: [[1580, 420, 70, 108, 'fern-clump'], [2560, 430, 64, 98, 'fern-clump']],
         encounters: [
@@ -1048,7 +1050,7 @@
     station: {
       'docking-collar': [['lit', 'field:umbilical', 360, 513, 53, { w: 142, alpha: 0.84 }]],
       'quarantine-deck': [['lit', 'field:quarantine', 840, 528, 103, { w: 96, alpha: 0.84 }]],
-      'observation-bay': [['lit', 'field:analyst-case', 3560, 388, 31, { w: 59 }]],
+      'observation-bay': [['lit', 'field:analyst-case', 3628, 388, 31, { w: 59 }]],
       'reactor-floor': [['lit', 'field:manifold', 5100, 528, 59, { w: 174, alpha: 0.88 }]]
     },
     jungle: {

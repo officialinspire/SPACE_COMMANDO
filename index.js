@@ -518,12 +518,12 @@
   //             attack (carbine, laser, armour damage), bank cues otherwise
   const EXPANSION = {
     // Police pressure clear lanes: they hold while the lane is open and push in once it has been blocked for `pressure` ms.
-    'cybercity-police': { kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 4, speed: 0.9, pressure: 700, pushRange: 110,
+    'cybercity-police': { kind: 'projectile', body: [32, 32], hurt: [28, 50], health: 7, speed: 0.9, pressure: 700, pushRange: 110,
       preferredRange: 230, reach: 520, damage: 7, shotSpeed: 4.6, firstDelay: [1200, 700], cooldown: [1900, 900],
       economy: 'robot', audio: 'robot', climbs: true,
       cues: { Warn: 'robotWarn', Attack: 'rifleFire', Hurt: 'robotHurt', Down: 'robotDown' } },
     // Thugs commit: a longer telegraphed dash, and a whiff holds the recovery pose.
-    'cybercity-thug': { kind: 'dash', body: [32, 32], hurt: [30, 52], health: 4, speed: 1.15, whiff: 650,
+    'cybercity-thug': { kind: 'dash', body: [32, 32], hurt: [30, 52], health: 6, speed: 1.15, whiff: 650,
       preferredRange: 36, reach: 105, damage: 7, dashSpeed: 8.5, firstDelay: [600, 600], cooldown: [1400, 600],
       economy: 'zombie', audio: 'zombie', climbs: true, hops: true,
       cues: { Warn: 'zombieWarn', Attack: 'robotAttack', Impact: 'robotDown', Hurt: 'zombieHurt', Down: 'zombieDown' } },
@@ -532,7 +532,7 @@
     // for `bite.tellMs` past the clip's windup), a heavy hit and a long exposed
     // recovery. Exposed (after a landing or a bite), hits land harder, the
     // hardest-hitting weapons most (`exposed`, a damage multiplier per weapon).
-    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 9, speed: 1.0, minRun: 260, landHold: 600,
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 26, speed: 1.0, minRun: 260, landHold: 600,
       preferredRange: 40, reach: 190, damage: 9, landDamage: 12, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
       bite: { range: 44, tellMs: 200, damage: 13, recoverMs: 750, push: 24 },
       exposed: { shotgun: 2.25, laser: 2, grenade: 2, rifle: 1.5, pistol: 1.25 },
@@ -546,7 +546,7 @@
     // and only when the shot is far enough out to clear; then a recovery on
     // landing with no attack and no dodge, and a cooldown before the next. A
     // player baits the leap with one shot and lands the follow-up.
-    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 6, speed: 1.4, losPenalty: 1500,
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 10, speed: 1.4, losPenalty: 1500,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
       dodge: { tellMs: 120, vy: -6.8, drift: 1.4, recoverMs: 700, cooldown: { easy: 3800, normal: 3000, hard: 2400 }, react: 420, clearTicks: 9, headroom: 78 },
       leap: { up: 4.2, down: 3.2 },
@@ -595,11 +595,20 @@
   }
   // Everything a stage draws beyond the shared atlases.
   const warmedStages = {};
+  const storyProps = {};
+  function warmStoryProps(stageId) {
+    return Promise.allSettled(Object.values(window.SpaceStory.STAGES[stageId]?.anchors || {}).map(async ({ art }) => {
+      if (!art) return;
+      const asset = loadSpriteImage(versioned(art));
+      await asset.ready;
+      storyProps[art] = asset.image;
+    }));
+  }
   function warmStageArt(stageId) {
     if (warmedStages[stageId]) return warmedStages[stageId];
     const stage = STAGES.find(s => s.id === stageId);
     return (warmedStages[stageId] = Promise.allSettled([stage?.env ? warmEnvArt(stage.env) : null, warmExpansionArt(stageId),
-      ...(STAGE_SETS[stageId] || []).map(warmArtSet), stageId === 'station' ? warmLeaderArt() : null]));
+      ...(STAGE_SETS[stageId] || []).map(warmArtSet), stageId === 'station' ? warmLeaderArt() : null, warmStoryProps(stageId)]));
   }
   // After the title screen is up, later stages warm one at a time in
   // route order, so they never compete with the first screen or each other.
@@ -780,6 +789,11 @@
     alien: [
       { item: 'shotgun', weight: 0.6 },
       { item: 'laser', weight: 0.4 }
+    ],
+    dinosaur: [
+      { item: 'pistol', weight: 0.35 },
+      { item: 'rifle', weight: 0.45 },
+      { item: 'shotgun', weight: 0.2 }
     ]
   };
 
@@ -3279,7 +3293,7 @@
       if (!speaker || !speaker.label) return 'narration';
       if (speaker.radio) return 'radio';
       // An unidentified voice is a signal; a known one on a recording is playback.
-      if (speaker.faction === 'signal' && !speaker.portrait) return 'signal';
+      if (line.speaker === 'signal') return 'signal';
       if (speaker.channel === 'recording' || line.signature) return 'log';
       return 'voice';
     }
@@ -3303,7 +3317,7 @@
       const channel = lineChannel(line);
       const showArt = art => { if (frame) frame.dataset.art = art ? 'portrait' : 'monogram'; };
       if (speaker.portrait) {
-        const src = `assets/story/portrait-${speaker.portrait}.webp`;
+        const src = versioned(`assets/story/portrait-${speaker.portrait}.webp`).href;
         portrait.onerror = () => { if (portrait.dataset.src === src) { portrait.hidden = true; showArt(false); } };
         portrait.dataset.src = src;
         portrait.src = src;
@@ -4816,17 +4830,24 @@
         ctx.fillRect(a.x + 16 - zone, a.y - 4, zone * 2 * progress, 4);
       }
       for (const [id, a] of Object.entries(storyPlan.anchors)) {
-        if (!onScreen(view, a.x - 20, a.y - 100, 72, 100)) continue;
+        if (!onScreen(view, a.x - 20, a.y - 100, 84, 100)) continue;
         const def = story.data.anchors[id];
         const live = active.has(id) || holding === id;
         const color = live ? '#f4c37b' : (story.done.has(id) ? '#8fd486' : '#6f8197');
         if (def.kind === 'remains') {
-          ctx.fillStyle = '#3a4350';
-          ctx.fillRect(a.x + 2, a.y - 7, 28, 7);
-          ctx.fillStyle = '#56606d';
-          ctx.fillRect(a.x + 24, a.y - 10, 8, 8);
-          ctx.fillStyle = color;
-          ctx.fillRect(a.x + 8, a.y - 9, 4, 3);
+          const remains = storyProps[def.art];
+          if (remains) {
+            const width = 64;
+            const height = width * remains.naturalHeight / remains.naturalWidth;
+            ctx.drawImage(remains, a.x, a.y - height, width, height);
+          } else {
+            ctx.fillStyle = '#3a4350';
+            ctx.fillRect(a.x + 2, a.y - 7, 28, 7);
+            ctx.fillStyle = '#56606d';
+            ctx.fillRect(a.x + 24, a.y - 10, 8, 8);
+            ctx.fillStyle = color;
+            ctx.fillRect(a.x + 8, a.y - 9, 4, 3);
+          }
         } else {
           const wide = def.kind === 'archive';
           if (def.kind === 'switch') {
@@ -5192,7 +5213,6 @@
         width: 32,
         height: 32,
         health: 2,
-        maxHealth: 2,
         animTime: 0,
         // Time remaining for red flash when taking damage (ms). Set
         // when the enemy is hit and decremented each update.
@@ -5233,7 +5253,6 @@
       if (type === 'zombie') {
         e.y = groundY - e.height;
         e.health = 3;
-        e.maxHealth = 3;
         e.speed = 1.05 + Math.random() * 0.28;
         e.preferredRange = 28;
       } else if (type === 'ghost') {
@@ -5241,21 +5260,18 @@
         e.baseY = groundY - e.height - 90 - Math.random() * 140;
         e.y = e.baseY;
         e.health = 2;
-        e.maxHealth = 2;
         e.speed = 0.95 + Math.random() * 0.2;
         e.preferredRange = 38;
         e.changeDirTimer = 900 + Math.random() * 900;
       } else if (type === 'robot') {
         e.y = groundY - e.height;
-        e.health = 10;
-        e.maxHealth = 10;
+        e.health = 22;
         e.speed = 0.72;
         e.preferredRange = 240;
         e.shootTimer = 1200 + Math.random() * 700;
       } else if (type === 'alien') {
         e.y = groundY - e.height;
-        e.health = 3;
-        e.maxHealth = 3;
+        e.health = 5;
         e.speed = 1.2;
         e.preferredRange = 190;
         e.shootTimer = 1000 + Math.random() * 700;
@@ -5264,24 +5280,17 @@
         [e.width, e.height] = def.body;
         e.y = groundY - e.height;
         e.health = def.health;
-        e.maxHealth = def.health;
         e.speed = def.speed * (0.92 + Math.random() * 0.16);
         e.preferredRange = def.preferredRange;
         // shootTimer is the special's cooldown for these enemies.
         e.shootTimer = def.firstDelay[0] + Math.random() * def.firstDelay[1];
         e.special = null;
       }
-      // Modify enemy health based on difficulty settings.  On easy
-      // difficulty reduce hit points by one (minimum 1).  On hard
-      // difficulty increase hit points by one.  Normal leaves the
-      // values unchanged.
-      if (SETTINGS.difficulty === 'easy') {
-        e.health = Math.max(1, e.health - 1);
-        e.maxHealth = Math.max(1, e.maxHealth - 1);
-      } else if (SETTINGS.difficulty === 'hard') {
-        e.health += 1;
-        e.maxHealth += 1;
-      }
+      // Scale the difficulty adjustment with the enemy's base health.
+      const healthStep = Math.max(1, Math.round(e.health * 0.2));
+      if (SETTINGS.difficulty === 'easy') e.health = Math.max(1, e.health - healthStep);
+      else if (SETTINGS.difficulty === 'hard') e.health += healthStep;
+      e.maxHealth = e.health;
       // The frame covers the unshaken view and where the camera is heading,
       // on both axes, so an enemy cannot appear inside a view that is still
       // panning or on a deck the camera is moving to.
@@ -6423,11 +6432,11 @@
     const FAMILY_DROPS = {
       zombie:             { gold: [2, 4],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
       ghost:              { gold: [3, 6], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
-      robot:              { gold: [4, 10], ammo: 0.85, table: 'robot',  rounds: 1.5, health: 1.25, heal: 10 },
+      robot:              { gold: [4, 10], ammo: 0.85, table: 'robot',  rounds: 2, health: 1.25, heal: 10 },
       alien:              { gold: [3, 6],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
       'cybercity-police': { gold: [3, 5],  ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 },
       'cybercity-thug':   { gold: [2, 4],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
-      'jungle-dinosaur':  { gold: [6, 10], ammo: 0.7,  table: 'alien',  rounds: 1,   health: 1.5,  heal: 10 },
+      'jungle-dinosaur':  { gold: [6, 10], ammo: 0.82, table: 'dinosaur', rounds: 2,   health: 1.5,  heal: 10 },
       'jungle-dark-elf':  { gold: [5, 10], ammo: 0.72, table: 'robot',  rounds: 1,   health: 1,    heal: 5 }
     };
     // Per game type: Survival restocks between waves, so its kills pay less
@@ -7410,7 +7419,7 @@
 
     function playerMuzzle(up, frame, kick) {
       const center = player.x + player.width / 2;
-      const mount = weaponMount(frame, up, kick);
+      const mount = weaponMount(frame, up, kick, true);
       if (mount) {
         const tipX = mount.width - mount.back, tipY = -mount.height * 0.19;
         return {
@@ -8749,7 +8758,7 @@
 
     // Appended frames carry a glove anchor at indices 7–8 and an angle at 9.
     // The old nine-value frames keep their baked weapon and muzzle anchor.
-    function weaponMount(frame, up, kick) {
+    function weaponMount(frame, up, kick, firing = false) {
       if (frame?.length !== 10) return null;
       const key = player.weapon;
       const art = RARE_WEAPONS.includes(key) ? rareArt[key]?.frames[0] : weaponAtlas?.weapons?.[key]?.profile;
@@ -8757,7 +8766,7 @@
       const height = art ? width * art[3] / art[2] : width * 0.48;
       const y = (frame[8] - frame[5]) * ACTOR_SCALE;
       const x = (frame[7] - frame[4]) * ACTOR_SCALE + y * recoilShear(frame, ACTOR_SCALE, kick);
-      return { x, y, width, height, back: width * (key === 'pistol' ? 0.46 : 0.53), angle: up ? -Math.PI / 2 : frame[9] };
+      return { x, y, width, height, back: width * (key === 'pistol' ? 0.46 : 0.53), angle: up ? -Math.PI / 2 : firing ? 0 : frame[9] };
     }
 
     function drawCarriedWeapon(frame, kick) {
@@ -8766,7 +8775,7 @@
       const shot = playerShot?.key === key && playerShot.facing === player.facing &&
         elapsedTime - playerShot.at < SHOT_FEEDBACK[key].duration;
       const up = shot && playerShot.up;
-      const mount = weaponMount(frame, up, kick);
+      const mount = weaponMount(frame, up, kick, shot);
       if (mount) {
         ctx.save();
         ctx.translate(player.x + player.width / 2, player.y + player.height);
@@ -8774,7 +8783,12 @@
         ctx.translate(mount.x, mount.y);
         ctx.rotate(mount.angle);
         if (!shot || !drawItemSprite(ctx, rareArt[key], 1, -mount.back, -mount.height * 0.58, mount.width, mount.height)) {
-          drawWeaponIcon(ctx, key, 'profile', -mount.back, -mount.height * 0.58, mount.width, mount.height);
+          const drawn = drawWeaponIcon(ctx, key, 'profile', -mount.back, -mount.height * 0.58, mount.width, mount.height);
+          if (!drawn) {
+            ctx.fillStyle = '#39485a';
+            ctx.fillRect(-mount.back, -mount.height * 0.4, mount.width, mount.height * 0.4);
+            ctx.fillRect(-2, -1, 4, mount.height * 0.35);
+          }
         }
         ctx.restore();
         return;

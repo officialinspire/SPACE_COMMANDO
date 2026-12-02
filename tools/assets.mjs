@@ -122,6 +122,7 @@ export function inventory() {
     const lines = [...(st.start?.lines || []), ...st.steps.flatMap(x => [...(x.done?.lines || []), ...(x.progress?.lines || []), ...(x.cues || []).flatMap(c => c.lines), ...(x.reveal?.after || [])]),
       ...st.triggers.flatMap(t => [...t.lines, ...(t.then || []), ...(t.stagedLines || [])]), ...Object.values(st.interactions || {}).flatMap(i => i.lines), ...scenes.flatMap(sceneLinesOf)];
     for (const sc of scenes) for (const f of sceneArt(sc)) add(id, f);
+    for (const anchor of Object.values(st.anchors)) if (anchor.art) add(id, anchor.art);
     for (const l of lines) { const sp = STORY.SPEAKERS[STORY.LINES[l]?.speaker]; if (sp?.portrait) add(id, `assets/story/portrait-${sp.portrait}.webp`); }
     if (STORY.FILMS[id]) add(id, STORY.FILMS[id].src);
     for (const x of st.steps) if (x.reveal?.film && STORY.FILMS[x.reveal.film]) add('films', STORY.FILMS[x.reveal.film].src);
