@@ -1,5 +1,5 @@
 {
-  "build": "2026.12.02.2",
+  "build": "2026.12.02.3",
   "files": {
     "styles.css": "d80f7881e7cd",
     "combat-audio.js": "011fcfe96225",
@@ -18,7 +18,7 @@
     "assets/sprites/equipment/manifest.json": "127ad528fe8a",
     "assets/sprites/rare-weapons/manifest.json": "0c49a4b8802e",
     "preload.js": "bc89cf92beb5",
-    "runtime-assets.json": "0ea7ae720e96",
+    "runtime-assets.json": "da32204755d6",
     "manifest.webmanifest": "99a86c750f64"
   }
 }
