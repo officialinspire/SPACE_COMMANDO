@@ -1,15 +1,15 @@
 {
-  "build": "2026.12.02.8",
+  "build": "2026.12.02.12",
   "files": {
     "styles.css": "aab2b6737a59",
     "combat-audio.js": "011fcfe96225",
     "station-layout.js": "0d7d67b80a07",
     "missions.js": "39479ad63899",
     "story.js": "9e446e3167a6",
-    "firefight.js": "d9e31bb1240c",
+    "firefight.js": "228dc93b13e4",
     "profiles.js": "37f0b2bcb4fd",
     "achievements.js": "34c906a19533",
-    "index.js": "40a0ddb7990a",
+    "index.js": "cb59b0a17c0c",
     "assets/sprites/manifest.json": "77ac039db2fe",
     "assets/environments/manifest.json": "f9fed5f95117",
     "assets/sprites/expansion-enemies/manifest.json": "5dfbbed2a30e",
@@ -18,7 +18,7 @@
     "assets/sprites/equipment/manifest.json": "127ad528fe8a",
     "assets/sprites/rare-weapons/manifest.json": "0c49a4b8802e",
     "preload.js": "bc89cf92beb5",
-    "runtime-assets.json": "4889d15c104e",
+    "runtime-assets.json": "3c43c6854738",
     "manifest.webmanifest": "99a86c750f64"
   }
 }

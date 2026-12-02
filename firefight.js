@@ -79,9 +79,9 @@
       { label: 'Guardians wake', mix: { 'jungle-dark-elf': 8, robot: 4 }, every: 1200, final: true }
     ]
   };
-  const SCALE = { easy: 0.75, normal: 1, hard: 1.3 };
+  const SCALE = { easy: 0.9, normal: 1.25, hard: 1.55 };
   // Alive at once (living opponents), by difficulty.
-  const ALIVE_CAP = { easy: 4, normal: 6, hard: 8 };
+  const ALIVE_CAP = { easy: 6, normal: 9, hard: 12 };
   // Between waves: the restock pause and the opening countdown, ms.
   const INTERMISSION_MS = 7000;
   const INTRO_MS = 3000;
@@ -565,14 +565,14 @@
   const TYPES = ['survival', 'ctf', 'infiltrate'];
   const RULES = {
     ctf: { CAPTURES: 3, TIME_MS: 300000, RETURN_MS: 20000, DROP_DAMAGE: 40, TOUCH: 28, BASE_HALF: 56, AGGRO: 380,
-      defenders: { easy: 2, normal: 3, hard: 4 }, raiders: { easy: 1, normal: 2, hard: 2 }, respawnMs: { defender: 9000, raider: 12000, interceptor: 6000 },
+      defenders: { easy: 3, normal: 4, hard: 5 }, raiders: { easy: 2, normal: 3, hard: 4 }, respawnMs: { defender: 9000, raider: 12000, interceptor: 6000 },
       // Interceptors: while the player carries their flag, this many hostiles
       // (defenders first, then fresh ones from the lanes) pursue the carrier.
       interceptors: { easy: 1, normal: 2, hard: 2 },
-      // Raiders start their runs one at a time, this far apart.
+      // Raiders start one raid at a time. Infantry packs move together.
       raidGapMs: { easy: 6000, normal: 4500, hard: 3500 } },
     infiltrate: { TARGETS: 3, DISABLE_MS: 3000, TIME_MS: 360000, RANGE: 44, EXTRACT_HALF: 60, AGGRO: 340,
-      guards: { easy: 1, normal: 2, hard: 2 }, hunterMs: { easy: 30000, normal: 24000, hard: 18000 }, alarmHunterMs: 9000 },
+      guards: { easy: 2, normal: 3, hard: 3 }, hunterMs: { easy: 30000, normal: 24000, hard: 18000 }, alarmHunterMs: 9000 },
     // Bounded coordination: at most this many objective hostiles leave their
     // post or route to chase the player at once (interceptors and hunters
     // first); the rest hold.
@@ -683,7 +683,7 @@
       // as far from yours as the arena allows.
       const far = list.filter(p => p.y === m.start.y && farther(p) >= PLACE.minBaseDistance).sort((a, b) => farther(b) - farther(a));
       const enemyBase = map ? nearest(map.bases[1], m.start.y) : far[0] || null;
-      const posts = enemyBase ? routePosts(enemyBase, 4) : [];
+      const posts = enemyBase ? routePosts(enemyBase, RULES.ctf.defenders.hard) : [];
       objectives = { side, playerBase, enemyBase, posts, raiderLanes: m.lanes.filter(l => (l.x - sx) * side > 0).map(l => [l.x, l.y]) };
     } else if (map) {
       const targets = map.targets.map(([x, y]) => nearest(x, y)).filter(Boolean)
