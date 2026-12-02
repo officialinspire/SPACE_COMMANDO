@@ -532,7 +532,7 @@
     // for `bite.tellMs` past the clip's windup), a heavy hit and a long exposed
     // recovery. Exposed (after a landing or a bite), hits land harder, the
     // hardest-hitting weapons most (`exposed`, a damage multiplier per weapon).
-    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 26, speed: 1.0, minRun: 260, landHold: 600,
+    'jungle-dinosaur': { kind: 'pounce', body: [64, 40], hurt: [84, 52], health: 36, speed: 1.0, minRun: 260, landHold: 600,
       preferredRange: 40, reach: 190, damage: 9, landDamage: 12, pounce: [4.2, -4.6], firstDelay: [700, 600], cooldown: [1800, 700],
       bite: { range: 44, tellMs: 200, damage: 13, recoverMs: 750, push: 24 },
       exposed: { shotgun: 2.25, laser: 2, grenade: 2, rifle: 1.5, pistol: 1.25 },
@@ -546,7 +546,7 @@
     // and only when the shot is far enough out to clear; then a recovery on
     // landing with no attack and no dodge, and a cooldown before the next. A
     // player baits the leap with one shot and lands the follow-up.
-    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 10, speed: 1.4, losPenalty: 1500,
+    'jungle-dark-elf': { guestWeight: [0.35, 0.15], kind: 'laser', body: [32, 32], hurt: [28, 50], health: 16, speed: 1.4, losPenalty: 1500,
       preferredRange: 210, reach: 520, damage: 8, firstDelay: [1100, 700], cooldown: [2100, 900],
       dodge: { tellMs: 120, vy: -6.8, drift: 1.4, recoverMs: 700, cooldown: { easy: 3800, normal: 3000, hard: 2400 }, react: 420, clearTicks: 9, headroom: 78 },
       leap: { up: 4.2, down: 3.2 },
@@ -4914,25 +4914,21 @@
       return null;
     }
 
-    // ---- Encounter roles. Each enemy decides on a bounded timer (about once
-    // a second, a handful of candidate spots), never per frame, and nothing
-    // here changes HP, damage or spawn counts.
-    //   ranged anchors (Sentry, Ravel Scout, police, Dark Elf) take a firing
-    //     spot on their deck with a clear line to the player at their range,
-    //     spaced from allies, and hold it; one with a valid line from a
-    //     catwalk stays up there and pressures it instead of coming down.
-    //   melee (Breach Infantry, thugs, dinosaurs): every second one of an
-    //     encounter (or FIREFIGHT wave) takes the alternate route to the
-    //     player's deck when the room has one (a utility passage, the other
-    //     ladder).
-    //   staggered windows: within a group, attacks start at least STAGGER
-    //     apart, and a ranged enemy waits while a melee ally is mid-strike,
-    //     so the player meets one threat at a time.
+    // Encounter roles share attack windows. Infantry advance in formation,
+    // rangers split between firing lines and alternate routes, and Sentries
+    // advance in the gap between shots. Navigation stays on the deck graph.
     const STAGGER_MS = { easy: 900, normal: 550, hard: 380 };
+    const ARRIVAL_SIZE = { easy: 2, normal: 3, hard: 4 };
+    const arrivalSize = () => ARRIVAL_SIZE[SETTINGS.difficulty] || ARRIVAL_SIZE.normal;
     const groupLastAttack = new Map();
     const isRangedType = type => Boolean(RANGED[type]) || ['projectile', 'laser'].includes(EXPANSION[type]?.kind);
     const isMeleeType = type => Boolean(CLOSE_ATTACK[type]) || ['dash', 'pounce'].includes(EXPANSION[type]?.kind);
     const attackGroup = e => e.encounter || (e.firefight != null ? 'ff' : 'roam');
+    function assignTactics(e, rank) {
+      e.flank = rank % 2 === 1 && (e.type === 'jungle-dark-elf' || (isMeleeType(e.type) && e.type !== 'zombie'));
+      e.ambusher = e.type === 'jungle-dinosaur' && rank % 2 === 1;
+      e.tank = e.type === 'robot';
+    }
     function attackWindowOpen(e) {
       const group = attackGroup(e);
       if (elapsedTime - (groupLastAttack.get(group) ?? -Infinity) < (STAGGER_MS[SETTINGS.difficulty] || STAGGER_MS.normal)) return false;
@@ -4995,6 +4991,40 @@
         }
       }
       return null;
+    }
+
+    // A wing ranger can leave a deck by one ladder and return behind the
+    // player by another. Keep both edges until it returns or the route expires.
+    function rangerFlankEdge(e, region, target) {
+      if (!e.flank || e.type !== 'jungle-dark-elf' || !region) return null;
+      const old = e.flankRoute;
+      if (old && elapsedTime < old.until) {
+        if (region.id === old.via) { old.returning = true; return old.exit; }
+        if (region.id === old.from && !old.returning) return old.entry;
+      }
+      if (old) e.flankRoute = null;
+      if (elapsedTime < (e.flankRetryAt ?? 0) || region !== target || !e.onGround || e.special || e.dodge) return null;
+      e.flankRetryAt = elapsedTime + 1600;
+      const px = player.x + player.width / 2;
+      const ex = e.x + e.width / 2;
+      const side = Math.sign(ex - px);
+      if (Math.abs(ex - px) < 90 || Math.abs(ex - px) > 640) return null;
+      // Someone on this side keeps the pressure up while the ranger moves.
+      if (!enemies.some(ally => ally !== e && isRangedType(ally.type) && attackGroup(ally) === attackGroup(e) &&
+        !ally.flankRoute && Math.sign(ally.x + ally.width / 2 - px) === side && Math.abs(ally.x - e.x) < 480)) return null;
+      let plan = null;
+      for (const entry of layout.navEdges[region.id]) {
+        if (entry.kind !== 'ladder' || Math.sign(entry.x - px) !== side || Math.abs(entry.x - ex) > 280) continue;
+        for (const exit of layout.navEdges[entry.to]) {
+          if (exit.kind !== 'ladder' || exit.to !== region.id || Math.sign(exit.x - px) === side || Math.abs(exit.x - px) < 125) continue;
+          const cost = Math.abs(entry.x - ex) + Math.abs(exit.x - entry.x);
+          if (cost <= 760 && (!plan || cost < plan.cost)) plan = { entry, exit, cost };
+        }
+      }
+      if (!plan) return null;
+      e.flankRoute = { ...plan, from: region.id, via: plan.entry.to, until: elapsedTime + 11500 };
+      e.flankRetryAt = elapsedTime + 14000;
+      return plan.entry;
     }
 
     function routeExists(from, to, ladders = true) {
@@ -5265,7 +5295,7 @@
         e.changeDirTimer = 900 + Math.random() * 900;
       } else if (type === 'robot') {
         e.y = groundY - e.height;
-        e.health = 22;
+        e.health = 34;
         e.speed = 0.72;
         e.preferredRange = 240;
         e.shootTimer = 1200 + Math.random() * 700;
@@ -5304,7 +5334,7 @@
       const fair = (x, y) => {
         // Authored entries are vents and doorways: in a room narrower than
         // the view an enemy may breach in on screen, but never close by.
-        if (opts) { if (Math.hypot(x - player.x, y - player.y) < (opts.near ?? 220)) return false; }
+        if (opts && !opts.cameraSafe) { if (Math.hypot(x - player.x, y - player.y) < (opts.near ?? 220)) return false; }
         else if (x + e.width > frame.x0 && x < frame.x1 && y + e.height > frame.y0 && y < frame.y1) return false;
         if (Math.abs(x - player.x) < (opts?.near ?? 196)) return false;
         const zone = { x: x - clearance, y, width: e.width + clearance * 2, height: e.height };
@@ -5316,6 +5346,7 @@
         e.y = y;
         e.baseY = y;
         e.dir = x < player.x ? 1 : -1;
+        e.targetDir = e.dir;
         e.onGround = type !== 'ghost';
         enemies.push(e);
         openingEnemyPending = false;
@@ -5354,14 +5385,61 @@
           if (!routeExists(region, playerRegion, EXPANSION[type]?.climbs ?? true)) continue;
         }
         if (!fair(point.x, y)) continue;
+        const center = point.x + e.width / 2;
+        if (point.formation && point.room && roomAt(center, point.y)?.id !== point.room) continue;
         // Authored entries prefer the nearest point that is out of view.
-        const score = opts ? Math.abs(dx) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60
+        const sidePenalty = opts?.side && Math.sign(dx) !== opts.side ? 480 : 0;
+        const score = opts ? Math.abs(dx) + Math.abs(point.y - player.y) * 0.5 + sidePenalty + (point.formation ? 80 : 0) + Math.random() * 60
           : Math.abs(dx - spawnDir * spawnOffset) + Math.abs(point.y - player.y) * 0.5 + Math.random() * 60;
         if (!best || score < best.score) best = { x: point.x, y, score };
       }
       return best ? place(best.x, best.y) : false;
     }
 
+
+    // Reserve a little room beside each authored doorway for simultaneous
+    // arrivals. Offsets still use spawnEnemy's same-deck and clearance checks.
+    function formationPoints(points, spacing) {
+      return points.flatMap(p => {
+        const away = Math.sign(p.x - player.x) || 1;
+        return [p, ...[away, -away, away * 2, -away * 2, away * 3].map(offset =>
+          ({ ...p, x: p.x + offset * spacing, formation: true }))];
+      });
+    }
+
+    // Leave two or more for the next breach when the remaining budget is odd.
+    function swarmSize(pending, slots) {
+      const size = Math.min(pending, slots, arrivalSize());
+      if (size < 2) return 0;
+      if (pending - size !== 1) return size;
+      return size > 2 ? size - 1 : slots >= pending ? pending : 0;
+    }
+
+    function spawnSwarm(size, opts) {
+      if (size < 2) return [];
+      const start = enemies.length;
+      const opening = openingEnemyPending;
+      const preferred = point => Math.sign(point.x - player.x) === opts.side;
+      const entries = opts.side ? [...opts.points].sort((a, b) => Number(preferred(b)) - Number(preferred(a))) : opts.points;
+      for (const entry of entries) {
+        const points = formationPoints([entry], 64);
+        while (enemies.length - start < size && spawnEnemy({ ...opts, type: 'zombie', points })) { /* reserve the pack */ }
+        if (enemies.length - start === size) {
+          const pack = enemies.slice(start);
+          const swarm = {};
+          for (const e of pack) e.swarm = swarm;
+          return pack;
+        }
+        enemies.splice(start);
+        openingEnemyPending = opening;
+      }
+      return [];
+    }
+
+    function warnArrival(e) {
+      spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
+      playEnemyCue(e, 'Warn');
+    }
 
     // ---------------------------------------------------------------------
     // FIREFIGHT. The wave director alone spawns in this mode: five scheduled
@@ -5459,7 +5537,7 @@
         if (e.firefight == null) continue;
         e.ffHidden = rectIntersect(e, view) ? 0 : (e.ffHidden || 0) + dt;
         // Idle: neither hit nor attacking nor on its way (stranded on a ledge nobody can reach, say).
-        const moving = e.ffRole && Math.abs(e.x - (e.ffLastX ?? e.x)) > 0.2;
+        const moving = Math.abs(e.x - (e.ffLastX ?? e.x)) > 0.2;
         e.ffLastX = e.x;
         e.ffIdle = e.hitTimer > 0 || e.attackTimer > 0 || e.special || moving ? 0 : (e.ffIdle || 0) + dt;
         if (e.ffRole === 'defender' || e.ffRole === 'guard' || (e.ffRole === 'raider' && !e.ffRunning)) continue;
@@ -5475,77 +5553,114 @@
       for (const e of enemies) if (e.firefight != null && !e.ffRole && !e.defeated) ffPress(e);
       run.next -= dt;
       const cap = FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal;
-      if (run.pending.length && run.next <= 0 && firefightLiving() < cap) spawnFirefightOpponent(run, wave);
+      const room = cap - firefightLiving();
+      if (run.pending.length && run.next <= 0 && room > 0) spawnFirefightGroup(run, wave, room);
       if (!run.pending.length && firefightLiving() === 0) completeFirefightWave();
     }
 
-    function spawnFirefightOpponent(run, wave) {
-      const stageId = run.stage;
-      const item = run.pending[0];
-      let type = item.type;
-      if (!enemyEligible(stageId, type)) {
-        // Its sheet is still loading: wait. Failed: another family of this
-        // wave (or of the stage) stands in. Nobody eligible: the wave shrinks.
-        if (EXPANSION[type] && !expansionArt[type] && !expansionFailed[type]) { run.next = 400; return; }
-        const alt = [...new Set(wave.list), ...stageEnemies(stageId)].find(t => enemyEligible(stageId, t));
-        if (!alt) { run.pending.shift(); run.dropped++; return; }
-        type = alt;
-        run.substituted++;
-      }
+    function spawnFirefightGroup(run, wave, slots) {
       const lanes = layout.encounters || [];
-      const before = enemies.length;
-      const order = Array.from({ length: lanes.length }, (_, k) => (wave.laneShift + run.laneIndex + k) % lanes.length);
       const approach = wave.approach;
-      if (approach) {
-        const preferred = lane => (lane.y === groundY) === (approach === 'ground');
-        order.sort((a, b) => Number(preferred(lanes[b])) - Number(preferred(lanes[a])));
+      let arrived = 0;
+      let waitingForSpace = false;
+      let blocked = [];
+      while (run.pending.length && arrived < Math.min(slots, arrivalSize())) {
+        const item = run.pending[0];
+        let type = item.type;
+        const zombies = type === 'zombie' ? run.pending.filter(p => p.type === 'zombie') : [];
+        if (!enemyEligible(run.stage, type) || zombies.length === 1) {
+          if (EXPANSION[type] && !expansionArt[type] && !expansionFailed[type]) break;
+          type = [...wave.list, ...stageEnemies(run.stage)].find(t => t !== 'zombie' && enemyEligible(run.stage, t));
+          if (!type) { run.pending.shift(); run.dropped++; continue; }
+        }
+        const points = lanes.map((_, k) => lanes[(wave.laneShift + run.laneIndex + k) % lanes.length]);
+        const preferred = approach ? points.filter(lane => (lane.y === groundY) === (approach === 'ground')) : [];
+        const routes = preferred.length && preferred.length !== points.length ? [preferred, points] : [points];
+        const side = arrived ? -(Math.sign(enemies.at(-1).x - player.x) || 1) : 0;
+        const size = type === 'zombie' ? swarmSize(zombies.length, slots - arrived) : 1;
+        if (!size) { waitingForSpace = true; break; }
+        let group = [];
+        for (const route of routes) {
+          if (type === 'zombie') group = spawnSwarm(size, { points: route, side });
+          else if (spawnEnemy({ type, points: formationPoints(route, 88), side })) group = [enemies.at(-1)];
+          if (group.length) break;
+        }
+        if (!group.length) {
+          blocked = type === 'zombie' ? zombies.slice(0, size) : [item];
+          break;
+        }
+        group.forEach((e, i) => {
+          const pending = type === 'zombie' ? zombies[i] : item;
+          e.firefight = run.wave;
+          assignTactics(e, run.spawned);
+          e.ffRequeue = pending.requeue || 0;
+          if (type !== pending.type) run.substituted++;
+          if (i === 0 || !e.swarm) warnArrival(e);
+          run.pending.splice(run.pending.indexOf(pending), 1);
+          run.spawned++;
+        });
+        arrived += group.length;
+        run.laneIndex += group.length;
       }
-      for (const index of order) {
-        const lane = lanes[index];
-        if (!spawnEnemy({ type, points: [lane] }) || enemies.length === before) continue;
-        const e = enemies.at(-1);
-        e.firefight = run.wave;
-        e.flank = isMeleeType(e.type) && run.spawned % 2 === 1;
-        e.ffRequeue = item.requeue || 0;
-        spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
-        playEnemyCue(e, 'Warn');
-        run.pending.shift();
-        run.spawned++;
-        run.laneIndex = (index + 1 - wave.laneShift % lanes.length + lanes.length) % lanes.length;
+      if (arrived) {
         run.next = wave.every;
         run.failSince = null;
-        return;
+      } else if (waitingForSpace) {
+        run.next = 300;
+        run.failSince = null;
+      } else {
+        run.next = 400;
+        run.failSince ??= run.time;
+        if (run.time - run.failSince > 15000) {
+          // Retire the blocked arrival together, avoiding a lone leftover
+          // when every entrance for an infantry pack stays blocked.
+          const missed = blocked.length ? blocked : run.pending.slice(0, 1);
+          run.pending = run.pending.filter(item => !missed.includes(item));
+          run.dropped += missed.length;
+          run.failSince = null;
+        }
       }
-      // No fair lane right now (all in view of the player, blocked or occupied).
-      run.next = 400;
-      run.failSince ??= run.time;
-      if (run.time - run.failSince > 15000) { run.pending.shift(); run.dropped++; run.failSince = null; }
     }
 
     // An objective role from the seeded roster, at given points (posts or the
     // raiders' lanes): the next eligible family, a fair point, the role set.
-    function spawnRole(role, points, extra = {}) {
+    function spawnRole(role, points, extra = {}, slots = 1) {
       const run = ff;
-      // Hunters and interceptors carry the pressure: they keep slots above the
-      // cap, so posted guards and defenders filling it never leave a round
-      // without anyone coming for the player.
       const cap = (FF.ALIVE_CAP[SETTINGS.difficulty] || FF.ALIVE_CAP.normal) + (role === 'hunter' ? 2 : role === 'interceptor' ? 1 : 0);
-      if (firefightLiving() >= cap || !points.length) return null;
-      let type = null;
-      for (let k = 0; k < run.roster.length && !type; k++) {
+      const free = Math.min(slots, cap - firefightLiving());
+      if (free < 1 || !points.length) return null;
+      const canSwarm = free >= 2 && (role === 'raider' || role === 'hunter');
+      const eligible = t => (t !== 'zombie' || canSwarm) && enemyEligible(run.stage, t);
+      let type;
+      for (let k = 0; k < run.roster.length; k++) {
         const t = run.roster[(run.rosterIndex + k) % run.roster.length];
-        if (enemyEligible(run.stage, t)) { type = t; run.rosterIndex = (run.rosterIndex + k + 1) % run.roster.length; }
+        if (eligible(t)) { type = t; run.rosterIndex = (run.rosterIndex + k + 1) % run.roster.length; break; }
       }
-      type ||= stageEnemies(run.stage).find(t => enemyEligible(run.stage, t));
-      if (!type) return null;
       const pts = points.map(p => ({ x: p.x - 16, y: p.y, region: p.reg?.id ?? regionAt({ x: p.x - 16, y: p.y - 32, width: 32, height: 32 })?.id })).filter(p => p.region != null);
-      const before = enemies.length;
-      if (!pts.length || !spawnEnemy({ type, points: pts, far: true, near: role === 'raider' || role === 'hunter' ? 260 : 300 }) || enemies.length === before) return null;
-      const e = enemies.at(-1);
-      Object.assign(e, { firefight: 0, ffRole: role, ffRequeue: 0 }, extra);
-      run.spawned++;
-      spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
-      return e;
+      const near = role === 'raider' || role === 'hunter' ? 260 : 300;
+      const group = type === 'zombie' ? spawnSwarm(Math.min(free, arrivalSize()), { points: pts, far: true, near }) : [];
+      if (type === 'zombie' && !group.length) type = null;
+      if (!group.length) {
+        type ||= stageEnemies(run.stage).find(t => t !== 'zombie' && eligible(t));
+        if (!type || !spawnEnemy({ type, points: pts, far: true, near })) return null;
+        group.push(enemies.at(-1));
+      }
+      group.forEach((e, i) => {
+        Object.assign(e, { firefight: 0, ffRole: role, ffRequeue: 0 }, extra);
+        assignTactics(e, run.spawned++);
+        if (i === 0 || !e.swarm) warnArrival(e);
+      });
+      return group[0];
+    }
+
+    function reinforceRole(role, points, slots) {
+      const before = firefightLiving();
+      while (slots > 0) {
+        const alive = firefightLiving();
+        if (!spawnRole(role, points, {}, slots)) break;
+        slots -= firefightLiving() - alive;
+      }
+      return firefightLiving() > before;
     }
     // Distance tests on feet: a body's centre within dx of a point, its feet within dy.
     const nearPoint = (b, p, dx, dy = 40) => Math.abs(b.x + b.width / 2 - p.x) <= dx && Math.abs(b.y + b.height - p.y) <= dy;
@@ -5564,7 +5679,7 @@
     // vaulting cover on the way, until a hit lands again.
     function ffPress(e) {
       const calm = elapsedTime - (lastHit?.at ?? -Infinity) > 8000 && elapsedTime - (e.ffSince ??= elapsedTime) > 8000;
-      e.ffGoal = calm ? ffGoalAt({ x: player.x + player.width / 2, y: player.y + player.height }) : null;
+      e.ffGoal = calm && !e.flankRoute ? ffGoalAt({ x: player.x + player.width / 2, y: player.y + player.height }) : null;
     }
     // Bounded coordination: who may leave its post to chase the player. The
     // always-on chasers (interceptors, hunters) count first; then the posted
@@ -5674,10 +5789,13 @@
       }
       const raiders = enemies.filter(e => e.ffRole === 'raider' && !e.defeated);
       const carrier = raiders.find(e => ours.carrier === e);
-      // The staggered raid: one raider at a time is released onto its run.
+      // Stagger the raids. A Breach Infantry pack is released together.
       if (!raiders.some(e => e.ffRunning && ours.carrier !== e) && run.time >= (c.nextRaid || 0)) {
         const next = raiders.find(e => !e.ffRunning);
-        if (next) { next.ffRunning = true; c.nextRaid = run.time + (R.raidGapMs?.[d] ?? 4500); }
+        if (next) {
+          for (const e of raiders) if (e === next || (next.swarm && e.swarm === next.swarm)) e.ffRunning = true;
+          c.nextRaid = run.time + (R.raidGapMs?.[d] ?? 4500);
+        }
       }
       const wanting = [];
       for (const e of enemies) {
@@ -5727,7 +5845,8 @@
       }
       if (ffAlive('raider') < (R.raiders[d] ?? 2) && c.timers.raider <= 0) {
         const lanes = (run.obj.raiderLanes || []).map(([x, y]) => ({ x: x + 16, y }));
-        c.timers.raider = spawnRole('raider', lanes.length ? lanes : [c.enemyBase]) ? R.respawnMs.raider : 1500;
+        const slots = (R.raiders[d] ?? 3) - ffAlive('raider');
+        c.timers.raider = reinforceRole('raider', lanes.length ? lanes : [c.enemyBase], slots) ? R.respawnMs.raider : 1500;
       }
       if (run.time >= R.TIME_MS + FF.INTRO_MS) endFirefight(c.score.player > c.score.enemy, 'time');
     }
@@ -5822,7 +5941,8 @@
       inf.hunterTimer -= dt;
       if (inf.hunterTimer <= 0) {
         const lanes = (layout.encounters || []).map(l => ({ x: l.x + 16, y: l.y }));
-        inf.hunterTimer = spawnRole('hunter', lanes) ? (inf.alarm ? R.alarmHunterMs : R.hunterMs[d] ?? 24000) : 1500;
+        const slots = Math.min(arrivalSize(), Math.max(0, (FF_RULES.CHASE_CAP[d] ?? 3) - ffAlive('hunter')));
+        inf.hunterTimer = reinforceRole('hunter', lanes, slots) ? (inf.alarm ? R.alarmHunterMs : R.hunterMs[d] ?? 24000) : 1500;
       }
       if (inf.alarm && nearPoint(player, inf.extract, R.EXTRACT_HALF, 6)) { endFirefight(true, 'extracted'); return; }
       if (run.time >= R.TIME_MS + FF.INTRO_MS) endFirefight(false, 'time');
@@ -5980,6 +6100,7 @@
     // so a cleared room stays quiet; recovery rooms have none.
     let encounterState = {};
     const ENCOUNTER_SCALE = { easy: 0.8, normal: 1, hard: 1.25 };
+    const encounterCap = set => set.cap + arrivalSize() - 1;
     function roomAt(x, y) {
       let best = null;
       for (const room of layout.rooms || []) {
@@ -5996,7 +6117,7 @@
       if (!room) { updateGates(null, stepId); syncLocks(null, stepId); return; }
       const roster = window.SpaceMissions[layout.mission].roster;
       const rate = story.data.steps[story.step]?.spawnRate || 1;
-      const maxEnemies = SETTINGS.difficulty === 'easy' ? 6 : (SETTINGS.difficulty === 'hard' ? 10 : 8);
+      const maxEnemies = 4 + arrivalSize() * 2;
       const stageId = STAGES[stageIndex].id;
       (room.encounters || []).forEach((set, i) => {
         if (!set.steps.includes(stepId)) return;
@@ -6016,7 +6137,8 @@
         // so a locked room always clears (a quota gate then degrades).
         if (st.stalled > 6000) { st.left--; st.skipped = (st.skipped || 0) + 1; st.stalled = 0; return; }
         const alive = enemies.filter(e => e.encounter === key).length;
-        if (alive >= set.cap || enemies.length >= maxEnemies) { st.next = 300; return; }
+        const slots = Math.min(encounterCap(set) - alive, maxEnemies - enemies.length);
+        if (slots <= 0) { st.next = 300; return; }
         // The room's allowlist (roster ids) narrows the stage's; a family
         // whose sheet failed to load drops out, and the rest of the roster
         // stands in. With nobody eligible the budget is spent quietly, so a
@@ -6028,30 +6150,44 @@
           if (loading) { st.next = 400; return; }
           st.left = 0; st.reduced = true; return;
         }
-        const pick = weightedChoice(options.map(([id, weight]) => ({ item: roster[id].base, weight })));
+        const entries = options.map(([id, weight]) => ({ item: roster[id].base, weight }));
         const points = layout.encounters.filter(p => p.room === room.id && set.entries.some(([x, y]) => x === p.x && y === p.y));
-        const before = enemies.length;
-        // The weighted pick first; if no entry suits it (a walker with no
-        // route to the player's catwalk, say), the rest of the roster.
-        const types = [pick, ...options.map(([id]) => roster[id].base)].filter((t, j, all) => all.indexOf(t) === j);
-        if (types.some(type => spawnEnemy({ type, points }) && enemies.length > before)) {
-          const e = enemies.at(-1);
-          e.encounter = key;
-          // Local tuning from the room's encounter (missions.js `tuning`).
-          if (set.tuning?.pounce && EXPANSION[e.type]?.kind === 'pounce') {
-            e.pounceTune = set.tuning.pounce;
-            if (set.tuning.pounce.holdRange) e.preferredRange = set.tuning.pounce.holdRange;
+        const spread = formationPoints(points, 88);
+        let arrived = 0;
+        while (arrived < Math.min(slots, arrivalSize()) && st.left > 0) {
+          const pick = weightedChoice(entries);
+          const sides = arrived ? -(Math.sign(enemies.at(-1).x - player.x) || 1) : 0;
+          const types = [...new Set([pick, ...entries.map(entry => entry.item)])];
+          let group = [];
+          for (const type of types) {
+            if (type === 'zombie') {
+              const size = swarmSize(st.left, slots - arrived);
+              group = spawnSwarm(size, { points, side: sides });
+            } else if (spawnEnemy({ type, points: spread, side: sides })) group = [enemies.at(-1)];
+            if (group.length) break;
           }
-          // Every second melee enemy of a set flanks (the alternate route).
-          e.flank = isMeleeType(e.type) && st.spawned % 2 === 1;
-          // The breach is telegraphed: a burst at the entry, the family's warning cue.
-          spawnHitSparks(e.x + e.width / 2, e.y + e.height / 2, 'enemy');
-          spawnHitSparks(e.x + e.width / 2, e.y + e.height * 0.3, 'enemy');
-          playEnemyCue(e, 'Warn');
-          st.left--;
-          st.spawned++;
-          st.next = set.every * (0.85 + Math.random() * 0.3);
+          if (!group.length) break;
+          group.forEach((e, j) => {
+            e.encounter = key;
+            if (set.tuning?.pounce && EXPANSION[e.type]?.kind === 'pounce') {
+              e.pounceTune = set.tuning.pounce;
+              if (set.tuning.pounce.holdRange) e.preferredRange = set.tuning.pounce.holdRange;
+            }
+            assignTactics(e, st.spawned++);
+            if (j === 0 || !e.swarm) warnArrival(e);
+          });
+          arrived += group.length;
+          st.left -= group.length;
+        }
+        if (arrived > 0) {
+          st.next = set.every * (1.2 + Math.random() * 0.3);
           st.stalled = 0;
+        } else if (slots < 2 && entries.every(entry => entry.item === 'zombie') && st.left >= 2) {
+          st.next = 300;
+        } else if (st.left === 1 && entries.every(entry => entry.item === 'zombie')) {
+          // A requeued orphan cannot make a pack on its own.
+          st.left = 0;
+          st.skipped = (st.skipped || 0) + 1;
         } else { st.next = 350; st.stalled += 350; }
       });
       updateGates(room, stepId);
@@ -6158,7 +6294,7 @@
       // One short, or every hostile the room can field already out and hiding
       // (its cap reached or its budget spent): either way nobody more comes until they are found.
       const set = quotaSet(g.room, g.step)?.set;
-      const held = eligible.length && set && (st.left <= 0 || eligible.length >= set.cap);
+      const held = eligible.length && set && (st.left <= 0 || eligible.length >= encounterCap(set));
       if (g.state !== 'active' || (g.kills !== g.target - 1 && !held)) { if (st.hint) st.hint.active = false; return null; }
       const last = g.kills === g.target - 1;
       const pr = regionAt(player);
@@ -6430,7 +6566,7 @@
     // pay more: the armoured Sentry, the dinosaur and the dark elf take more
     // to bring down and carry more.
     const FAMILY_DROPS = {
-      zombie:             { gold: [2, 4],  ammo: 0.62, table: 'zombie', rounds: 1,   health: 1,    heal: 5 },
+      zombie:             { gold: [2, 4],  ammo: 0.7,  table: 'zombie', rounds: 1.5, health: 1,    heal: 5 },
       ghost:              { gold: [3, 6], ammo: 0,    table: 'ghost',  rounds: 1,   health: 1.25, heal: 5 },
       robot:              { gold: [4, 10], ammo: 0.85, table: 'robot',  rounds: 2, health: 1.25, heal: 10 },
       alien:              { gold: [3, 6],  ammo: 0.66, table: 'alien',  rounds: 1,   health: 1,    heal: 5 },
@@ -6695,7 +6831,7 @@
       if (armor) {
         if (enemy.ventTimer > 0) return armor.vent;
         if (weapon === 'grenade') return 1;
-        const facing = enemy.targetDir || enemy.dir || 1;
+        const facing = (enemy.tank && !enemy.queuedShot ? enemy.dir : enemy.targetDir) || 1;
         const fromFront = direction === -facing || direction === 0;
         if (!fromFront) return 1;
         return Math.max(WEAPONS[weapon]?.armorFloor || 0, enemy.queuedShot ? armor.brace : armor.front);
@@ -7931,7 +8067,7 @@
           const inLane = visible && absDx <= def.reach && Math.abs(dy) <= 55;
           e.laneBlockedFor = inLane && !shotLineClear(specialMuzzle(e, dir, 0), dir) ? (e.laneBlockedFor || 0) + dt : 0;
         }
-        if (e.shootTimer || e.spawnGrace || e.grassHidden || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
+        if (e.shootTimer || e.spawnGrace || e.grassHidden || e.lurking || e.flankRoute || e.dodge || !visible || !e.onGround || e.ladder || !threatFree() || !attackWindowOpen(e)) return;
         let kind = def.kind;
         if (ranged) {
           if (absDx > def.reach || Math.abs(dy) > 55 || !shotLineClear(specialMuzzle(e, dir, 0), dir)) return;
@@ -8252,6 +8388,7 @@
         // A FIREFIGHT objective role (a post, a flag, a base) walks to its
         // goal by the same navigation; with no goal it hunts the player.
         const goal = e.ffGoal || null;
+        e.lurking = !goal && dinosaurLurks(e, absDx, playerMidY - enemyMidY);
         if (e.type === 'ghost' && goal) {
           const gdx = goal.x - (e.x + e.width / 2);
           e.dir = Math.abs(gdx) < 8 ? 0 : Math.sign(gdx);
@@ -8306,13 +8443,19 @@
             const primary = e.onGround && region !== targetRegion ? navRoute(region, targetRegion, climbs) : null;
             e.navEdge = primary?.edge || null;
             // A flanker takes the other way round when it is not much longer.
-            if (e.flank && primary && !goal) {
-              const alt = navRoute(region, playerRegion, climbs, primary.edge);
-              if (alt && alt.depth <= primary.depth + 2) e.navEdge = alt.edge;
+            let flanking = false;
+            if (e.flank && !goal) {
+              const detour = rangerFlankEdge(e, region, playerRegion);
+              const alt = !detour && primary ? navRoute(region, playerRegion, climbs, primary.edge) : null;
+              const edge = detour || (alt?.depth <= primary?.depth + 2 ? alt.edge : null);
+              if (edge) { e.navEdge = edge; e.goalX = null; flanking = true; }
             }
-            if (goal) e.goalX = region === targetRegion && region ? clamp(goal.x - e.width / 2, region.x0, region.x1 - e.width) : null;
+            if (goal) {
+              e.flankRoute = null;
+              e.goalX = region === targetRegion && region ? clamp(goal.x - e.width / 2, region.x0, region.x1 - e.width) : null;
+            }
             // A ranged anchor decides its firing spot (bounded: about once a second).
-            else if (isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
+            else if (!flanking && isRangedType(e.type) && e.onGround && region && e.decideTimer <= 0) {
               e.decideTimer = 900 + Math.random() * 400;
               const spot = firingSpot(e, region);
               const ex = EXPANSION[e.type];
@@ -8361,7 +8504,7 @@
             e.pathRecalcTimer = 180 + Math.random() * 180;
           }
           if (e.navEdge) { e.holdsLane = false; e.holdPos = false; }
-          if (!e.navEdge && !e.holdsLane && !e.holdPos && e.goalX == null && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
+          if (!e.swarm && !e.navEdge && !e.holdsLane && !e.holdPos && e.goalX == null && !(e.repositionTimer > 0) && e.changeDirTimer <= 0 && Math.random() < 0.25) {
             e.dir *= -1;
             e.changeDirTimer = 1000 + Math.random() * 1000;
           }
@@ -8375,7 +8518,7 @@
               if (!supported) e.moveVx = 0;
             }
             e.x += e.moveVx;
-          } else if (!braced && !closeWindup && !e.holdPos) {
+          } else if (!braced && !closeWindup && !e.holdPos && !e.lurking) {
             const ladderEdge = e.navEdge?.kind === 'ladder' ? e.navEdge : null;
             if (ladderEdge) {
               const offset = ladderEdge.x - (e.x + e.width / 2);
@@ -8385,7 +8528,13 @@
                 e.climbDir = ladderEdge.dir;
               }
             } else {
-              e.x += wantsStrike ? closeAttack.rush * e.targetDir : e.speed * e.dir;
+              // Regular movement queues behind the nearest infantry body;
+              // a committed lunge can still burst out of the pack.
+              const queued = e.swarm && !goal && !e.navEdge && enemies.some(ally => {
+                const gap = (ally.x - e.x) * e.dir;
+                return ally.swarm === e.swarm && gap > 0 && gap < 32 && Math.abs(ally.y - e.y) < 8;
+              });
+              if (!queued || wantsStrike) e.x += wantsStrike ? closeAttack.rush * e.targetDir : e.speed * e.dir;
             }
           }
 
@@ -8476,7 +8625,17 @@
             if (ranged.hold) e.holdTimer = ranged.hold;
             // A Sentry vents after its bolt (its open window), then presses in.
             if (ranged.armor) e.ventTimer = ranged.armor.ventMs;
-            if (ranged.pressure) e.preferredRange = Math.max(ranged.pressure.min, e.preferredRange - ranged.pressure.step);
+            if (ranged.pressure) {
+              e.preferredRange = Math.max(e.tank ? 105 : ranged.pressure.min, e.preferredRange - ranged.pressure.step);
+              if (e.tank) {
+                // An advancing Sentry drops its old firing spot as soon as
+                // it cools. Its vent remains exposed while it moves.
+                e.holdTimer = 180;
+                e.holdsLane = e.holdPos = false;
+                e.goalX = null;
+                e.pathRecalcTimer = e.decideTimer = 0;
+              }
+            }
             if (ranged.reposition) {
               // Off to a new spot: away when crowded, otherwise either way.
               e.repositionTimer = ranged.reposition;
@@ -8703,7 +8862,24 @@
       } else spawnCooldown -= dt * (story?.data.steps[story.step]?.spawnRate || 1);
       if (!layout.authored && spawnCooldown <= 0 && gameState === 'play') {
         const maxEnemies = SETTINGS.difficulty === 'easy' ? 8 : (SETTINGS.difficulty === 'hard' ? 14 : 11);
-        const delayed = enemies.length < maxEnemies && !spawnEnemy();
+        const slots = maxEnemies - enemies.length;
+        let delayed = false;
+        if (slots > 0) {
+          const opening = openingEnemyPending;
+          delayed = !spawnEnemy();
+          if (!delayed) {
+            const e = enemies.at(-1);
+            if (e.type === 'zombie') {
+              enemies.pop();
+              openingEnemyPending = opening;
+              const region = regionAt(e);
+              const points = region ? [{ x: e.x, y: e.y + e.height, region: region.id }, ...layout.encounters] : layout.encounters;
+              const pack = spawnSwarm(Math.min(slots, arrivalSize()), { points, cameraSafe: true });
+              delayed = !pack.length;
+              if (!delayed) warnArrival(pack[0]);
+            } else assignTactics(e, enemies.length - 1);
+          }
+        }
         const difficultyScale = SETTINGS.difficulty === 'easy' ? 1.22 : (SETTINGS.difficulty === 'hard' ? 0.82 : 1);
         const progress = Math.min(1, elapsedTime / 180000);
         const minCooldown = 650;
@@ -9465,6 +9641,22 @@
     }
     const GRASS_REVEAL_RANGE = 190;
     const GRASS_REVEAL_MS = 430;
+
+    function dinosaurLurks(e, dx, dy) {
+      if (!e.ambusher || e.ambushSpent || !e.onGround || e.special || Math.abs(dy) > 36) return false;
+      if (e.hitTimer > 0 || dx <= 218 || (e.ambushUntil != null && elapsedTime >= e.ambushUntil)) {
+        e.ambushSpent = true;
+        if (e.ambushUntil != null) e.shootTimer = Math.min(e.shootTimer, 140);
+        return false;
+      }
+      if (e.ambushUntil == null) {
+        const cover = dx < 410 && obstacles.some(o => o.role === 'cover' &&
+          Math.abs(o.x + o.width / 2 - (e.x + e.width / 2)) < 112 && Math.abs(o.y + o.height - (e.y + e.height)) < 8);
+        if (!e.grassHidden && !cover) return false;
+        e.ambushUntil = elapsedTime + 1800;
+      }
+      return true;
+    }
 
     function updateGrassReveal(enemy) {
       if (!artSets['jungle-field-details']?.rects.grass || enemy.grassRevealed) {

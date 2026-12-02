@@ -21,7 +21,7 @@
 //             the cached file; an uncached file asked for by range is fetched
 //             whole in the background for next time. version.json and this
 //             file always go to the network.
-const BUILD = '2026.12.02.8';
+const BUILD = '2026.12.02.12';
 const PREFIX = 'space-commando-';
 const CACHE = PREFIX + BUILD;
 const SCOPE = new URL('./', self.location.href).href;

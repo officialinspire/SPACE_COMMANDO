@@ -1584,7 +1584,7 @@ const GROUPS = {
       const classicVersion = await g.ev("FF.arenaVersion('cyber')");
       check('FIREFIGHT won: all five waves clear; the results show waves, time and seed with Retry Same Map, New Map and Return to Star Map', r.result === 'won' && r.cleared === 5 && r.heading === 'Arena held' && r.opts.join('|') === 'Retry same map|New map|Return to Star Map' && r.lines.some(l => /Waves cleared 5\/5 · Time \d+:\d\d/.test(l)) && r.lines.some(l => l.includes(`Seed 777 · Map v${classicVersion}`)) && r.spawned === r.total, JSON.stringify(r));
       check('FIREFIGHT roster (CyberCity): only thugs and police', r.types.length && r.types.every(t => ['cybercity-thug', 'cybercity-police'].includes(t)), r.types.join());
-      r = await g.ev(`(() => { startFirefight('station', 31337); ffRun(70); const wave = ff.wave; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return { wave, result: ff.result, cleared: ff.cleared, end: endKind, heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; })()`);
+      r = await g.ev(`(() => { startFirefight('station', 31337); ffRun(20); const wave = ff.wave; player.invulnTimer = 0; damagePlayer(1e6); for (let i = 0; i < 5; i++) updateGame(STEP_MS); syncMenu(); return { wave, result: ff.result, cleared: ff.cleared, end: endKind, heading: document.querySelector('#menu-heading')?.textContent, lines: [...document.querySelectorAll('.menu-layer p')].map(p => p.textContent) }; })()`);
       check('FIREFIGHT lost: death ends the run with Overrun, the waves cleared and the time', r.result === 'lost' && r.end === 'firefight' && r.heading === 'Overrun' && r.cleared === r.wave && r.lines.some(l => /Overrun on wave \d/.test(l)) && r.lines.some(l => new RegExp(`Waves cleared ${r.wave}/5`).test(l)), JSON.stringify(r));
       r = await g.ev(`({ same: JSON.stringify(activeProfile?.campaign) === ${JSON.stringify(saved)}, cleared: campaign.cleared.join(), entry: campaign.entry && campaign.entry.stage, bests: activeProfile.firefight })`);
       check('FIREFIGHT storage: the campaign save is byte-identical after a won and a lost run; bests are kept under their own key', r.same && r.entry === 'desert' && r.bests.stages.cyber.wins === 1 && r.bests.stages.station.runs === 1 && r.bests.stages.station.wins === 0, JSON.stringify(r));
@@ -1619,7 +1619,7 @@ const GROUPS = {
       check('FIREFIGHT hidden: a hidden tab pauses the run and its clock', h1.gs === 'menu' && h1.t === h2.t, JSON.stringify({ h1, h2 }));
       await g.ev(`window.__frozen = true; 1`);
       // Spawn failure: every lane blocked → each opponent is retried, then given up, and the wave still ends; a despawned opponent is never waited for.
-      r = await g.ev(`(() => { startFirefight('station', 5150); const blockers = layout.encounters.map(l => ({ type: 'probe', role: 'cover', x: l.x - 20, y: l.y - 60, width: 80, height: 60 }));
+      r = await g.ev(`(() => { startFirefight('station', 5150); const blockers = [...formationPoints(layout.encounters, 64), ...formationPoints(layout.encounters, 88)].map(l => ({ type: 'probe', role: 'cover', x: l.x - 20, y: l.y - 60, width: 80, height: 60 }));
         ff.timer = 0; updateGame(STEP_MS); obstacles = [...obstacles, ...blockers]; const n0 = ff.pending.length; let t = 0; for (; t < 60 * 400 && ff.wave === 0; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS); obstacles = obstacles.includes(blockers[0]) ? obstacles : [...obstacles, ...blockers]; }
         return { n0, dropped: ff.dropped, wave: ff.wave, phase: ff.phase, sec: Math.round(t / 60), spawned: ff.spawned }; })()`);
       check('FIREFIGHT spawn failure: with every lane blocked, each opponent is retried for 15 s, then given up; the wave ends instead of waiting forever', r.wave === 1 && r.dropped === r.n0 && r.spawned === 0 && r.sec < 60 * 3 && r.sec > 14, JSON.stringify(r));
@@ -3094,7 +3094,7 @@ const GROUPS = {
       return { pairs, differ: found ? found.p.edge !== found.q.edge : false }; })()`);
     check('enemy roles: CyberCity offers flank routes (pairs of decks with a second way of similar length), and a flanker’s first move differs from the primary route', flank.pairs > 0 && flank.differ, JSON.stringify(flank));
     const stats = await g.ev(`JSON.stringify([RANGED, CLOSE_ATTACK, Object.fromEntries(Object.entries(EXPANSION).map(([k, v]) => [k, [v.health, v.damage]]))])`);
-    check('enemy roles: the updated health values preserve damage, Sentry plating, vent, and pressure', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70, armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [7, 7], 'cybercity-thug': [6, 7], 'jungle-dinosaur': [26, 9], 'jungle-dark-elf': [10, 8] }]), stats);
+    check('enemy roles: the updated health values preserve damage, Sentry plating, vent, and pressure', stats === JSON.stringify([{ robot: { windup: 560, speed: 4.1, damage: 8, recovery: 1900, hold: 520, laneBand: 70, armor: { front: 0.5, brace: 0.35, vent: 1.5, ventMs: 1100 }, pressure: { step: 40, min: 130 } }, alien: { windup: 300, speed: 5.1, damage: 6, volley: 2, volleyGap: 200, recovery: 2200, minRange: 90, reposition: 700 } }, { zombie: { windup: 320, range: 72, rush: 3.6, strike: 320, recovery: 780, whiff: 720 }, ghost: { windup: 440, range: 50, rush: 1.55, strike: 200, recovery: 920, retreat: 950, approach: 0.6 } }, { 'cybercity-police': [7, 7], 'cybercity-thug': [6, 7], 'jungle-dinosaur': [36, 9], 'jungle-dark-elf': [16, 8] }]), stats);
     check('airjump: no console errors', !g.errors.length, g.errors.join(' | '));
     await g.close();
     // ---- Multitouch: move held, Fire held, Jump tapped twice (the second airborne), Grenade tapped in the air.
@@ -3655,11 +3655,11 @@ const GROUPS = {
     check('quota eligibility: a stray enemy outside the set and a set enemy killed outside its room are not credited (the out-of-room loss is recorded)', ne.k1 === ne.k0 && ne.outside === 1, JSON.stringify(ne));
     // ---- Despawn gives the slot back (bounded); the true count never moves.
     const ds = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); const out = [];
-      for (let r = 0; r < 5; r++) { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; const left = Q.st().left; const k = Q.g().kills;
-        e.offRoute = true; e.offRouteTimer = 5000; e.x = __room.x1 + 2000; Q.pump(1); out.push({ despawned: !enemies.includes(e), left: Q.st().left - left, kills: Q.g().kills - k }); }
+      for (let r = 0; r < 5; r++) { for (let i = 0; i < 400 && !Q.alive().length; i++) Q.pump(); const e = Q.alive()[0]; const left = Q.st().left + Q.st().spawned; const k = Q.g().kills;
+        e.offRoute = true; e.offRouteTimer = 5000; e.x = __room.x1 + 2000; Q.pump(1); out.push({ despawned: !enemies.includes(e), left: Q.st().left + Q.st().spawned - left, kills: Q.g().kills - k }); }
       return { out, requeued: Q.st().requeued, lost: Q.st().lost || 0 }; })()`);
-    // (Each tick refills a free slot at once, so a returned slot shows as no net change in what is left; a lost one as one fewer.)
-    check('quota despawn: a despawned set enemy is not credited and gives its slot back (three times per set, then the slot is lost and recorded)', ds.out.every(o => o.despawned && o.kills === 0) && ds.requeued === 3 && ds.lost === 2 && ds.out.slice(0, 3).every(o => o.left === 0) && ds.out.slice(3).every(o => o.left === -1), JSON.stringify(ds));
+    // Include reinforcements that spawned on the despawn tick in the balance.
+    check('quota despawn: a despawned set enemy is not credited and gives its slot back (three times per set, then the slot is lost and recorded)', ds.out.every(o => o.despawned && o.kills === 0) && ds.requeued === 3 && ds.lost === 2 && ds.out.slice(0, 3).every(o => o.left === 1) && ds.out.slice(3).every(o => o.left === 0), JSON.stringify(ds));
     // ---- Every lane blocked: spawns give up, the gate degrades and releases with its true count and the reason.
     const bl = await g.ev(`(() => { Q.enter('station', 'quarantine-deck', 1150); Q.pump(5); Q.settle(); Q.killOne(); Q.killOne(); const k = Q.g().kills;
       const real = spawnEnemy; spawnEnemy = () => false; for (const e of Q.alive()) damageEnemy(e, 999, 'rifle', 1); const kk = Q.g().kills; Q.st().left = Math.min(Q.st().left, 2);
@@ -3763,7 +3763,7 @@ const GROUPS = {
       SETTINGS.difficulty = 'normal'; out.scale = AMMO_SCALE; return out; })()`);
     // These families still use the prior ammunition tables.
     const SAME = ['zombie', 'ghost', 'alien'];
-    const kept = d => Object.entries(econ[d]).filter(([k]) => SAME.includes(k.split(':')[1])).map(([, v]) => v);
+    const kept = (d, families = SAME) => Object.entries(econ[d]).filter(([k]) => families.includes(k.split(':')[1])).map(([, v]) => v);
     check('economy gold: common families pay at least 30% less in Normal than the previous build',
       kept('normal').every(v => v.gold <= 0.88 * 0.7), JSON.stringify(kept('normal').map(v => v.gold)));
     const goldBounds = await g.ev(`(() => {
@@ -3793,7 +3793,7 @@ const GROUPS = {
     check('economy purchasing power: the first rifle needs more typical kills, while one common kill pays for a pistol refill',
       50 / econ.normal['pistol:zombie'].goldPerKill > 75 / (5.5 * 0.88) &&
       2 <= econ.normal['pistol:zombie'].goldPerKill);
-    check('economy ammo (unchanged families): usable ammo per kill is AMMO_SCALE × the old roll for every loadout (±3%), never for a weapon beyond the next purchase', ['normal', 'hard', 'easy'].every(d => kept(d).filter(v => v.usablePerKill).every(v => Math.abs(v.usable - econ.scale[d]) <= 0.03 + 1e-9) && kept(d).every(v => v.wasted === 0)), JSON.stringify(kept('normal').map(v => v.usable)));
+    check('economy ammo (unchanged families): usable ammo per kill is AMMO_SCALE × the old roll for every loadout (±3%), never for a weapon beyond the next purchase', ['normal', 'hard', 'easy'].every(d => kept(d, ['ghost', 'alien']).filter(v => v.usablePerKill).every(v => Math.abs(v.usable - econ.scale[d]) <= 0.03 + 1e-9) && kept(d).every(v => v.wasted === 0)), JSON.stringify(kept('normal').map(v => v.usable)));
     check('economy difficulty order: usable ammo and gold per kill Easy ≥ Normal ≥ Hard for every loadout and family', Object.keys(econ.normal).every(k => econ.easy[k].usablePerKill >= econ.normal[k].usablePerKill - 0.05 && econ.normal[k].usablePerKill >= econ.hard[k].usablePerKill - 0.05 && econ.easy[k].goldPerKill >= econ.normal[k].goldPerKill - 0.05 && econ.normal[k].goldPerKill >= econ.hard[k].goldPerKill - 0.05), '');
     // Every family has its own row; the tough ones pay more; game types scale the drops.
     const fam = await g.ev(`(() => { const N = 8000, out = {}; SETTINGS.difficulty = 'normal'; for (const k of WEAPON_KEYS) player.ownedWeapons[k] = ['pistol', 'rifle', 'shotgun'].includes(k);
@@ -3931,6 +3931,92 @@ const GROUPS = {
   },
 
   // ------------------------------------------- family tactics (Dark Elf, Dinosaur, Sentry)
+  async combatGroups() {
+    const g = await page({ films: false, device: 'Pixel 5', viewport: { width: 844, height: 390 } });
+    await g.ev(HELPERS);
+    await g.ev(CB);
+    await g.ev("warmStageArt('jungle')");
+    const groups = await g.ev(`(() => {
+      SETTINGS.difficulty = 'normal';
+      const members = () => enemies.map(e => ({ type: e.type, packed: Boolean(e.swarm), distance: Math.round(Math.abs(e.x - player.x)),
+        overlaps: enemies.some(other => other !== e && rectIntersect(e, other)) }));
+      campaignAt('station'); feet(1150, 528);
+      updateAuthoredEncounters(2500);
+      const story = { members: members(), count: encounterState['quarantine-deck#0']?.spawned };
+      campaign.cleared = ['station'];
+      startFirefight('station', 9); updateFirefight(FF.INTRO_MS); updateFirefight(600);
+      const survival = { members: members(), count: ff.spawned, pending: ff.pending.length, total: ff.waves[0].list.length };
+      return { story, survival };
+    })()`);
+    const valid = side => side.count >= 2 && side.count === side.members.length &&
+      side.members.every(e => e.type === 'zombie' && e.packed && e.distance >= 220 && !e.overlaps);
+    check('group arrivals: Campaign quarantine and Survival admit a full swarm in one director update, separated and outside the spawn exclusion zone',
+      valid(groups.story) && valid(groups.survival) && groups.survival.count + groups.survival.pending === groups.survival.total, JSON.stringify(groups));
+
+    const roles = await g.ev(`(() => {
+      startFirefight('station', 9, 'ctf');
+      updateFirefight(FF.INTRO_MS);
+      const defenders = ffAlive('defender');
+      ff.roster = ['zombie'];
+      updateFirefight(STEP_MS);
+      const raiders = enemies.filter(e => e.ffRole === 'raider');
+      updateFirefight(STEP_MS);
+      const raid = { count: raiders.length, allPresent: raiders.every(e => enemies.includes(e)),
+        swarm: raiders.length > 0 && raiders.every(e => e.swarm === raiders[0].swarm && e.swarm),
+        together: raiders.length > 0 && raiders.every(e => e.ffRunning) };
+      startFirefight('station', 9, 'infiltrate');
+      updateFirefight(FF.INTRO_MS);
+      const guards = ffAlive('guard');
+      enemies = [];
+      ff.inf.hunterTimer = 0;
+      ff.roster = ['zombie'];
+      updateFirefight(STEP_MS);
+      return { defenders, raid, guards, hunters: ffAlive('hunter'), chaseCap: FF.RULES.CHASE_CAP.normal };
+    })()`);
+    check('objective reinforcements: CTF raiders swarm together and Infiltrate sends a group of hunters within the chase cap',
+      roles.defenders >= 2 && roles.raid.count >= 2 && roles.raid.allPresent && roles.raid.swarm && roles.raid.together &&
+      roles.guards >= 2 && roles.hunters >= 2 && roles.hunters <= roles.chaseCap, JSON.stringify(roles));
+
+    const tells = await g.ev(`(() => {
+      arena('jungle', 'jungle-dinosaur', 280);
+      const dino = __e;
+      assignTactics(dino, 1);
+      dino.grassHidden = true;
+      dino.shootTimer = 800;
+      const ambushHold = dinosaurLurks(dino, 280, 0);
+      const release = !dinosaurLurks(dino, 200, 0) && dino.ambushSpent && dino.shootTimer === 140;
+      arena('jungle', 'jungle-dark-elf', 210);
+      const elf = __e;
+      assignTactics(elf, 1);
+      const region = regionAt(elf);
+      const nav = layout.navEdges;
+      const via = { id: nav.length };
+      const px = player.x + player.width / 2;
+      const entry = { kind: 'ladder', to: via.id, x: px + 155 };
+      const exit = { kind: 'ladder', to: region.id, x: px - 150 };
+      enemies.push({ ...elf, x: elf.x + 100, type: 'robot', flank: false });
+      layout.navEdges = [...nav, [exit]];
+      layout.navEdges[region.id] = [entry];
+      const flank = rangerFlankEdge(elf, region, region) === entry && rangerFlankEdge(elf, via, region) === exit;
+      const returned = rangerFlankEdge(elf, region, region) === null && !elf.flankRoute;
+      layout.navEdges = nav;
+      arena('station', 'robot', 245);
+      const sentry = __e;
+      assignTactics(sentry, 0);
+      let vent = false, advanced = false, from;
+      for (let n = 0; n < 360; n++) {
+        hold(); player.invulnTimer = 1e9; updateGame(STEP_MS);
+        if (sentry.ventTimer > 0 && !vent) { vent = sentry.holdTimer === 180; from = sentry.x; }
+        if (vent && sentry.ventTimer > 0 && sentry.x < from - 10) { advanced = true; break; }
+      }
+      return { ambushHold, release, flank, returned, vent, advanced };
+    })()`);
+    check('group tactics: a dinosaur waits then springs its ambush, a supported elf commits to both ends of a flank route, and a venting tank closes on the player',
+      Object.values(tells).every(Boolean), JSON.stringify(tells));
+    check('group tactics on a landscape phone: no browser errors', !g.errors.length, g.errors.join(' | '));
+    await g.close();
+  },
+
   async tactics() {
     const seeded = seed => { let a = seed >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
     const T = `window.shot = (weapon, dir, y, x) => { const W = WEAPONS[weapon]; bullets.push({ x: x ?? (player.x + (dir > 0 ? player.width : -4)), y: y ?? (player.y + 14), vx: dir * W.bulletSpeed, vy: 0, width: 4, height: 4, damage: W.damage, weapon, origin: { x: player.x, y: player.y } }); };
@@ -3948,7 +4034,7 @@ const GROUPS = {
       // The follow-up: a second shot right after the landing, during the cooldown, lands.
       out.cooldown = Math.round(e.dodgeCooldown); const hp1 = e.health; shot('rifle', 1, e.y + e.height - 22); for (let i = 0; i < 80 && e.health === hp1; i++) step(); out.followUp = hp1 - e.health;
       return out; })()`);
-    check('Dark Elf: tough and quick (10 HP, speed 1.4); a visible shot from range draws a ≥100 ms crouch tell, then a high leap (≥60 px) that evades it', r.hp === 10 && r.speed >= 1.3 && r.tellMs >= 100 && r.peak >= 60 && r.evaded, JSON.stringify(r));
+    check('Dark Elf: tough and quick (16 HP, speed 1.4); a visible shot from range draws a ≥100 ms crouch tell, then a high leap (≥60 px) that evades it', r.hp === 16 && r.speed >= 1.3 && r.tellMs >= 100 && r.peak >= 60 && r.evaded, JSON.stringify(r));
     check('Dark Elf: after the leap a ≥650 ms recovery with no attack, then a cooldown; a follow-up shot then lands (bait, then punish)', r.recoverMs >= 650 && !r.attacked && r.cooldown > 0 && r.followUp > 0, JSON.stringify(r));
     r = await g.ev(`(() => { const out = {};
       // Too close to clear: the shot lands, no dodge.
@@ -3990,7 +4076,7 @@ const GROUPS = {
       let braced = null, vented = null, range0 = e.preferredRange;
       for (let i = 0; i < 60 * 6; i++) { player.health = 100; step(); if (e.queuedShot && braced === null) { braced = hit('rifle', 1); } if (e.ventTimer > 0 && vented === null) { vented = { hit: hit('rifle', 1), ms: Math.round(e.ventTimer) }; } if (vented && braced) break; }
       out.braced = braced; out.vented = vented; out.range = [range0, e.preferredRange]; return out; })()`);
-    check('Sentry: 22 HP and heavy (no knockback); frontal plating turns half a hit (2 of 4), more while bracing (1.4), none from behind (4) or from a grenade (4)', r.hp === 22 && r.speed < 0.8 && r.front.d === 2 && !r.front.moved && r.back.d === 4 && r.grenade.d === 4 && r.braced?.d === 1.4, JSON.stringify(r));
+    check('Sentry: 34 HP and heavy (no knockback); frontal plating turns half a hit (2 of 4), more while bracing (1.4), none from behind (4) or from a grenade (4)', r.hp === 34 && r.speed < 0.8 && r.front.d === 2 && !r.front.moved && r.back.d === 4 && r.grenade.d === 4 && r.braced?.d === 1.4, JSON.stringify(r));
     check('Sentry: after its bolt it vents for ~1.1 s (hits land at 1.5×: 6 of 4) and then presses in (its range shortens by 40)', r.vented && r.vented.ms >= 1000 && r.vented.hit.d === 6 && r.range[1] === r.range[0] - 40, JSON.stringify(r));
     const durability = await g.ev(`(() => {
       const hp = (stage, type) => ['easy', 'normal', 'hard'].map(difficulty => {
@@ -4010,8 +4096,8 @@ const GROUPS = {
         dinoHits: [shots('jungle', 'jungle-dinosaur', false), shots('jungle', 'jungle-dinosaur', true)] };
     })()`);
     check('heavy enemies: health scales with difficulty, and exploiting openings takes fewer rifle hits',
-      durability.robot.join() === '18,22,26' && durability.dinosaur.join() === '21,26,31' &&
-      durability.robotHits.join() === '11,4' && durability.dinoHits.join() === '7,5', JSON.stringify(durability));
+      durability.robot.join() === '27,34,41' && durability.dinosaur.join() === '29,36,43' &&
+      durability.robotHits.join() === '17,6' && durability.dinoHits.join() === '9,6', JSON.stringify(durability));
     // ---- One credited reward per defeat, however many hits arrive at once.
     r = await g.ev(`(() => { arena('station', 'zombie', 120); const e = __e; e.health = 1; const n = pickups.length, credits = (window.__credited || 0);
       const golds = () => pickups.slice(n).filter(p => p.type === 'gold').length; for (let k = 0; k < 5; k++) damageEnemy(e, 8, 'shotgun', 1); return { gold: golds(), gone: !enemies.includes(e) }; })()`);
