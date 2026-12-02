@@ -10983,7 +10983,10 @@
       art.addEventListener('load', () => chart.classList.add('has-art'));
       art.addEventListener('error', () => {
         chart.classList.add('no-art');
-        menuLayer.classList.add('map-fallback');
+        if (menuView?.panel === panel) {
+          menuLayer.classList.add('map-fallback');
+          fitMenu();
+        }
       });
       art.src = 'assets/ui/star-map-campaign.webp';
       plane.append(art);
@@ -11058,19 +11061,19 @@
       const cont = actions.firstElementChild;
       const mission = { label: 'Mission', host: side, items: [brief, ...actions.children] };
       const mapTab = { label: 'Map', host: chart, items: [chart] };
-      const artless = chart.classList.contains('no-art');
+      const landscape = matchMedia('(orientation: landscape)');
+      const compactLandscape = matchMedia('(orientation: landscape) and (max-height: 560px)');
       setupViews(panel, { tabs: [mapTab, mission], merge: true, tabsLabel: 'Star map', tabsBefore: body, pagerBefore: footer,
         onLayout: merged => {
-          if (merged) { actions.prepend(cont); mission.items = [brief, ...actions.children]; }
-          else { footer.prepend(cont); mission.items = [brief, ...actions.children]; }
-          // Too short for a legible chart (labels would be cut at its edges):
-          // the Map tab lists the waypoints as rows, paged like any list.
-          const short = !merged && menuLayer.clientHeight < 400;
-          chart.classList.toggle('as-list', short);
-          if (!artless) chart.classList.toggle('no-art', short);
-          // (Rows hidden by an earlier page come back before the items change.)
+          (merged && !compactLandscape.matches ? actions : footer).prepend(cont);
+          mission.items = [brief, ...actions.children];
+          // If a tab is too short for the chart's touch targets, page the
+          // destinations over the same artwork. Failed art uses that list too.
+          const listTab = !merged && (chart.classList.contains('no-art') ||
+            (landscape.matches ? compactLandscape.matches : menuLayer.clientHeight < 400));
+          chart.classList.toggle('as-list', listTab);
           for (const li of list.children) li.hidden = false;
-          mapTab.items = short ? [...list.children] : [chart];
+          mapTab.items = listTab ? [...list.children] : [chart];
         } });
       mapParts = { segments, briefName, briefStatus, briefObjective, briefText, notice };
     }
@@ -11113,27 +11116,27 @@
       cont.value.textContent = entry ? `${entry.checkpoint ? 'Checkpoint · ' : ''}${WEAPONS[kit.weapon].name} · ${kit.health}% · ${kit.gold} G` : 'From Space Station';
       const quick = menuRows[STAGES.length + 1];
       const locked = status === 'locked';
-      quick.name.textContent = `Quickplay · ${picked.name}`;
+      quick.row.setAttribute('aria-label', `Quickplay · ${picked.name}`);
       quick.value.textContent = locked ? 'Locked' : 'Standalone loadout';
       quick.row.setAttribute('aria-disabled', String(locked));
       const fire = menuRows[STAGES.length + 2];
       const fireOpen = firefightOpen(picked.id);
       const best = ffRecord('survival', picked.id);
-      fire.name.textContent = `FIREFIGHT · ${picked.name}`;
-      fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? `Locked · clear ${picked.name} in the campaign` : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
+      fire.row.setAttribute('aria-label', `FIREFIGHT · ${picked.name}`);
+      fire.value.textContent = !FF ? 'Unavailable' : !fireOpen ? 'Locked · clear this mission first' : best ? `${FF.WAVE_COUNT} waves · best ${best.bestWaves}/${FF.WAVE_COUNT}` : `${FF.WAVE_COUNT} waves · seeded arena`;
       fire.row.setAttribute('aria-disabled', String(!fireOpen));
       mapParts.notice.textContent = preparing ? preparingText() : storageNotice;
     }
 
     // ---- FIREFIGHT setup screen. Two views: Destination (the preview and the
     // map list) and Game type (the three types and what each is).
-    // The preview is a fixed part of the Destination view: only its rows page.
-    // Wide screens show both at once; narrow ones make them tabs, paged like
-    // any menu. Start and Back stay in the footer, always in view.
+    // The preview stays beside both views in landscape. The fitter pages
+    // their rows while Start and Back stay in the footer.
     let ffParts = null;
     const ffPreviewFailed = new Set();
     function buildFirefightSetup(panel) {
       const body = element('div', 'ff-body');
+      const controls = element('div', 'ff-controls');
       const where = element('section', 'ff-col ff-where');
       const preview = element('figure', 'ff-preview');
       const frame = element('div', 'ff-frame');
@@ -11153,7 +11156,7 @@
         row.classList.add('ff-dest');
         row.dataset.map = stage.id;
       });
-      where.append(destHead, preview, dests);
+      where.append(destHead, dests);
       const how = element('section', 'ff-col ff-how');
       const typeHead = element('h3', 'ff-head', 'Game type');
       const types = element('div', 'menu-options ff-types');
@@ -11172,7 +11175,8 @@
       const notice = element('p', 'map-notice ff-notice');
       notice.setAttribute('role', 'status');
       how.append(typeHead, types, typeText, status, notice);
-      body.append(where, how);
+      controls.append(where, how);
+      body.append(preview, controls);
       panel.append(body);
       const footer = element('div', 'menu-options ff-footer');
       const back = addMenuRow(footer, 'Back', FF_ROW.back, false);
@@ -11185,7 +11189,7 @@
       const typeRows = [...types.children];
       setupViews(panel, {
         tabs: [{ label: 'Destination', host: where, items: [destHead, ...destRows] }, { label: 'Game type', host: how, items: [typeHead, ...typeRows, typeText, status] }],
-        merge: true, tabsLabel: 'FIREFIGHT setup', tabsBefore: body, pagerBefore: footer
+        merge: true, tabsLabel: 'FIREFIGHT setup', tabsBefore: body, pagerAt: controls
       });
       ffParts = { frame, layers, lock, missing, caption, typeText, status, notice, start, shown: null };
     }
@@ -11206,13 +11210,18 @@
         img.alt = '';
         img.decoding = 'async';
         img.draggable = false;
-        img.addEventListener('load', () => { if (i === 0 && P.shown === stage.id) P.frame.classList.add('has-art'); });
-        img.addEventListener('error', () => {
-          img.remove();
-          if (i === 0) { ffPreviewFailed.add(src); if (P.shown === stage.id) fail(); }
-        });
         img.src = versioned(src).href;
         P.layers.append(img);
+        img.decode().then(() => {
+          if (i === 0 && img.parentElement === P.layers) P.frame.classList.add('has-art');
+        }, () => {
+          const current = img.parentElement === P.layers;
+          img.remove();
+          if (i === 0 && current) {
+            ffPreviewFailed.add(src);
+            fail();
+          }
+        });
       });
     }
 
@@ -11246,7 +11255,7 @@
       const both = (el, long, short) => el.replaceChildren(...(long ? [element('span', 'ff-long', long), element('span', 'ff-short', short)] : []));
       both(P.lock, open ? '' : `🔒 Locked · ${firefightLockText(stage)}`, `🔒 Locked · clear ${stage.name} first`);
       P.missing.textContent = `${stage.name} · preview unavailable`;
-      both(P.caption, `Representative of the ${stage.name} arena · the layout is seeded fresh each run`, 'Representative arena view');
+      both(P.caption, `Representative of the ${stage.name} arena · the layout is seeded fresh each run`, stage.name);
       P.typeText.textContent = type.text() + (type.ready ? '' : ' Coming in the next pass.');
       const block = firefightBlock();
       const best = ffRecord(type.id, stage.id);

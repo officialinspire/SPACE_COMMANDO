@@ -968,6 +968,95 @@ const GROUPS = {
   // its own setup screen: destination, a representative preview made from the
   // destination's shipped art, game type and Start. Survival Waves plays;
   // Capture the Flag and Infiltrate and Destroy are listed for the next pass.
+  async landscapeMaps() {
+    const sizes = [
+      ['568×320 phone', 'iPhone SE', 568, 320, 0],
+      ['568×320 with safe insets', 'iPhone SE', 568, 320, 42],
+      ['844×390 phone', 'Pixel 5', 844, 390, 0],
+      ['1024×768 tablet', 'iPad Mini', 1024, 768, 0]
+    ];
+    const fit = p => p.evaluate(() => {
+      const menu = document.querySelector('#game-menu');
+      const css = getComputedStyle(menu);
+      const inside = e => {
+        const r = e.getBoundingClientRect();
+        return r.left >= parseFloat(css.paddingLeft) - 1 && r.right <= innerWidth - parseFloat(css.paddingRight) + 1 &&
+          r.top >= parseFloat(css.paddingTop) - 1 && r.bottom <= innerHeight - parseFloat(css.paddingBottom) + 1;
+      };
+      const art = menu.querySelector('.star-map, .ff-frame');
+      const img = art?.querySelector('img');
+      const buttons = [...menu.querySelectorAll('button')].filter(b => b.getClientRects().length);
+      return { art: Boolean(img?.naturalWidth && img.getClientRects().length && inside(art)),
+        scroll: [menu.scrollTop, menu.scrollLeft, menu.scrollHeight - menu.clientHeight, menu.scrollWidth - menu.clientWidth, scrollY],
+        bad: buttons.filter(b => b.getBoundingClientRect().height < 43.5 || !inside(b)).map(b => b.textContent.trim()) };
+    });
+    const noScroll = layout => layout.art && layout.scroll.every(n => n <= 1) && !layout.bad.length;
+    for (const [label, device, width, height, inset] of sizes) {
+      const g = await page({ films: false, device, viewport: { width, height }, reducedMotion: 'reduce' });
+      const p = g.page;
+      if (inset) await p.evaluate(px => {
+        const style = document.documentElement.style;
+        style.setProperty('--safe-left', `${px}px`);
+        style.setProperty('--safe-right', `${px}px`);
+        style.setProperty('--safe-bottom', '20px');
+      }, inset);
+      await g.ev(`campaign = { unlocked: ['station', 'jungle', 'cyber'], cleared: ['station', 'jungle'], entry: null }; saveCampaign(campaign); 1`);
+      await p.getByRole('button', { name: 'Story mode', exact: true }).tap();
+      await p.locator('.star-map.has-art').waitFor();
+      const story = [];
+      const waypoints = p.locator('.waypoint');
+      for (let i = 0; i < await waypoints.count(); i++) {
+        const target = waypoints.nth(i);
+        await reveal(g, target);
+        await target.tap();
+        await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        story.push({ ...(await fit(p)), picked: await target.getAttribute('aria-pressed'),
+          continueVisible: await p.locator('.action-campaign').isVisible(), backVisible: await p.locator('.action-back').isVisible() });
+      }
+      check(`landscape ${label}: artwork stays visible with all four selectable waypoints, Continue and Back, and no overflow`,
+        story.length === 4 && story.every(s => noScroll(s) && s.picked === 'true' && s.continueVisible && s.backVisible), JSON.stringify(story));
+      check(`landscape ${label}: a locked Story waypoint still disables Quickplay and FIREFIGHT`,
+        await p.locator('.action-quickplay').getAttribute('aria-disabled') === 'true' && await p.locator('.action-firefight').getAttribute('aria-disabled') === 'true');
+      await p.locator('.action-back').tap();
+      await p.getByRole('button', { name: 'FIREFIGHT', exact: true }).tap();
+      const destinations = p.locator('.ff-dest');
+      const previews = [];
+      for (let i = 0; i < await destinations.count(); i++) {
+        const target = destinations.nth(i);
+        await reveal(g, target);
+        await target.tap();
+        await p.locator('.ff-frame.has-art').waitFor();
+        previews.push({ ...(await fit(p)), picked: await target.getAttribute('aria-pressed'),
+          source: await p.locator('.ff-layer').first().getAttribute('src') });
+      }
+      check(`landscape ${label}: all eight FIREFIGHT destinations load different previews through Destination pages`,
+        previews.length === 8 && new Set(previews.map(s => s.source)).size === 8 && previews.every(s => noScroll(s) && s.picked === 'true'), JSON.stringify(previews));
+      const typeTab = p.getByRole('tab', { name: 'Game type' });
+      if (await typeTab.isVisible()) await typeTab.tap();
+      const type = p.locator('.ff-type[data-type="infiltrate"]');
+      await reveal(g, type);
+      await type.tap();
+      const mode = await fit(p);
+      check(`landscape ${label}: preview remains visible when choosing a game type, with Start and Back inside the safe area`,
+        noScroll(mode) && await type.getAttribute('aria-pressed') === 'true' && await p.locator('.ff-start').getAttribute('aria-disabled') === 'false' &&
+        await p.locator('.ff-layer').first().getAttribute('src') === previews.at(-1).source, JSON.stringify(mode));
+      check(`landscape ${label}: no console errors`, !g.errors.length, g.errors.join(' | '));
+      await g.close();
+    }
+    const missing = await page({ films: false, device: 'iPhone SE', viewport: { width: 568, height: 320 }, block: ['**/assets/ui/star-map-campaign.webp'] });
+    await missing.page.getByRole('button', { name: 'Story mode', exact: true }).tap();
+    await missing.page.locator('.star-map.no-art').waitFor();
+    const fallback = missing.page.locator('.waypoint').last();
+    await reveal(missing, fallback);
+    await fallback.tap();
+    await missing.page.evaluate(() => document.fullscreenElement && document.exitFullscreen()).catch(() => {});
+    await wait(200);
+    await missing.page.setViewportSize({ width: 844, height: 390 });
+    check('landscape missing chart: the text destinations survive reflow, selection, and the shared footer',
+      await missing.page.locator('.star-map.no-art').isVisible() && await fallback.getAttribute('aria-pressed') === 'true' && await missing.page.locator('.action-campaign').isVisible());
+    await missing.close();
+  },
+
   async ffsetup() {
     const SETUP = `
       window.ffRun = (maxSec = 400) => { window.__frozen = true; for (let t = 0; t < 60 * maxSec && ff && !ff.result && gameState === 'play'; t++) { player.health = 100; player.invulnTimer = 1e9; updateGame(STEP_MS);
@@ -995,7 +1084,7 @@ const GROUPS = {
       const g = await page({ films: false });
       await g.ev(SETUP); await g.ev(SAVE);
       const rows = await titleRows(g);
-      check('setup menu order: the title reads Story mode, FIREFIGHT, Settings, Credits', rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile', rows.join('|'));
+      check('setup menu order: the title reads Story mode, FIREFIGHT, Settings, Credits', rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile|Loadout', rows.join('|'));
       await g.page.locator('.menu-layer .menu-row', { hasText: 'Story mode' }).focus(); await key(g, 'Enter'); await wait(150);
       const map = await g.ev(`({ gs: gameState, heading: document.querySelector('#menu-heading').textContent, cont: !!document.querySelector('.action-campaign') })`);
       await key(g, 'Escape'); await wait(150);
@@ -1110,7 +1199,7 @@ const GROUPS = {
       await g.page.locator('.ff-back').tap(); await wait(200);
       const title = await g.ev(`ffState()`);
       check(`setup phone ${label}: title order Story mode, FIREFIGHT, Settings, Credits; the setup opens with the preview (stacked, or as Destination / Game type tabs when it doesn't fit), everything inside the screen, nothing scrolls, 44px targets`,
-        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile' && open.gs === 'ffsetup' && (open.tabs.join('|') === 'Destination|Game type' || !open.tabs.length) && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
+        rows.join('|') === 'Story mode|FIREFIGHT|Settings|Credits|Service Record|Change Profile|Loadout' && open.gs === 'ffsetup' && (open.tabs.join('|') === 'Destination|Game type' || !open.tabs.length) && open.art && open.fits && open.shownInside && !open.small.length && picked.fits && picked.shownInside, JSON.stringify({ rows, open: { tabs: open.tabs, art: open.art, fits: open.fits, inside: open.shownInside, small: open.small }, picked: { fits: picked.fits, inside: picked.shownInside } }));
       check(`setup phone ${label}: tapping Capture the Flag picks it with Start enabled; tapping Space Station (${presses.join(', ') || 'in view'}) shows its preview`,
         coming.type === 'ctf' && coming.start === 'false' && /Capture the Flag/.test(coming.startDetail) && picked.dest === 'station' && picked.art && picked.layers.length === 4, JSON.stringify({ coming: { type: coming.type, start: coming.start }, picked: { dest: picked.dest, art: picked.art } }));
       check(`setup phone ${label}: tapping Start (a ${Math.round(startBox?.height || 0)}px target) runs Survival Waves on Space Station; FIREFIGHT setup returns from the results with focus on Start; Back returns focus to FIREFIGHT`,
