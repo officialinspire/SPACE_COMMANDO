@@ -93,7 +93,7 @@ const HELPERS = `
       const cap = story?.caption?.line.id || (scene?.stage ? 'scene' : null); if (cap !== lastCap) { lastCap = cap; if (cap) window.__captions.push({ t: performance.now(), id: cap, speaker: story?.caption?.line.speaker || null }); }
       if (gameState !== 'play') { keyboardKeys.clear(); return; }
       player.health = Math.max(player.health, 60);
-      if (!player.reloading && player.ammoInClip[player.weapon] === 0) pressedKeys.add('x');
+      if (!player.reloading && player.ammoInClip[player.weapon] === 0) pressedKeys.add('c');
       for (const w of Object.keys(player.reserveAmmo)) player.reserveAmmo[w] = Math.max(player.reserveAmmo[w], 60);
       keyboardKeys.clear();
       const live = enemies.filter(e => e.health > 0 && Math.abs(e.y + e.height - (player.y + player.height)) < 60);
@@ -103,7 +103,7 @@ const HELPERS = `
         keyboardKeys.set(dir > 0 ? 'ArrowRight' : 'ArrowLeft', 1);
         if (Math.abs(e.x - player.x) < 150) keyboardKeys.set(dir > 0 ? 'ArrowLeft' : 'ArrowRight', 1);
         keyboardKeys.set('z', 1);
-        if (hop % 3 === 0) pressedKeys.add('z');   // semi-automatic weapons fire on fresh presses
+        if (hop % 3 === 0) pressedKeys.add('v');   // semi-automatic weapons fire on fresh presses
       } else if (opts.walk) keyboardKeys.set(opts.walk > 0 ? 'ArrowRight' : 'ArrowLeft', 1);
       ++hop;
       if (hop % 40 === 0) pressedKeys.add('Space');
@@ -117,11 +117,11 @@ const SCENARIOS = {
   // The breach handoff (the Squad Leader's radio lines) into the quarantine fight.
   station: { secs: 30, setup: `campaignAt('station'); story.fired.add('corridor'); at(900, 528); autopilot({ walk: 1 })` },
   // The relay comes up by hand (staged scene), then the upload defense.
-  jungle: { secs: 34, setup: `campaignAt('jungle'); for (const id of Object.keys(story.data.anchors)) if (story.data.anchors[id].optional) finish(id); tp('relay'); pressedKeys.add('e'); autopilot()` },
+  jungle: { secs: 34, setup: `campaignAt('jungle'); for (const id of Object.keys(story.data.anchors)) if (story.data.anchors[id].optional) finish(id); tp('relay'); pressedKeys.add('Enter'); autopilot()` },
   // The impound lockdown call, the police patrol on the mid deck and the fight.
   cyber: { secs: 30, setup: `campaignAt('cyber'); story.step = story.data.steps.findIndex(s => s.id === 'terminal'); at(3900, 528); autopilot({ walk: 1 })` },
   // Both terminals done, the drive goes in: the staged insert, then the reveal stills.
-  ruins: { secs: 34, setup: `campaignAt('desert'); const step = story.data.steps[story.step]; for (const id of step.anchors) story.done.add(id); completeStep(step.anchors.at(-1)); closeCaption(); tp('archive'); pressedKeys.add('e'); autopilot()` },
+  ruins: { secs: 34, setup: `campaignAt('desert'); const step = story.data.steps[story.step]; for (const id of step.anchors) story.done.add(id); completeStep(step.anchors.at(-1)); closeCaption(); tp('archive'); pressedKeys.add('Enter'); autopilot()` },
   // Masking: sustained automatic rifle fire over the stage theme, with one
   // tell from each family every 1.5 s, 200 units ahead (no enemies about).
   tells: { secs: 14, setup: `campaignAt('station'); calm(); spawnCooldown = 1e9; for (const v of Object.values(encounterState)) if ('left' in v) { v.left = 0; v.next = Infinity; } at(2300, 468);

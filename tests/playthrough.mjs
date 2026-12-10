@@ -226,7 +226,7 @@ window.__bot = (opts) => {
     }
     // A ghost overhead: aim up and fire.
     const above = !foe && enemies.find(e => e.type === 'ghost' && Math.abs(e.x + e.width / 2 - player.x - 16) < 36 && player.y - (e.y + e.height) > -8 && player.y - (e.y + e.height) < 150);
-    if (above && player.onGround && !player.isClimbing) { keys.add('AimUp'); keys.add('z'); if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('x'); } else if (!player.reloading && player.shootCooldown <= 0) pressedKeys.add('z'); }
+    if (above && player.onGround && !player.isClimbing) { keys.add('AimUp'); keys.add('v'); if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('c'); } else if (!player.reloading && player.shootCooldown <= 0) pressedKeys.add('v'); }
     // A ranger on a ledge above: jump and fire near the top of the arc.
     const high = !foe && enemies.find(e => { if (e.type === 'ghost' || !e.onGround || e.ladder) return false; const dy = (player.y + player.height) - (e.y + e.height); return dy > 30 && dy < 75 && Math.abs(e.x - player.x) < 300 && Math.abs(e.x - player.x) > 40; });
     if (high && !action && (player.onGround || log.hopping)) {
@@ -234,8 +234,8 @@ window.__bot = (opts) => {
       if (player.facing !== dir) keys.add(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
       else if (player.onGround && !player.isClimbing) { pressedKeys.add('Space'); log.hopping = true; }
     }
-    if (high && player.ammoInClip[player.weapon] === 0 && !player.reloading) pressedKeys.add('x');
-    if (log.hopping && !player.onGround && player.vy > -2.5) { if (player.shootCooldown <= 0 && !player.reloading) pressedKeys.add('z'); keys.add('z'); }
+    if (high && player.ammoInClip[player.weapon] === 0 && !player.reloading) pressedKeys.add('c');
+    if (log.hopping && !player.onGround && player.vy > -2.5) { if (player.shootCooldown <= 0 && !player.reloading) pressedKeys.add('v'); keys.add('v'); }
     if (log.hopping && player.onGround && player.vy >= 0 && !high) log.hopping = false;
     // A foe turning up while walking to a ladder or jump: stand and fight first.
     if (foe && !dry && action && action.phase === 'approach' && player.onGround && !player.isClimbing) action = null;
@@ -245,12 +245,12 @@ window.__bot = (opts) => {
     if (foe && player.onGround && !player.isClimbing && !action && !dry && !(scrounge && drop)) {
       const dir = foe.x > player.x ? 1 : -1;
       if (player.facing !== dir) keys.add(dir > 0 ? 'ArrowRight' : 'ArrowLeft');
-      else if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('x'); }
+      else if (player.ammoInClip[player.weapon] === 0) { if (!player.reloading) pressedKeys.add('c'); }
       else if (reacted) {
         // First-clear: not every chance to fire is taken, and about 30% of rounds go astray (fired high).
         const miss = fc && Math.random() < 0.3;
-        keys.add('z'); if (miss) keys.add('AimUp');
-        if (!player.reloading && player.shootCooldown <= 0 && (!fc || Math.random() < 0.55)) pressedKeys.add('z');
+        keys.add('v'); if (miss) keys.add('AimUp');
+        if (!player.reloading && player.shootCooldown <= 0 && (!fc || Math.random() < 0.55)) pressedKeys.add('v');
       }
     } else if (player.onGround && !player.isClimbing || action) {
       const here = player.onGround ? surfaceAt(player.x, player.y + player.height) : null;
@@ -303,9 +303,9 @@ window.__bot = (opts) => {
         // On the goal's surface: walk to it; interact at anchors.
         const dx = goal.x - player.x;
         if (Math.abs(dx) > 8) keys.add(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
-        else if (step.type === 'interact' && !waypoint && story?.near) pressedKeys.add('e');
-        else if (ff?.inf && ffPrompt()) { pressedKeys.add('e'); log.uses = (log.uses || 0) + 1; }
-        else if (fc && story?.near && story.data.anchors[story.near].optional) pressedKeys.add('e');
+        else if (step.type === 'interact' && !waypoint && story?.near) pressedKeys.add('Enter');
+        else if (ff?.inf && ffPrompt()) { pressedKeys.add('Enter'); log.uses = (log.uses || 0) + 1; }
+        else if (fc && story?.near && story.data.anchors[story.near].optional) pressedKeys.add('Enter');
       }
     }
     // Re-planned while on a ladder: finish the climb toward the goal's level.

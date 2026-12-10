@@ -12,8 +12,8 @@
  * Controls:
  *   - Left/Right arrows or A/D: Move
  *   - Space: Jump
- *   - Z: Shoot/hold to fire automatic weapons
- *   - X: Reload current weapon
+ *   - V: Shoot/hold to fire automatic weapons
+ *   - C: Reload current weapon
  *   - P: Open/close purchase menu
  *   - Up/Down: Navigate menu
  *   - Enter: Confirm purchase or restart after game over
@@ -832,7 +832,7 @@
   const SHIELD_IDS = ['ballistic', 'energy'];
   const SUPPORT_IDS = ['turret', 'drone'];
   const EQUIPMENT_ART = 'assets/sprites/equipment/';
-  const EQUIPMENT_KEYS = { ballistic: 'H', energy: 'H', turret: 'T', drone: 'V' };
+  const EQUIPMENT_KEYS = { ballistic: 'H', energy: 'H', turret: 'T', drone: 'B' };
   const equipmentArt = {};
   const equipmentArtReady = loadItemArt(EQUIPMENT_ART, Object.keys(EQUIPMENT), equipmentArt);
 
@@ -1761,54 +1761,30 @@
           uiCue('back');
           gameState = shopFrom;
         }
+      } else if (gameState === 'play' && e.key === 'Shop') {
+        openPauseShop();
+      } else if ((gameState === 'play' || gameState === 'menu') && e.key.toLowerCase() === 'e') {
+        returnToMainMenu();
+      } else if (gameState === 'play' && e.key.toLowerCase() === 'p') {
+        uiCue('tick');
+        gameState = 'menu';
+        mainMenuSelection = 0;
       } else if (gameState === 'play' && talkOpen()) {
-        // An open talk: Next (Enter, Space, E, Right) or Skip (Escape); nothing else.
-        if (['Enter', ' ', 'Space', 'e', 'E', 'ArrowRight'].includes(e.key)) pressTalk(false);
+        if (['Enter', ' ', 'Space', 'ArrowRight'].includes(e.key)) pressTalk(false);
         else if (e.key === 'Escape') pressTalk(true);
-      } else if (gameState === 'play') {
-        if (e.key === 'p' || e.key === 'P') {
-          // Open purchase menu
-          uiCue('tick');
-          shopFrom = 'play';
-          gameState = 'shop';
-          shopNotice = '';
-          // Highlight the current weapon if present in the shop items.
-          const idx = SHOP_ITEMS.findIndex(it => it.type === 'weapon' && it.key === player.weapon);
-          menuSelection = idx >= 0 ? idx : 0;
-        } else if (e.key === 'Escape') {
-          // Open pause/menu overlay
-          uiCue('tick');
-          gameState = 'menu';
-          mainMenuSelection = 0;
-        }
+      } else if (gameState === 'play' && e.key === 'Escape') {
+        uiCue('tick');
+        gameState = 'menu';
+        mainMenuSelection = 0;
       } else if (gameState === 'menu') {
-        const optionsCount = activeProfile ? 6 : 4;
-        if (e.key === 'ArrowUp') {
-          mainMenuSelection = (mainMenuSelection + optionsCount - 1) % optionsCount;
-        } else if (e.key === 'ArrowDown') {
-          mainMenuSelection = (mainMenuSelection + 1) % optionsCount;
+        const actions = pauseActions();
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          const step = e.key === 'ArrowUp' ? -1 : 1;
+          mainMenuSelection = (mainMenuSelection + step + actions.length) % actions.length;
         } else if (e.key === 'Enter') {
-          if (mainMenuSelection === 0) {
-            // Return to game
-            gameState = 'play';
-          } else if (mainMenuSelection === 1) {
-            // Retry the stage from how it was entered.
-            retryStage();
-          } else if (mainMenuSelection === 2) {
-            if (playMode === 'firefight' && ffOrigin === 'setup') openFirefightSetup(true); else openStarMap();
-          } else if (mainMenuSelection === 3) {
-            // Open settings menu
-            prevSettingsState = 'menu';
-            settingsSelection = 0;
-            gameState = 'settings';
-          } else if (mainMenuSelection === 4 && activeProfile) {
-            openServiceRecord('menu');
-          } else if (mainMenuSelection === 5 && activeProfile) {
-            openLoadout('menu');
-          }
           uiCue(mainMenuSelection === 0 ? 'back' : 'confirm');
-        } else if (e.key === 'Escape') {
-          // cancel pause and resume play
+          actions[mainMenuSelection][1]();
+        } else if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
           uiCue('back');
           gameState = 'play';
         }
@@ -2031,7 +2007,7 @@
       document.body.setAttribute('data-touch', '');
       const buttons = [...ctrlBar.querySelectorAll('.control-btn'), ...document.querySelectorAll('.equipment-controls button')];
       // These open or leave a menu, so they also go through the menu input.
-      const menuKeys = new Set(['Escape', 'p', 'P']);
+      const menuKeys = new Set(['Escape', 'Shop']);
       // A pointer press is followed by a compatibility click; remember when
       // each control was last pressed so that click isn't counted twice.
       const pointerActivity = new WeakMap();
@@ -2891,6 +2867,42 @@
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
       else { gameState = 'start'; startMenuSelection = 3; }
+    }
+
+    function returnToMainMenu() {
+      closeCaption();
+      resetGameplayInput();
+      stopStorySfx();
+      gameState = 'start';
+      startMenuSelection = 0;
+    }
+
+    function openPauseShop() {
+      shopFrom = gameState;
+      shopNotice = '';
+      menuSelection = Math.max(0, SHOP_ITEMS.findIndex(item => item.type === 'weapon' && item.key === player.weapon));
+      gameState = 'shop';
+    }
+
+    function pauseActions() {
+      const firefightSetup = playMode === 'firefight' && ffOrigin === 'setup';
+      return [
+        ['Resume', () => { gameState = 'play'; }],
+        ['Shop', openPauseShop],
+        ['Settings', () => {
+          prevSettingsState = 'menu';
+          settingsSelection = 0;
+          gameState = 'settings';
+        }],
+        [playMode === 'firefight' ? 'Retry same map' : 'Retry stage', retryStage],
+        ...(activeProfile ? [['Service Record', () => openServiceRecord('menu')], ['Loadout', () => openLoadout('menu')]] : []),
+        ['Return to Main Menu', returnToMainMenu],
+        ['End Mission', () => {
+          closeCaption();
+          if (firefightSetup) openFirefightSetup(true);
+          else openStarMap();
+        }]
+      ];
     }
 
     function openStarMap() {
@@ -3781,7 +3793,7 @@
       }
       if (lockoutHint && (elapsedTime > lockoutHint.until || lockoutHint.enemies.some(e => e.health > 0 && inCameraView(e, 0)) || lockoutHint.enemies.every(e => e.health <= 0 || e.defeated))) lockoutHint = null;
       // The Use prompt is shown in the objective lane; it is announced there too.
-      if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
+      if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press Enter'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
       if (interactTap && story.near) {
         interact(story.near);
@@ -3968,7 +3980,7 @@
       } else if (step?.type === 'interact' && step.anchors.length > 1) {
         parts.push(`${step.anchors.filter(id => story.done.has(id)).length} of ${step.anchors.length}`);
       }
-      if (prompt) parts.push(`${isMobile ? 'Use' : 'E'} · ${prompt}`);
+      if (prompt) parts.push(`${isMobile ? 'Use' : 'Enter'} · ${prompt}`);
       setCached('meta', parts.join(' · '), v => { objectiveMeta.textContent = v; });
       setCached('urgent', urgent, v => { objectivePanel.dataset.urgent = String(v); });
       setCached('bar', progress === null ? -1 : Math.round(progress * 100), v => {
@@ -4036,7 +4048,7 @@
       const title = `Target ${inf.index + 1} of ${inf.targets.length} · disable the terminal`;
       if (inf.disabling) { syncObjectiveHud(title, `Disabling ${Math.floor(inf.progress / R.DISABLE_MS * 100)}% · stay at the terminal · ${clockText(left)} left`, true, Math.round(inf.progress / R.DISABLE_MS * 100)); return; }
       const prompt = ffPrompt();
-      syncObjectiveHud(title, `${prompt ? `${isMobile ? 'Use' : 'E'} · ${prompt}` : `Terminal ${ffBearing(t)}`} · extraction locked · ${clockText(left)} left`, left <= 30000, -1);
+      syncObjectiveHud(title, `${prompt ? `${isMobile ? 'Use' : 'Enter'} · ${prompt}` : `Terminal ${ffBearing(t)}`} · extraction locked · ${clockText(left)} left`, left <= 30000, -1);
     }
     // FIREFIGHT's panel: the wave, what is left of it, and the next wave.
     function syncFirefightHud() {
@@ -4877,7 +4889,7 @@
             ctx.font = font(700, 9, 'display');
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffe3b8';
-            ctx.fillText(isMobile ? 'USE' : 'E', cx, top - 4);
+            ctx.fillText(isMobile ? 'USE' : 'Enter', cx, top - 4);
             ctx.textAlign = 'left';
           }
         }
@@ -7627,18 +7639,19 @@
       // ladder and crouch meanings of the arrows. Aiming low crouches.
       const aimUp = held('AimUp');
       const aimDown = held('AimDown');
-      const shootTap = pressedKeys.has('z');
-      const trigger = shootTap || (weapon.auto && held('z'));
-      const aimingUp = (up || aimUp) && (shootTap || held('z'));
+      const shootTap = pressedKeys.has('v');
+      const trigger = shootTap || (weapon.auto && held('v'));
+      const aimingUp = (up || aimUp) && (shootTap || held('v'));
 
-      if (pressedKeys.has('Space')) jumpBuffer = MOVEMENT.jumpBufferMs;
+      const jumpPressed = pressedKeys.has('Space') || (keyboardKeys.has('ArrowUp') && pressedKeys.has('ArrowUp'));
+      if (jumpPressed) jumpBuffer = MOVEMENT.jumpBufferMs;
       if (wasGrounded) coyoteTime = MOVEMENT.coyoteMs;
 
       const bottom = player.y + player.height;
       const touching = lad => player.x + player.width > lad.x && player.x < lad.x + lad.width;
       // Up+Fire aims upward and Down+Fire crouch-fires, so neither climbs.
       const wantsUp = up && !aimingUp;
-      const wantsDown = down && !up && !held('z') && !shootTap;
+      const wantsDown = down && !up && !held('v') && !shootTap;
       // Ladders have explicit endpoints: up takes a ladder that continues
       // above the feet, down one that continues below them, which is how
       // the player descends from an upper landing.
@@ -7647,7 +7660,7 @@
       if (!ladder && wantsDown) ladder = ladders.find(lad => touching(lad) && bottom >= lad.top - 0.5 && bottom < lad.bottom - 0.5);
       const stand = { x: player.x, y: bottom - player.baseHeight, width: player.width, height: player.baseHeight };
       const canStand = !player.isDucking || !obstacles.some(obstacle => rectIntersect(stand, obstacle));
-      const climbIntent = wantsUp || (down && !held('z') && !shootTap);
+      const climbIntent = wantsUp || (down && !held('v') && !shootTap);
       // Stepping sideways off a ladder is only allowed where the body is clear
       // of solids, so the player can never let go inside a deck slab.
       const embedded = player.isClimbing && obstacles.some(obstacle => rectIntersect(player, obstacle));
@@ -7684,7 +7697,7 @@
           // Jumping stands up for good: the latch doesn't re-crouch on landing.
           setCrouchLatch(false);
           playJumpCue('jump-ground');
-        } else if (pressedKeys.has('Space') && !wasGrounded && coyoteTime <= 0 && airJumpsLeft > 0 && canStand) {
+        } else if (jumpPressed && !wasGrounded && coyoteTime <= 0 && airJumpsLeft > 0 && canStand) {
           // The air jump: a fresh press in the air (held keys and repeats
           // never press), once per landing. It replaces any fall speed and
           // keeps the run; the press is spent, so it never also buffers a
@@ -7697,7 +7710,7 @@
         }
         player.vy += MOVEMENT.gravity;
       }
-      if (pressedKeys.has('x') && !player.reloading && player.ammoInClip[key] < weapon.magazine && player.reserveAmmo[key] > 0) {
+      if (pressedKeys.has('c') && !player.reloading && player.ammoInClip[key] < weapon.magazine && player.reserveAmmo[key] > 0) {
         player.reloading = true;
         player.reloadTimer = weapon.reloadTime;
         player.reloadWeaponKey = key;
@@ -7765,7 +7778,7 @@
       // low and flat with Down or while crouched, otherwise a level lob.
       if (pressedKeys.has('g')) throwGrenade(up || aimUp, !(up || aimUp) && (down || aimDown || player.isDucking));
       if (pressedKeys.has('t')) deploySupport('turret');
-      if (pressedKeys.has('v')) deploySupport('drone');
+      if (pressedKeys.has('b')) deploySupport('drone');
       jumpBuffer = Math.max(0, jumpBuffer - dt);
       coyoteTime = Math.max(0, coyoteTime - dt);
       pressedKeys.clear();
@@ -8314,7 +8327,7 @@
       player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
       player.recoilTimer = Math.max(0, player.recoilTimer - dt);
       const wasGrounded = player.onGround;
-      const interactTap = pressedKeys.has('e') || pressedKeys.has('Enter');
+      const interactTap = pressedKeys.has('Enter');
       // Age kicks before this tick's shots so a new kick shows at full strength.
       updateShotKicks(dt);
       updatePlayer(dt);
@@ -12278,7 +12291,7 @@
       const options = element('div', 'menu-options');
       const labels = {
         start: START_OPTIONS,
-        menu: ['Resume', playMode === 'firefight' ? 'Retry same map' : 'Retry stage', playMode === 'firefight' && ffOrigin === 'setup' ? 'FIREFIGHT setup' : 'Star map', 'Settings', ...(activeProfile ? ['Service Record', 'Loadout'] : [])],
+        menu: mode === 'menu' ? pauseActions().map(([label]) => label) : [],
         settings: ['Difficulty', 'Music', 'Particles', 'Camera shake and flashes', 'Sound effects', 'Haptics',
           'Touch preset', 'Joystick size', 'Distance from Jump', 'Blood effects'],
         gameover: endOptions.map(([label]) => label)
@@ -12333,7 +12346,7 @@
         if (storageNotice) panel.append(element('p', 'profile-notice', storageNotice));
       }
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Walk: Shift · Jump: Space · Fire: Z · Reload: X · Grenade: G · Use: E · Shop: P · Menu: Esc'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Walk: Shift · Jump: Space / ↑ · Fire: V · Reload: C · Grenade: G · Use: Enter · Pause: P / Esc · End mission: E'));
       }
       if (mode === 'menu') {
         setupViews(panel, { tabs: [{ label: 'Menu', items: menuRows.map(entry => entry.row) }], merge: true, label: 'Menu' });

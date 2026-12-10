@@ -835,7 +835,7 @@ body:not([data-touch]) .equipment-controls {
   -webkit-tap-highlight-color: transparent;
 }
 .control-btn.pressed, .control-btn:active { background: #2a3440; border-color: var(--cyan); color: #fff; }
-.control-btn[data-key="p"] { border-color: #8a6a3f; color: #ffe2b8; }
+.control-btn[data-key="Shop"] { border-color: #8a6a3f; color: #ffe2b8; }
 .interact-btn { border-color: var(--cyan); background: #13282c; color: #e6fdff; }
 .grenade-btn {
   pointer-events: auto;

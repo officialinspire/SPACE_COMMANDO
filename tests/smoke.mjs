@@ -128,7 +128,7 @@ const HELPERS = `
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
   // Interact at an anchor. The analyst's staged recovery scene is played through (Next) unless \`keep\` asks to leave it open.
-  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS);
+  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('Enter'); updateGame(STEP_MS);
     if (!keep) { let guard = 0; while (scene && scene.stage && guard++ < 40) advanceScene(); } tick(3); };
   window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
@@ -267,7 +267,7 @@ const GROUPS = {
       player.ammoInClip.pistol = 5; player.ammoInClip.rifle = 12; player.shootCooldown = 0;
       player.isDucking = false; player.height = player.baseHeight;
       bullets.length = 0;
-      pressedKeys.add('h'); pressedKeys.add('z');
+      pressedKeys.add('h'); pressedKeys.add('v');
       updatePlayer(STEP_MS);
       const pistolOnly = shieldRaised && player.weapon === 'pistol' && player.ammoInClip.pistol === 4 &&
         player.ammoInClip.rifle === 12 && bullets.at(-1)?.weapon === 'pistol';
@@ -421,6 +421,7 @@ const GROUPS = {
     const p = g.page;
     await g.ev("startQuickplay('station'); player.gold = 400; 1");
     await p.keyboard.press('p');
+    await p.getByRole('button', { name: 'Shop', exact: true }).click();
     const row = name => p.locator('.shop-row', { hasText: name });
     for (const name of ['Ballistic Shield', 'Energy Shield', 'Sentry Gun', 'Sentry Drone']) {
       const item = row(name);
@@ -830,7 +831,7 @@ const GROUPS = {
       s = await g.ev(`({ cp: sessionEntry.checkpoint && sessionEntry.checkpoint.at })`);
       check(`cyber ${label}: entering the impound (lockdown) saves a checkpoint`, s.cp === 'impound-door', JSON.stringify(s));
       // The terminal is locked out while impound security is up.
-      s = await g.ev(`(() => { encounterState['impound#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0 }; tp('terminal'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); return { step: story.step, near: story.near }; })()`);
+      s = await g.ev(`(() => { encounterState['impound#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0 }; tp('terminal'); tick(3); pressedKeys.add('Enter'); updateGame(STEP_MS); tick(3); return { step: story.step, near: story.near }; })()`);
       check(`cyber ${label}: the terminal stays locked out while impound security is up`, s.step === 0 && s.near === null, JSON.stringify(s));
       await g.ev(`quiet(); use('terminal'); drain(); 1`);
       s = await g.ev(`({ step: story.data.steps[story.step].id, shut: shut(), gate: storyPlan.doors.find(d => d.id === 'impound').solid, heard: [...story.heard] })`);
@@ -855,7 +856,7 @@ const GROUPS = {
       s = await g.ev(`(() => { quiet(); use('terminal-b'); drain(); const one = { step: story.step, shut: shut() }; quiet(); use('terminal-a'); drain(); return { one, step: story.data.steps[story.step].id, shut: shut(), cp: sessionEntry.checkpoint.at }; })()`);
       check(`ruins ${label}: gallery then tunnel — one terminal keeps the threshold shut, both open it (checkpoint at the last terminal)`, s.one.step === 0 && s.one.shut.includes('threshold') && s.step === 'activate' && !s.shut.includes('threshold') && s.shut.includes('extraction-seal') && s.cp === 'terminal-a', JSON.stringify(s));
       // The archive: locked out while rangers hold it; then the drive, the reveal scene, the uplink.
-      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); tick(3); const lead = scene && scene.id; let k = 0; while (scene && scene.stage && k++ < 20) advanceScene(); return { locked, lead, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
+      s = await g.ev(`(() => { feet(3460, 388); tick(3); encounterState['archive#0'] = { left: 2, next: 1e9, spawned: 1, stalled: 0, startedAt: elapsedTime }; tp('archive'); tick(3); pressedKeys.add('Enter'); updateGame(STEP_MS); tick(3); const locked = story.step; quiet(); tp('archive'); tick(2); pressedKeys.add('Enter'); updateGame(STEP_MS); tick(3); const lead = scene && scene.id; let k = 0; while (scene && scene.stage && k++ < 20) advanceScene(); return { locked, lead, sc: scene && scene.id, frames: scene ? STORY.SCENES.archive.frames.flatMap(f => f.lines) : [] }; })()`);
       check(`ruins ${label}: the archive is locked out while rangers hold it; the drive goes in on screen (staged), then the reveal (host, FLYZRDS, the seeded human record) in order`, s.locked === 1 && s.lead === 'archive-insert' && s.sc === 'archive' && s.frames.join() === 'archive-architect,archive-operator,archive-driving,archive-human,archive-program', JSON.stringify(s));
       s = await g.ev(`(() => { while (scene) closeScene(true); tick(3); const step = story.data.steps[story.step]; const at = {}; tp('archive');
         for (let i = 0; i < 60 * 40 && story.data.steps[story.step].id === 'uplink'; i++) { enemies = []; enemyBullets = []; player.health = 100; updateGame(STEP_MS); for (const id of ['uplink-cut', 'uplink-lying', 'uplink-done']) if (at[id] == null && (story.heard.has(id) || story.queue.some(l => l.id === id) || story.caption?.line.id === id)) at[id] = +(story.hold / (step.seconds * 1000)).toFixed(2); }
@@ -1307,7 +1308,7 @@ const GROUPS = {
           const stop = await g.ev(`(() => {
             ff.timer = 0; shipTicks(2); enemies.length = 0;
             const t = ff.inf.targets[0];
-            shipPlace(t.x, t.y); pressedKeys.add('e'); shipTicks(14);
+            shipPlace(t.x, t.y); pressedKeys.add('Enter'); shipTicks(14);
             const started = ff.inf.disabling && ff.inf.progress > 0;
             player.invulnTimer = 0; damagePlayer(5);
             return { started, interrupted: ff.inf.interrupts === 1 && !ff.inf.disabling && ff.inf.progress === 0 };
@@ -1465,18 +1466,18 @@ const GROUPS = {
     check('Infiltrate setup: three terminals spaced apart and an extraction point; guards at their posts; HUD shows the next target and "extraction locked"', r.type === 'infiltrate' && r.targets.length === 3 && r.spacing && r.guards.length >= 2 && r.guards.every(d => d < 80) && r.hud.label === 'Infiltrate and Destroy' && /Target 1 of 3/.test(r.hud.title) && /extraction locked/.test(r.hud.meta) && r.hud.tag === 'TARGET 1/3', JSON.stringify(r));
     // Use only works at the next terminal; a hit or leaving interrupts and loses the progress.
     r = await g.ev(`(() => { godMode(); calm(); const inf = ff.inf, R = FF.RULES.infiltrate, out = {};
-      toPoint(inf.targets[1]); tick(1); pressedKeys.add('e'); tick(1); out.wrong = inf.disabling;
+      toPoint(inf.targets[1]); tick(1); pressedKeys.add('Enter'); tick(1); out.wrong = inf.disabling;
       toPoint(inf.targets[0]); tick(1); syncStoryHud(); out.prompt = hud();
-      pressedKeys.add('e'); tick(1); out.started = inf.disabling; tick(Math.round(R.DISABLE_MS / 2 / STEP_MS)); out.half = Math.round(inf.progress / R.DISABLE_MS * 100); syncStoryHud(); out.mid = hud();
+      pressedKeys.add('Enter'); tick(1); out.started = inf.disabling; tick(Math.round(R.DISABLE_MS / 2 / STEP_MS)); out.half = Math.round(inf.progress / R.DISABLE_MS * 100); syncStoryHud(); out.mid = hud();
       player.invulnTimer = 0; damagePlayer(5); godMode(); out.hit = { disabling: inf.disabling, progress: inf.progress, interrupts: inf.interrupts, status: statusBox.textContent };
-      pressedKeys.add('e'); tick(1); tick(30); toPoint({ x: inf.targets[0].x + 200, y: inf.targets[0].y }); tick(1); out.left = { disabling: inf.disabling, progress: inf.progress, interrupts: inf.interrupts };
+      pressedKeys.add('Enter'); tick(1); tick(30); toPoint({ x: inf.targets[0].x + 200, y: inf.targets[0].y }); tick(1); out.left = { disabling: inf.disabling, progress: inf.progress, interrupts: inf.interrupts };
       return out; })()`);
     check('Infiltrate disable: Use at a later terminal does nothing; at the next one the Use prompt shows and starts a disable with a progress bar', !r.wrong && r.prompt.use && /Disable terminal/.test(r.prompt.meta) && r.started && r.half >= 45 && r.half <= 55 && /Disabling \d+%/.test(r.mid.meta), JSON.stringify(r));
     check('Infiltrate interrupt: a hit stops the disable and its progress is lost; walking away does the same', !r.hit.disabling && r.hit.progress === 0 && r.hit.interrupts === 1 && /interrupted/.test(r.hit.status) && !r.left.disabling && r.left.progress === 0 && r.left.interrupts === 2, JSON.stringify(r));
     // All three in order, extraction locked until then, then extraction wins.
     r = await g.ev(`(() => { godMode(); const inf = ff.inf, R = FF.RULES.infiltrate, out = { steps: [] };
       toPoint(inf.extract); calm(); tick(2); out.early = ff.result;
-      for (let i = 0; i < 3; i++) { calm(); toPoint(inf.targets[i]); tick(1); pressedKeys.add('e'); tick(1); tick(Math.ceil(R.DISABLE_MS / STEP_MS) + 2); out.steps.push([inf.index, inf.targets[i].done]); }
+      for (let i = 0; i < 3; i++) { calm(); toPoint(inf.targets[i]); tick(1); pressedKeys.add('Enter'); tick(1); tick(Math.ceil(R.DISABLE_MS / STEP_MS) + 2); out.steps.push([inf.index, inf.targets[i].done]); }
       syncStoryHud(); out.hud = hud(); out.alarm = inf.alarm; calm(); toPoint(inf.extract); tick(2); return { ...out, ...endInfo() }; })()`);
     check('Infiltrate win: extraction stays locked until all three terminals are down in order; then the HUD says "Extraction open" and reaching it wins ("Extracted")', r.early === null && r.steps.map(s => s.join(':')).join() === '1:true,2:true,3:true' && r.alarm && /Extraction open/.test(r.hud.title) && r.hud.tag === 'EXTRACT' && r.result === 'won' && r.heading === 'Extracted' && r.lines.some(l => /Targets 3\/3 · Time \d+:\d\d · Interruptions 2/.test(l)), JSON.stringify(r));
     // Guards: hold posts; come for a player close by; after a disable its guards hunt.
@@ -1487,7 +1488,7 @@ const GROUPS = {
     check('Infiltrate guards: a terminal\'s guards leave their posts for a player close by and return to them when the player is far away', r.n >= 1 && r.engaged === r.n && r.holding >= 1, JSON.stringify(r));
     r = await g.ev(`(() => { go('desert', 99, 'infiltrate'); godMode(); tick(60 * 2); const inf = ff.inf, Rr = FF.RULES.infiltrate, out = {};
       const g0 = enemies.filter(e => e.ffRole === 'guard' && e.ffTarget === 0);
-      toPoint(inf.targets[0]); tick(1); pressedKeys.add('e'); tick(1); for (let i = 0; i < 400 && !inf.targets[0].done; i++) { player.health = 100; tick(1); if (!inf.disabling) { toPoint(inf.targets[0]); pressedKeys.add('e'); } }
+      toPoint(inf.targets[0]); tick(1); pressedKeys.add('Enter'); tick(1); for (let i = 0; i < 400 && !inf.targets[0].done; i++) { player.health = 100; tick(1); if (!inf.disabling) { toPoint(inf.targets[0]); pressedKeys.add('Enter'); } }
       out.rotated = g0.filter(e => enemies.includes(e)).map(e => ({ target: e.ffTarget, atNext: inf.targets[1].posts.includes(e.ffPost) || e.ffPost === inf.targets[1] }));
       for (const i of [1, 2]) { inf.targets[i].done = true; } inf.index = 3; inf.alarm = true; ffRotateGuards();
       out.alarm = enemies.filter(e => e.ffRole === 'guard').map(e => ff.extractPosts.includes(e.ffPost) || e.ffPost === inf.extract);
@@ -2419,14 +2420,14 @@ const GROUPS = {
       const t1 = await g.ev(`({ ...T(), t: Math.round(elapsedTime), controls: getComputedStyle(document.getElementById('mobile-controls')).display })`);
       check('dialogue: Skip closes the scene and its instructions open as a talk (the orders first, Next to the beacon line), over a frozen game: 6 s of reading moves nothing', t0.gs === 'play' && t0.open && t0.line === 'dock-orders' && t0.label === 'Next' && t0.skip && t1.open && t1.line === 'dock-orders' && t1.t === t0.t, JSON.stringify({ t0, t1 }));
       // Hold Fire through the talk; the closing press neither fires, jumps nor carries the held key into play.
-      await k(g).down('z'); await wait(100);
+      await k(g).down('v'); await wait(100);
       await k(g).press('Enter'); await wait(400);
       const t2 = await g.ev(`T()`);
       await k(g).press('Space'); await wait(400);
       const t3 = await g.ev(`({ ...T(), gs: gameState, shots: bullets.length, vy: player.vy, ground: player.onGround, keys: keyboardKeys.size })`);
       await wait(500);
       const t4 = await g.ev(`({ shots: bullets.length, keys: keyboardKeys.size, t: Math.round(elapsedTime) })`);
-      await k(g).up('z'); await k(g).press('z'); await wait(200);
+      await k(g).up('v'); await k(g).press('v'); await wait(200);
       const t5 = await g.ev(`({ shots: bullets.length + (player.ammoInClip.pistol < WEAPONS.pistol.magazine ? 1 : 0) })`);
       check('dialogue: Enter gives the beacon line (Continue, no Skip on the last); Space closes the talk without a jump; Fire held through it does not fire on resume; a fresh press does', t2.line === 'dock-beacon' && t2.label === 'Continue' && !t2.skip && !t3.open && t3.gs === 'play' && t3.ground && t3.shots === 0 && t3.keys === 0 && t4.shots === 0 && t4.t > 0 && t5.shots > 0, JSON.stringify({ t2, t3, t4, t5 }));
       // ---- A designated trigger mid-fight: it waits for the combat beat to finish, then freezes everything, then the next arrival waits.
@@ -2451,7 +2452,7 @@ const GROUPS = {
       const sk = await g.ev(`(() => { campaignAt('station'); closeCaption(); say(['corridor-tomb', 'dock-hotel', 'breach-go']); updateGame(STEP_MS); const first = T(); story.talk.shownAt = 0; pressTalk(true); const after = T(); story.talk && (story.talk.shownAt = 0); pressTalk(true); return { first, after, closed: !story.talk, heard: ['corridor-tomb', 'dock-hotel'].every(id => story.heard.has(id)) }; })()`);
       check('dialogue: Skip passes the banter and goes to the next essential line (the Squad Leader\'s "Go"); Skip again closes; the banter counts as heard', sk.first.line === 'corridor-tomb' && sk.after.line === 'breach-go' && sk.closed && sk.heard, JSON.stringify(sk));
       // ---- A staged scene: walks play, lines wait for Next, the end holds on Continue.
-      const st = await g.ev(`(() => { campaignAt('station'); closeCaption(); tp('analyst'); tick(2); pressedKeys.add('e'); updateGame(STEP_MS); return { gs: gameState, id: scene && scene.id, staged: Boolean(scene && scene.stage) }; })()`);
+      const st = await g.ev(`(() => { campaignAt('station'); closeCaption(); tp('analyst'); tick(2); pressedKeys.add('Enter'); updateGame(STEP_MS); return { gs: gameState, id: scene && scene.id, staged: Boolean(scene && scene.stage) }; })()`);
       await wait(6000);
       const st1 = await g.ev(`({ i: scene.stage.i, beat: scene.stage.def.beats[scene.stage.i].do, line: sceneCaption.querySelector('.caption-text').textContent.slice(0, 20), label: sceneNext.textContent })`);
       await wait(2500);
@@ -2514,17 +2515,21 @@ const GROUPS = {
     await k.down('ArrowRight'); await wait(250); const vx = await g.ev(`player.vx`);
     await k.down(' '); await wait(1100); await k.up(' '); await k.up('ArrowRight'); await wait(300);
     check('keyboard: move right; held Space jumps once', vx > 0 && (await g.ev(`__jumps`)) === 1);
-    await k.press('z'); await wait(450); await k.down('ArrowUp'); await wait(60); await k.press('z'); await wait(60); await k.up('ArrowUp'); await wait(450);
-    await k.down('ArrowDown'); await wait(80); await k.press('z'); await k.up('ArrowDown'); await wait(80);
-    check('keyboard: Z fires level, Up+Z high, Down crouch-fires level', JSON.stringify(await g.ev(`__shots`)) === '[false,true,false]');
-    await k.press('x'); await wait(50); check('keyboard: X reloads', await g.ev(`player.reloading`));
+    await k.press('v'); await wait(450); await k.down('ArrowUp'); await wait(60); await k.press('v'); await wait(60); await k.up('ArrowUp'); await wait(450);
+    await k.down('ArrowDown'); await wait(80); await k.press('v'); await k.up('ArrowDown'); await wait(80);
+    check('keyboard: V fires level, Up+V high, Down crouch-fires level', JSON.stringify(await g.ev(`__shots`)) === '[false,true,false]');
+    await k.press('c'); await wait(50); check('keyboard: C reloads', await g.ev(`player.reloading`));
     await g.ev(`player.grenades = 2; 1`); await k.press('g'); await wait(100);
     check('keyboard: G throws one grenade', (await g.ev(`player.grenades`)) === 1 && (await g.ev(`grenades.length`)) === 1);
-    await k.press('p'); await wait(150); const shop = await g.ev(`gameState`);
-    await k.press('Escape'); await wait(150); await k.press('Escape'); await wait(150);
-    check('keyboard: P opens the shop, Escape closes it then pauses', shop === 'shop' && (await g.ev(`gameState`)) === 'menu');
-    await k.press('Enter'); await wait(150);
+    await k.press('p'); await wait(150);
+    check('keyboard: P pauses', (await g.ev('gameState')) === 'menu');
+    await k.press('ArrowDown'); await k.press('Enter'); await wait(150); const shop = await g.ev(`gameState`);
+    await k.press('Escape'); await wait(150);
+    check('keyboard: Shop returns to pause', shop === 'shop' && (await g.ev(`gameState`)) === 'menu');
+    await k.press('ArrowUp'); await k.press('Enter'); await wait(150);
     check('keyboard: Enter on Resume returns to play', (await g.ev(`gameState`)) === 'play');
+    await k.press('e');
+    check('keyboard: E ends the run at the title', (await g.ev('gameState')) === 'start');
     await g.close();
   },
 
@@ -2539,10 +2544,10 @@ const GROUPS = {
       // Three contacts at once.
       await t.down(1, await t.at('#stick-move', 0.85)); await t.down(2, await t.at('#jump-bar')); await t.down(3, await t.at('#stick-aim .stick-center')); await wait(120);
       let s = await P();
-      check(`${label}: move + Jump bar + Fire held together`, s.held === 'ArrowRight,Space,z' && s.contacts === 3, JSON.stringify(s));
+      check(`${label}: move + Jump bar + Fire held together`, s.held === 'ArrowRight,Space,v' && s.contacts === 3, JSON.stringify(s));
       // Release one: the others stay held.
       await t.up(2); await wait(60); s = await P();
-      check(`${label}: lifting Jump keeps move and fire`, s.held === 'ArrowRight,z', s.held);
+      check(`${label}: lifting Jump keeps move and fire`, s.held === 'ArrowRight,v', s.held);
       // Centre-to-ring: Fire dragged up aims high while firing.
       // (A round already in flight as the drag lands may still be level: count from just after.)
       await t.move(3, await t.at('#stick-aim', 0, -0.85)); await wait(60); await g.ev(`__shots = []; 1`); await wait(250);
@@ -2564,7 +2569,7 @@ const GROUPS = {
       }
       // A cancelled Shop press, then a legitimate tap on an Armory row: it buys once.
       await g.ev(`player.gold = 500; player.grenades = 1; 1`);
-      await t.down(4, await t.at('[data-key="p"]')); await wait(60); await t.cancel(); await wait(200);
+      await t.down(4, await t.at('[data-key="Shop"]')); await wait(60); await t.cancel(); await wait(200);
       s = await P();
       const gate = await g.page.locator('#mobile-controls').evaluate(e => getComputedStyle(e).display);
       check(`${label}: Shop opens on press; controls hidden and cleared`, s.gs === 'shop' && gate === 'none' && s.held === '', JSON.stringify({ s, gate }));
@@ -2573,7 +2578,7 @@ const GROUPS = {
       check(`${label}: after a cancelled press, a legitimate tap buys exactly one`, (await g.ev(`player.grenades`)) === 2 && (await g.ev(`player.gold`)) === 472);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
       // A normal Shop tap: its follow-up click buys nothing.
-      await t.down(5, await t.at('[data-key="p"]')); await wait(40); await t.up(5); await wait(400);
+      await t.down(5, await t.at('[data-key="Shop"]')); await wait(40); await t.up(5); await wait(400);
       check(`${label}: Shop tap's follow-up click buys nothing`, (await g.ev(`gameState`)) === 'shop' && (await g.ev(`player.gold`)) === 472);
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(150);
       // Pause and stage-clear gate the controls.
@@ -3443,7 +3448,7 @@ const GROUPS = {
       await wait(300);
       await t.down(1, await t.at('#stick-move', 0.85)); await wait(120);
       const held = await t0.ev(`[...touchKeys.keys()].join()`);
-      await t0.ev(`pressedKeys.add('e'); updateGame(STEP_MS); 1`);
+      await t0.ev(`pressedKeys.add('Enter'); updateGame(STEP_MS); 1`);
       const during = await t0.ev(`({ gs: gameState, keys: touchKeys.size + keyboardKeys.size, x: player.x, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x) })`);
       await wait(1500);
       const later = await t0.ev(`({ keys: touchKeys.size, actor: scene && scene.stage && Math.round(scene.stage.actors.commando.x), visibleControls: getComputedStyle(document.getElementById('mobile-controls')).display !== 'none' })`);
@@ -4690,7 +4695,7 @@ const GROUPS = {
       check(`${label}: pause releases held contacts but keeps the latch; resuming is crouched with the button still pressed; rotation the same`, paused.gs === 'menu' && paused.held === '' && paused.contacts === 0 && paused.latch && resumed.gs === 'play' && resumed.latch && resumed.ducking && resumed.pressed === 'true' && rotated.held === '' && rotated.latch, JSON.stringify({ paused, resumed, rotated }));
       // Shop isolation: the Shop tap's follow-up click neither buys nor toggles.
       await g.ev(`player.gold = 500; 1`);
-      await t.down(24, await t.at('[data-key="p"]')); await wait(40); await t.up(24); await wait(450);
+      await t.down(24, await t.at('[data-key="Shop"]')); await wait(40); await t.up(24); await wait(450);
       const shop = { ...(await st()), gold: await g.ev(`player.gold`) };
       await g.ev(`handleMenuInput({ key: 'Escape' }); 1`); await wait(300);
       const back = await st();
@@ -4737,7 +4742,7 @@ const GROUPS = {
       ['environment and expansion art missing', ['**/assets/environments/**', '**/assets/sprites/expansion-enemies/**'], g => g.ev(`(() => { campaign.unlocked = ['station','jungle']; startQuickplay('jungle'); for (let i = 0; i < 60; i++) updateGame(STEP_MS); for (let i = 0; i < 4; i++) spawnEnemy(); return { gs: gameState, kinds: enemies.map(e => e.type) }; })()`), r => r.gs === 'play' && r.kinds.length === 0],
       // The authored missions' blocks and locks draw with the fallback terrain when their environment atlas is missing.
       ['environment atlases missing on the authored missions', ['**/assets/environments/**'], g => g.ev(`(() => { campaign.unlocked = ['station','jungle','cyber']; campaign.cleared = ['station','jungle']; const out = []; for (const [id, x, y] of [['cyber', 2600, 528], ['jungle', 4540, 480]]) { startStage('campaign', id, 2024, defaultLoadout()); if (scene) closeScene(true); player.x = x; player.y = y - player.height; snapCamera(); renderView(); out.push(gameState); } return { gs: out, blocks: layout.solids.filter(o => o.role === 'block').length }; })()`), r => r.gs.every(x => x === 'play') && r.blocks > 0],
-      ['all SFX missing', ['**/*.mp3'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); player.grenades = 1; pressedKeys.add('z'); updateGame(STEP_MS); pressedKeys.add('g'); updateGame(STEP_MS); return { gs: gameState, ammo: player.ammoInClip.pistol }; })()`), r => r.gs === 'play' && r.ammo === 11]
+      ['all SFX missing', ['**/*.mp3'], g => g.ev(`(() => { campaign.unlocked = ['station']; startQuickplay('station'); player.grenades = 1; pressedKeys.add('v'); updateGame(STEP_MS); pressedKeys.add('g'); updateGame(STEP_MS); return { gs: gameState, ammo: player.ammoInClip.pistol }; })()`), r => r.gs === 'play' && r.ammo === 11]
     ];
     for (const [label, block, act, ok] of scenarios) {
       const g = await page({ films: false, block });
