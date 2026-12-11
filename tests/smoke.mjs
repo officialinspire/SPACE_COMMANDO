@@ -128,7 +128,7 @@ const HELPERS = `
   window.tp = id => { const def = story.data.anchors[id]; if (def.after) story.heard.add(def.after); const a = storyPlan.anchors[id];
     player.x = a.x; player.y = a.y - player.height; player.vx = player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); };
   // Interact at an anchor. The analyst's staged recovery scene is played through (Next) unless \`keep\` asks to leave it open.
-  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('Enter'); updateGame(STEP_MS);
+  window.use = (id, keep = false) => { tp(id); tick(2); for (const v of Object.values(encounterState)) if ('left' in v) v.left = 0; enemies = []; pressedKeys.add('e'); updateGame(STEP_MS);
     if (!keep) { let guard = 0; while (scene && scene.stage && guard++ < 40) advanceScene(); } tick(3); };
   window.toExit = () => { if (layout.exit?.clearOf) layout.exit = { ...layout.exit, clearOf: null }; const ax = layout.exit ? (layout.exit.x0 + layout.exit.x1) / 2 - 16 : null; player.x = ax ?? worldWidth - 90; player.y = layout.goal.y - player.height; player.vy = 0; player.onGround = true; player.isClimbing = false; player.ladder = null; snapCamera(); return tick(60, ax === null ? 'ArrowRight' : null); };
   // Play the current campaign stage to its end: interact, hold and reach steps; scenes skipped as they open.
@@ -2529,7 +2529,7 @@ const GROUPS = {
     await k.press('ArrowUp'); await k.press('Enter'); await wait(150);
     check('keyboard: Enter on Resume returns to play', (await g.ev(`gameState`)) === 'play');
     await k.press('e');
-    check('keyboard: E ends the run at the title', (await g.ev('gameState')) === 'start');
+    check('keyboard: E keeps the mission active', (await g.ev('gameState')) === 'play');
     await g.close();
   },
 

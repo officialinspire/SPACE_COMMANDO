@@ -1763,14 +1763,12 @@
         }
       } else if (gameState === 'play' && e.key === 'Shop') {
         openPauseShop();
-      } else if ((gameState === 'play' || gameState === 'menu') && e.key.toLowerCase() === 'e') {
-        returnToMainMenu();
       } else if (gameState === 'play' && e.key.toLowerCase() === 'p') {
         uiCue('tick');
         gameState = 'menu';
         mainMenuSelection = 0;
       } else if (gameState === 'play' && talkOpen()) {
-        if (['Enter', ' ', 'Space', 'ArrowRight'].includes(e.key)) pressTalk(false);
+        if (['e', 'E', 'Enter', ' ', 'Space', 'ArrowRight'].includes(e.key)) pressTalk(false);
         else if (e.key === 'Escape') pressTalk(true);
       } else if (gameState === 'play' && e.key === 'Escape') {
         uiCue('tick');
@@ -3793,7 +3791,7 @@
       }
       if (lockoutHint && (elapsedTime > lockoutHint.until || lockoutHint.enemies.some(e => e.health > 0 && inCameraView(e, 0)) || lockoutHint.enemies.every(e => e.health <= 0 || e.defeated))) lockoutHint = null;
       // The Use prompt is shown in the objective lane; it is announced there too.
-      if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press Enter'}: ${data.anchors[story.near].prompt}`);
+      if (story.near && story.announcedNear !== story.near) announceStatus(`${isMobile ? 'Use' : 'Press E'}: ${data.anchors[story.near].prompt}`);
       story.announcedNear = story.near;
       if (interactTap && story.near) {
         interact(story.near);
@@ -3980,7 +3978,7 @@
       } else if (step?.type === 'interact' && step.anchors.length > 1) {
         parts.push(`${step.anchors.filter(id => story.done.has(id)).length} of ${step.anchors.length}`);
       }
-      if (prompt) parts.push(`${isMobile ? 'Use' : 'Enter'} · ${prompt}`);
+      if (prompt) parts.push(`${isMobile ? 'Use' : 'E'} · ${prompt}`);
       setCached('meta', parts.join(' · '), v => { objectiveMeta.textContent = v; });
       setCached('urgent', urgent, v => { objectivePanel.dataset.urgent = String(v); });
       setCached('bar', progress === null ? -1 : Math.round(progress * 100), v => {
@@ -4048,7 +4046,7 @@
       const title = `Target ${inf.index + 1} of ${inf.targets.length} · disable the terminal`;
       if (inf.disabling) { syncObjectiveHud(title, `Disabling ${Math.floor(inf.progress / R.DISABLE_MS * 100)}% · stay at the terminal · ${clockText(left)} left`, true, Math.round(inf.progress / R.DISABLE_MS * 100)); return; }
       const prompt = ffPrompt();
-      syncObjectiveHud(title, `${prompt ? `${isMobile ? 'Use' : 'Enter'} · ${prompt}` : `Terminal ${ffBearing(t)}`} · extraction locked · ${clockText(left)} left`, left <= 30000, -1);
+      syncObjectiveHud(title, `${prompt ? `${isMobile ? 'Use' : 'E'} · ${prompt}` : `Terminal ${ffBearing(t)}`} · extraction locked · ${clockText(left)} left`, left <= 30000, -1);
     }
     // FIREFIGHT's panel: the wave, what is left of it, and the next wave.
     function syncFirefightHud() {
@@ -4889,7 +4887,7 @@
             ctx.font = font(700, 9, 'display');
             ctx.textAlign = 'center';
             ctx.fillStyle = '#ffe3b8';
-            ctx.fillText(isMobile ? 'USE' : 'Enter', cx, top - 4);
+            ctx.fillText(isMobile ? 'USE' : 'E', cx, top - 4);
             ctx.textAlign = 'left';
           }
         }
@@ -8327,7 +8325,7 @@
       player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
       player.recoilTimer = Math.max(0, player.recoilTimer - dt);
       const wasGrounded = player.onGround;
-      const interactTap = pressedKeys.has('Enter');
+      const interactTap = pressedKeys.has('e') || pressedKeys.has('Enter');
       // Age kicks before this tick's shots so a new kick shows at full strength.
       updateShotKicks(dt);
       updatePlayer(dt);
@@ -12346,7 +12344,7 @@
         if (storageNotice) panel.append(element('p', 'profile-notice', storageNotice));
       }
       if (mode === 'start' && !isMobile) {
-        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Walk: Shift · Jump: Space / ↑ · Fire: V · Reload: C · Grenade: G · Use: Enter · Pause: P / Esc · End mission: E'));
+        panel.append(element('p', 'menu-hint', 'Move: A/D or arrows · Walk: Shift · Jump: Space / ↑ · Fire: V · Reload: C · Grenade: G · Use: E / Enter · Pause: P / Esc'));
       }
       if (mode === 'menu') {
         setupViews(panel, { tabs: [{ label: 'Menu', items: menuRows.map(entry => entry.row) }], merge: true, label: 'Menu' });
