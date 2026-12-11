@@ -985,7 +985,7 @@ body[data-touch] .menu-layer, body[data-touch] .story-scene, body[data-touch] .s
 .title-tagline { margin: 2px 0 clamp(14px, 4cqh, 26px); color: #cfd8e0; font-size: clamp(13px, 3.4cqh, 16px); letter-spacing: .02em; }
 .title-art .menu-options { gap: 3px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .title-art .menu-row { min-width: 0; }
-.title-art .menu-row.primary { grid-column: 1 / -1; }
+.title-art .menu-row:nth-child(2) { align-self: stretch; margin-bottom: 8px; }
 /* The primary action is a full amber button; the rest read as a quiet list. */
 .title-art .menu-row.primary { min-height: 54px; font-size: 18px; letter-spacing: .02em; margin-bottom: 8px; }
 .title-art .menu-row:not(.primary) { min-height: 44px; background: #0e1114b8; border-color: transparent; }

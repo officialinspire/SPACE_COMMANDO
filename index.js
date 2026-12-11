@@ -1850,15 +1850,17 @@
         } else if (e.key === 'ArrowDown') {
           startMenuSelection = (startMenuSelection + 1) % optionsCount;
         } else if (e.key === 'Enter') {
-          if (startMenuSelection === 0 || startMenuSelection === 1) {
+          if (startMenuSelection === 0 || startMenuSelection === START_OPTIONS.indexOf('FIREFIGHT')) {
             if (!artReady) { uiCue('denied'); return; }
             if (startMenuSelection === 0) openStarMap(); else openFirefightSetup();
-          } else if (startMenuSelection === 2) {
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Sound')) {
+            toggleTitleSound();
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Settings')) {
             // open settings from start menu
             prevSettingsState = 'start';
             settingsSelection = 0;
             gameState = 'settings';
-          } else if (startMenuSelection === 3) {
+          } else if (startMenuSelection === START_OPTIONS.indexOf('Credits')) {
             openCredits('start');
           } else if (startMenuSelection === START_OPTIONS.indexOf('Service Record')) {
             openServiceRecord('start');
@@ -2822,7 +2824,7 @@
     }
     function leaveFirefightSetup() {
       gameState = 'start';
-      startMenuSelection = 1;
+      startMenuSelection = START_OPTIONS.indexOf('FIREFIGHT');
     }
     function launchFirefightSetup() {
       const id = ffSetup.dest;
@@ -2864,7 +2866,7 @@
     // (whose credits track carries on) or the title.
     function leaveCredits() {
       if (creditsFrom === 'complete') { gameState = 'gameover'; endSelection = Math.max(0, endOptions.length - 1); }
-      else { gameState = 'start'; startMenuSelection = 3; }
+      else { gameState = 'start'; startMenuSelection = START_OPTIONS.indexOf('Credits'); }
     }
 
     function returnToMainMenu() {
@@ -11720,7 +11722,25 @@
       parent.append(back);
     }
 
-    const START_OPTIONS = ['Story mode', 'FIREFIGHT', 'Settings', 'Credits', 'Service Record', 'Change Profile', 'Loadout'];
+    let previousMusicLevel = 3;
+    let previousSfxLevel = 3;
+    function toggleTitleSound() {
+      const mute = SETTINGS.audio || SETTINGS.sfx;
+      if (mute) {
+        previousMusicLevel = SETTINGS.musicLevel;
+        previousSfxLevel = SETTINGS.sfxLevel;
+        stopEffects();
+        window.combatAudio?.stopStory();
+        window.combatAudio?.stopUi();
+      }
+      SETTINGS.musicLevel = mute ? 0 : previousMusicLevel;
+      SETTINGS.sfxLevel = mute ? 0 : previousSfxLevel;
+      SETTINGS.audio = SETTINGS.musicLevel > 0;
+      SETTINGS.sfx = SETTINGS.sfxLevel > 0;
+      applySfxLevel();
+    }
+
+    const START_OPTIONS = ['Story mode', 'Sound', 'FIREFIGHT', 'Settings', 'Credits', 'Service Record', 'Change Profile', 'Loadout'];
 
     function openLoadout(from) {
       loadoutFrom = from;
@@ -12381,7 +12401,11 @@
 
       if (mode === 'start') {
         menuRows[0].row.disabled = !artReady;
-        menuRows[1].row.disabled = !artReady;
+        menuRows[START_OPTIONS.indexOf('FIREFIGHT')].row.disabled = !artReady;
+        const sound = menuRows[START_OPTIONS.indexOf('Sound')];
+        const enabled = SETTINGS.audio || SETTINGS.sfx;
+        sound.name.textContent = enabled ? 'Sound On' : 'Sound Off';
+        sound.row.setAttribute('aria-pressed', String(enabled));
         menuRows[0].name.textContent = artReady ? 'Story mode' : 'Loading sprites…';
       } else if (mode === 'ffsetup') {
         syncFirefightSetup();
